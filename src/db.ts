@@ -1,0 +1,658 @@
+/**
+ * SQLite (node:sqlite WAL 模式) 持久化資料庫模組：
+ * 管理上市公司資料、日行情、月營收、季損益、資產負債表、股利、年度價格、
+ * MOPS iXBRL 四大報表、集保股權快取、掃描快取 (scan_cache) 與觀察清單 (watchlist)。
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import type {
+  AnnualPriceRow,
+  BalanceSheetRow,
+  CompanyRow,
+  DailyBwibbuRow,
+  DividendRow,
+  IncomeStatementRow,
+  MonthlyRevenueRow,
+  MopsReportRow,
+} from './store.js';
+
+function resolveDataDir(): string {
+  const cwdData = path.join(process.cwd(), 'data');
+  if (fs.existsSync(cwdData)) return cwdData;
+  const parentData = path.resolve(import.meta.dirname ?? process.cwd(), '..', 'data');
+  if (fs.existsSync(parentData)) return parentData;
+  fs.mkdirSync(cwdData, { recursive: true });
+  return cwdData;
+}
+
+function toDbNum(v: unknown): number | null {
+  if (v === null || v === undefined) return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+export class MarketDatabase {
+  public readonly dbPath: string;
+  private db: DatabaseSync;
+
+  constructor(dbFileName = 'market_cache.sqlite') {
+    const dataDir = resolveDataDir();
+    fs.mkdirSync(dataDir, { recursive: true });
+    this.dbPath = path.join(dataDir, dbFileName);
+    this.db = new DatabaseSync(this.dbPath);
+    this.initSchema();
+  }
+
+  private initSchema(): void {
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA busy_timeout = 5000;
+
+      CREATE TABLE IF NOT EXISTS companies (
+        stock_id TEXT PRIMARY KEY,
+        company_name TEXT,
+        short_name TEXT,
+        industry_code TEXT,
+        industry_name TEXT,
+        paid_capital REAL DEFAULT 0,
+        shares_outstanding REAL DEFAULT 0,
+        preferred_shares REAL DEFAULT 0,
+        private_placement_shares REAL DEFAULT 0,
+        par_value TEXT,
+        setup_date TEXT,
+        listed_date TEXT,
+        cpa_firm TEXT,
+        website TEXT,
+        updated_at TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS monthly_revenues (
+        stock_id TEXT NOT NULL,
+        year INTEGER NOT NULL,
+        month INTEGER NOT NULL,
+        data_ym TEXT,
+        rev_month REAL DEFAULT 0,
+        rev_ytd REAL DEFAULT 0,
+        rev_last_year REAL DEFAULT 0,
+        rev_yoy_pct REAL DEFAULT 0,
+        rev_mom_pct REAL DEFAULT 0,
+        company_name TEXT,
+        PRIMARY KEY (stock_id, year, month)
+      );
+
+      CREATE TABLE IF NOT EXISTS income_statements (
+        stock_id TEXT NOT NULL,
+        year INTEGER NOT NULL,
+        quarter INTEGER NOT NULL,
+        company_name TEXT,
+        revenue REAL DEFAULT 0,
+        net_income REAL DEFAULT 0,
+        eps_basic REAL DEFAULT 0,
+        operating_profit REAL DEFAULT 0,
+        updated_at TEXT,
+        PRIMARY KEY (stock_id, year, quarter)
+      );
+
+      CREATE TABLE IF NOT EXISTS annual_prices (
+        stock_id TEXT NOT NULL,
+        year INTEGER NOT NULL,
+        year_tw TEXT,
+        price_high REAL DEFAULT 0,
+        price_low REAL DEFAULT 0,
+        avg_close REAL DEFAULT 0,
+        trade_volume REAL DEFAULT 0,
+        PRIMARY KEY (stock_id, year)
+      );
+
+      CREATE TABLE IF NOT EXISTS daily_bwibbu (
+        stock_id TEXT PRIMARY KEY,
+        company_name TEXT,
+        date TEXT,
+        close_price REAL,
+        pe_ratio REAL,
+        dividend_yield REAL,
+        pb_ratio REAL,
+        dividend_year TEXT,
+        fiscal_year_quarter TEXT,
+        implied_ttm_eps REAL,
+        updated_at TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS balance_sheets (
+        stock_id TEXT NOT NULL,
+        year INTEGER NOT NULL,
+        quarter INTEGER NOT NULL,
+        date_str TEXT,
+        total_assets REAL,
+        current_assets REAL,
+        non_current_assets REAL,
+        total_liab REAL,
+        current_liab REAL,
+        non_current_liab REAL,
+        total_equity REAL,
+        stock_capital REAL,
+        retained_earnings REAL,
+        nav_per_share REAL,
+        debt_ratio REAL,
+        updated_at TEXT,
+        PRIMARY KEY (stock_id, year, quarter)
+      );
+
+      CREATE TABLE IF NOT EXISTS dividends (
+        stock_id TEXT NOT NULL,
+        dividend_year TEXT NOT NULL,
+        period TEXT NOT NULL DEFAULT '',
+        company_name TEXT,
+        cash_div_earnings REAL DEFAULT 0,
+        cash_div_reserve REAL DEFAULT 0,
+        cash_div_capital REAL DEFAULT 0,
+        cash_div_total REAL DEFAULT 0,
+        stock_div_earnings REAL DEFAULT 0,
+        net_income REAL DEFAULT 0,
+        ex_div_date TEXT,
+        updated_at TEXT,
+        PRIMARY KEY (stock_id, dividend_year, period)
+      );
+
+      CREATE TABLE IF NOT EXISTS mops_financial_reports (
+        stock_id TEXT NOT NULL,
+        year INTEGER NOT NULL,
+        quarter INTEGER NOT NULL,
+        revenue REAL,
+        gross_profit REAL,
+        operating_profit REAL,
+        net_income REAL,
+        eps_basic REAL,
+        operating_expenses REAL,
+        non_op_income_expenses REAL,
+        total_assets REAL,
+        total_liabilities REAL,
+        total_equity REAL,
+        current_assets REAL,
+        current_liabilities REAL,
+        cash_and_equivalents REAL,
+        inventories REAL,
+        accounts_receivable REAL,
+        accounts_payable REAL,
+        fixed_assets REAL,
+        share_capital REAL,
+        cfo REAL,
+        cfi REAL,
+        cff REAL,
+        capex REAL,
+        fcf REAL,
+        auditor_opinion TEXT,
+        is_unqualified_opinion INTEGER DEFAULT 1,
+        is_estimated INTEGER DEFAULT 0,
+        data_source TEXT DEFAULT 'mops_ixbrl',
+        updated_at TEXT,
+        PRIMARY KEY (stock_id, year, quarter)
+      );
+
+      CREATE TABLE IF NOT EXISTS twsthr_shareholding (
+        stock_id TEXT PRIMARY KEY,
+        data_json TEXT NOT NULL,
+        updated_at TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS sync_metadata (
+        key TEXT PRIMARY KEY,
+        value TEXT,
+        updated_at TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS scan_cache (
+        cache_key TEXT PRIMARY KEY,
+        data_version INTEGER NOT NULL DEFAULT 1,
+        include_pb INTEGER NOT NULL DEFAULT 0,
+        total_scanned INTEGER NOT NULL DEFAULT 0,
+        payload_json TEXT NOT NULL,
+        computed_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS watchlist (
+        stock_id TEXT PRIMARY KEY,
+        note TEXT NOT NULL DEFAULT '',
+        target_buy_price REAL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+    `);
+  }
+
+  private runInTransaction(fn: () => void): void {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      fn();
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  isEmpty(): boolean {
+    const row = this.db.prepare('SELECT COUNT(*) AS cnt FROM companies').get() as { cnt: number };
+    return !row || Number(row.cnt) === 0;
+  }
+
+  getDbFileSizeMb(): number {
+    try {
+      const stat = fs.statSync(this.dbPath);
+      return Math.round((stat.size / (1024 * 1024)) * 100) / 100;
+    } catch {
+      return 0;
+    }
+  }
+
+  getMeta(key: string): string | null {
+    const row = this.db.prepare('SELECT value FROM sync_metadata WHERE key = ?').get(key) as
+      | { value: string }
+      | undefined;
+    return row?.value ?? null;
+  }
+
+  setMeta(key: string, value: string): void {
+    const nowTs = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    this.db
+      .prepare('INSERT OR REPLACE INTO sync_metadata (key, value, updated_at) VALUES (?, ?, ?)')
+      .run(key, value, nowTs);
+  }
+
+  upsertCompanies(rows: CompanyRow[]): void {
+    if (!rows.length) return;
+    const stmt = this.db.prepare(`
+      INSERT OR REPLACE INTO companies (
+        stock_id, company_name, short_name, industry_code, industry_name,
+        paid_capital, shares_outstanding, preferred_shares, private_placement_shares,
+        par_value, setup_date, listed_date, cpa_firm, website, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    this.runInTransaction(() => {
+      for (const r of rows) {
+        stmt.run(
+          r.stock_id,
+          r.company_name,
+          r.short_name,
+          r.industry_code,
+          r.industry_name,
+          r.paid_capital || 0,
+          r.shares_outstanding || 0,
+          r.preferred_shares || 0,
+          r.private_placement_shares || 0,
+          r.par_value || '',
+          r.setup_date || '',
+          r.listed_date || '',
+          r.cpa_firm || '',
+          r.website || '',
+          r.updated_at || ''
+        );
+      }
+    });
+  }
+
+  upsertDailyBwibbu(rows: DailyBwibbuRow[]): void {
+    if (!rows.length) return;
+    const stmt = this.db.prepare(`
+      INSERT OR REPLACE INTO daily_bwibbu (
+        stock_id, company_name, date, close_price, pe_ratio,
+        dividend_yield, pb_ratio, dividend_year, fiscal_year_quarter,
+        implied_ttm_eps, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    this.runInTransaction(() => {
+      for (const r of rows) {
+        stmt.run(
+          r.stock_id,
+          r.company_name || '',
+          r.date || '',
+          toDbNum(r.close_price),
+          toDbNum(r.pe_ratio),
+          toDbNum(r.dividend_yield),
+          toDbNum(r.pb_ratio),
+          r.dividend_year || '',
+          r.fiscal_year_quarter || '',
+          toDbNum(r.implied_ttm_eps),
+          r.updated_at || ''
+        );
+      }
+    });
+  }
+
+  upsertMonthlyRevenues(rows: MonthlyRevenueRow[]): void {
+    if (!rows.length) return;
+    const stmt = this.db.prepare(`
+      INSERT OR REPLACE INTO monthly_revenues (
+        stock_id, year, month, data_ym, rev_month, rev_ytd,
+        rev_last_year, rev_yoy_pct, rev_mom_pct, company_name
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    this.runInTransaction(() => {
+      for (const r of rows) {
+        stmt.run(
+          r.stock_id,
+          r.year,
+          r.month,
+          r.data_ym || '',
+          r.rev_month || 0,
+          r.rev_ytd || 0,
+          r.rev_last_year || 0,
+          r.rev_yoy_pct || 0,
+          r.rev_mom_pct || 0,
+          r.company_name || ''
+        );
+      }
+    });
+  }
+
+  upsertIncomeStatements(rows: IncomeStatementRow[]): void {
+    if (!rows.length) return;
+    const stmt = this.db.prepare(`
+      INSERT OR REPLACE INTO income_statements (
+        stock_id, year, quarter, company_name, revenue,
+        net_income, eps_basic, operating_profit, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    this.runInTransaction(() => {
+      for (const r of rows) {
+        stmt.run(
+          r.stock_id,
+          r.year,
+          r.quarter,
+          r.company_name || '',
+          r.revenue || 0,
+          r.net_income || 0,
+          r.eps_basic || 0,
+          r.operating_profit || 0,
+          r.updated_at || ''
+        );
+      }
+    });
+  }
+
+  upsertBalanceSheets(rows: BalanceSheetRow[]): void {
+    if (!rows.length) return;
+    const stmt = this.db.prepare(`
+      INSERT OR REPLACE INTO balance_sheets (
+        stock_id, year, quarter, date_str, total_assets, current_assets,
+        non_current_assets, total_liab, current_liab, non_current_liab,
+        total_equity, stock_capital, retained_earnings, nav_per_share,
+        debt_ratio, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    this.runInTransaction(() => {
+      for (const r of rows) {
+        stmt.run(
+          r.stock_id,
+          r.year,
+          r.quarter,
+          r.date_str || '',
+          toDbNum(r.total_assets),
+          toDbNum(r.current_assets),
+          toDbNum(r.non_current_assets),
+          toDbNum(r.total_liab),
+          toDbNum(r.current_liab),
+          toDbNum(r.non_current_liab),
+          toDbNum(r.total_equity),
+          toDbNum(r.stock_capital),
+          toDbNum(r.retained_earnings),
+          toDbNum(r.nav_per_share),
+          toDbNum(r.debt_ratio),
+          r.updated_at || ''
+        );
+      }
+    });
+  }
+
+  upsertDividends(rows: DividendRow[]): void {
+    if (!rows.length) return;
+    const stmt = this.db.prepare(`
+      INSERT OR REPLACE INTO dividends (
+        stock_id, dividend_year, period, company_name,
+        cash_div_earnings, cash_div_reserve, cash_div_capital,
+        cash_div_total, stock_div_earnings, net_income, ex_div_date, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    this.runInTransaction(() => {
+      for (const r of rows) {
+        stmt.run(
+          r.stock_id,
+          String(r.dividend_year || ''),
+          String(r.period || ''),
+          r.company_name || '',
+          r.cash_div_earnings || 0,
+          r.cash_div_reserve || 0,
+          r.cash_div_capital || 0,
+          r.cash_div_total || 0,
+          r.stock_div_earnings || 0,
+          r.net_income || 0,
+          r.ex_div_date || '',
+          r.updated_at || ''
+        );
+      }
+    });
+  }
+
+  upsertAnnualPrices(rows: AnnualPriceRow[]): void {
+    if (!rows.length) return;
+    const stmt = this.db.prepare(`
+      INSERT OR REPLACE INTO annual_prices (
+        stock_id, year, year_tw, price_high, price_low, avg_close, trade_volume
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    `);
+    this.runInTransaction(() => {
+      for (const r of rows) {
+        stmt.run(
+          r.stock_id,
+          r.year,
+          r.year_tw || '',
+          r.price_high || 0,
+          r.price_low || 0,
+          r.avg_close || 0,
+          r.trade_volume || 0
+        );
+      }
+    });
+  }
+
+  upsertMopsReports(rows: MopsReportRow[]): void {
+    if (!rows.length) return;
+    const stmt = this.db.prepare(`
+      INSERT OR REPLACE INTO mops_financial_reports (
+        stock_id, year, quarter, revenue, gross_profit, operating_profit, net_income,
+        eps_basic, operating_expenses, non_op_income_expenses, total_assets,
+        total_liabilities, total_equity, current_assets, current_liabilities,
+        cash_and_equivalents, inventories, accounts_receivable, accounts_payable,
+        fixed_assets, share_capital, cfo, cfi, cff, capex, fcf,
+        auditor_opinion, is_unqualified_opinion, is_estimated, data_source, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    this.runInTransaction(() => {
+      for (const r of rows) {
+        stmt.run(
+          r.stock_id,
+          r.year,
+          r.quarter,
+          toDbNum(r.revenue),
+          toDbNum(r.gross_profit),
+          toDbNum(r.operating_profit),
+          toDbNum(r.net_income),
+          toDbNum(r.eps_basic),
+          toDbNum(r.operating_expenses),
+          toDbNum(r.non_op_income_expenses),
+          toDbNum(r.total_assets),
+          toDbNum(r.total_liabilities),
+          toDbNum(r.total_equity),
+          toDbNum(r.current_assets),
+          toDbNum(r.current_liabilities),
+          toDbNum(r.cash_and_equivalents),
+          toDbNum(r.inventories),
+          toDbNum(r.accounts_receivable),
+          toDbNum(r.accounts_payable),
+          toDbNum(r.fixed_assets),
+          toDbNum(r.share_capital),
+          toDbNum(r.cfo),
+          toDbNum(r.cfi),
+          toDbNum(r.cff),
+          toDbNum(r.capex),
+          toDbNum(r.fcf),
+          r.auditor_opinion || '',
+          r.is_unqualified_opinion ? 1 : 0,
+          r.is_estimated ? 1 : 0,
+          r.data_source || 'mops_ixbrl',
+          r.updated_at || ''
+        );
+      }
+    });
+  }
+
+  upsertShareholding(stockId: string, payload: Record<string, unknown>): void {
+    const nowTs = String(payload.updated_at || new Date().toISOString().slice(0, 19).replace('T', ' '));
+    this.db
+      .prepare('INSERT OR REPLACE INTO twsthr_shareholding (stock_id, data_json, updated_at) VALUES (?, ?, ?)')
+      .run(stockId, JSON.stringify(payload), nowTs);
+  }
+
+  loadAll(): {
+    companies: any[];
+    monthly_revenues: any[];
+    income_statements: any[];
+    annual_prices: any[];
+    daily_bwibbu: any[];
+    balance_sheets: any[];
+    dividends: any[];
+    mops_financial_reports: any[];
+    twsthr_shareholding: any[];
+    sync_metadata: any[];
+  } {
+    return {
+      companies: this.db.prepare('SELECT * FROM companies').all(),
+      monthly_revenues: this.db.prepare('SELECT * FROM monthly_revenues').all(),
+      income_statements: this.db.prepare('SELECT * FROM income_statements').all(),
+      annual_prices: this.db.prepare('SELECT * FROM annual_prices').all(),
+      daily_bwibbu: this.db.prepare('SELECT * FROM daily_bwibbu').all(),
+      balance_sheets: this.db.prepare('SELECT * FROM balance_sheets').all(),
+      dividends: this.db.prepare('SELECT * FROM dividends').all(),
+      mops_financial_reports: this.db.prepare('SELECT * FROM mops_financial_reports').all(),
+      twsthr_shareholding: this.db.prepare('SELECT * FROM twsthr_shareholding').all(),
+      sync_metadata: this.db.prepare('SELECT * FROM sync_metadata').all(),
+    };
+  }
+
+  getScanCache(cacheKey: string): {
+    cache_key: string;
+    data_version: number;
+    include_pb: boolean;
+    total_scanned: number;
+    payload_json: string;
+    computed_at: string;
+  } | null {
+    const row = this.db
+      .prepare('SELECT cache_key, data_version, include_pb, total_scanned, payload_json, computed_at FROM scan_cache WHERE cache_key = ?')
+      .get(cacheKey) as
+      | {
+          cache_key: string;
+          data_version: number;
+          include_pb: number;
+          total_scanned: number;
+          payload_json: string;
+          computed_at: string;
+        }
+      | undefined;
+    if (!row) return null;
+    return {
+      cache_key: row.cache_key,
+      data_version: Number(row.data_version ?? 0),
+      include_pb: Boolean(row.include_pb),
+      total_scanned: Number(row.total_scanned ?? 0),
+      payload_json: row.payload_json,
+      computed_at: row.computed_at,
+    };
+  }
+
+  saveScanCache(entry: {
+    cache_key: string;
+    data_version: number;
+    include_pb: boolean;
+    total_scanned: number;
+    payload_json: string;
+    computed_at: string;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO scan_cache
+          (cache_key, data_version, include_pb, total_scanned, payload_json, computed_at)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        entry.cache_key,
+        entry.data_version,
+        entry.include_pb ? 1 : 0,
+        entry.total_scanned,
+        entry.payload_json,
+        entry.computed_at
+      );
+  }
+
+  clearScanCache(): void {
+    this.db.exec('DELETE FROM scan_cache');
+  }
+
+  getWatchlist(): {
+    stock_id: string;
+    note: string;
+    target_buy_price: number | null;
+    created_at: string;
+    updated_at: string;
+  }[] {
+    const rows = this.db
+      .prepare('SELECT stock_id, note, target_buy_price, created_at, updated_at FROM watchlist ORDER BY updated_at DESC')
+      .all() as {
+      stock_id: string;
+      note: string;
+      target_buy_price: number | null;
+      created_at: string;
+      updated_at: string;
+    }[];
+    return rows.map((r) => ({
+      stock_id: String(r.stock_id),
+      note: String(r.note ?? ''),
+      target_buy_price: r.target_buy_price !== null && r.target_buy_price !== undefined ? Number(r.target_buy_price) : null,
+      created_at: String(r.created_at),
+      updated_at: String(r.updated_at),
+    }));
+  }
+
+  upsertWatchlistItem(stockId: string, note = '', targetBuyPrice: number | null = null): void {
+    const sid = stockId.trim();
+    if (!sid) return;
+    const nowTs = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    const existing = this.db.prepare('SELECT created_at FROM watchlist WHERE stock_id = ?').get(sid) as
+      | { created_at: string }
+      | undefined;
+    const createdAt = existing?.created_at || nowTs;
+    const target = targetBuyPrice !== null && Number.isFinite(targetBuyPrice) && targetBuyPrice > 0 ? targetBuyPrice : null;
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO watchlist (stock_id, note, target_buy_price, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      .run(sid, note.slice(0, 200), target, createdAt, nowTs);
+  }
+
+  removeWatchlistItem(stockId: string): boolean {
+    const res = this.db.prepare('DELETE FROM watchlist WHERE stock_id = ?').run(stockId.trim());
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  close(): void {
+    try {
+      this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } catch {
+      // ignore checkpoint failure during shutdown
+    }
+    this.db.close();
+  }
+}

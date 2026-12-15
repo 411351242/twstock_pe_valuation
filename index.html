@@ -1,0 +1,832 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>台股估值與市場掃描系統</title>
+  <meta name="description" content="台股個股本益比 / 淨值比估值、歷史趨勢圖表、集保股權籌碼、全市場掃描與自選觀察清單。" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Noto+Sans+TC:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
+    rel="stylesheet" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script>
+    if (typeof Chart === 'undefined') {
+      document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"><\/script>');
+    }
+  </script>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+
+<body>
+
+  <header class="top-nav">
+    <div class="top-nav-inner">
+      <div class="top-nav-brand">
+        <svg class="brand-mark" width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect x="2" y="2" width="20" height="20" rx="5" fill="rgba(249,115,22,0.14)" stroke="#f97316" stroke-width="1.5" />
+          <path d="M7 15V11M12 15V7M17 15V9" stroke="#f97316" stroke-width="2" stroke-linecap="round" />
+        </svg>
+        <span class="top-nav-title">台股估值系統</span>
+      </div>
+
+      <nav class="nav-tabs" id="main-nav-tabs" aria-label="主功能分頁">
+        <button type="button" class="nav-tab active" data-tab="single" onclick="switchTab('single')">個股估值</button>
+        <button type="button" class="nav-tab" data-tab="shareholding" onclick="switchTab('shareholding')">股權籌碼</button>
+        <button type="button" class="nav-tab" data-tab="scan" onclick="switchTab('scan')">全市場掃描</button>
+        <button type="button" class="nav-tab" data-tab="watchlist" onclick="switchTab('watchlist')">自選清單 <span id="watchlist-nav-count"></span></button>
+      </nav>
+
+      <div class="top-nav-actions">
+        <span id="db-status-badge" class="nav-status-meta">載入中...</span>
+        <button type="button" class="btn-primary btn-nav-cta" id="btn-master-market-sync" onclick="openMasterSyncModal()">
+          <span id="master-sync-top-text">資料同步</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+
+    <!-- ─── TAB 1: 個股估值 ─── -->
+    <div id="tab-single">
+      <section class="toolbar-panel" aria-label="標的選擇與操作">
+        <div class="search-grid">
+          <div class="field-group field-search">
+            <label for="input-stock-id">股票代號 / 名稱</label>
+            <input id="input-stock-id" type="text" placeholder="2330 或 台積電" maxlength="10"
+              autocomplete="off" value="2330" oninput="onStockInput(this.value)" onfocus="onStockInput(this.value)" />
+            <div id="autocomplete-box" class="autocomplete-box hidden"></div>
+          </div>
+
+          <div class="field-group">
+            <label for="select-industry">產業類別</label>
+            <select id="select-industry" onchange="onIndustrySelect(this.value)">
+              <option value="">全部產業</option>
+            </select>
+          </div>
+
+          <div class="field-group">
+            <label for="select-stock-by-industry">產業標的</label>
+            <select id="select-stock-by-industry" onchange="onIndustryStockSelect(this.value)">
+              <option value="">選擇標的</option>
+            </select>
+          </div>
+
+          <div class="search-actions-row">
+            <button type="button" class="btn-primary" id="btn-valuate" onclick="runAutoValuation()">
+              <span id="btn-text">估值</span>
+              <span id="btn-spinner" class="hidden"><span class="spinner"></span></span>
+            </button>
+            <button type="button" class="btn-secondary" id="btn-single-stock-sync" onclick="syncActiveStockData()">
+              <span id="single-sync-btn-icon"></span><span id="single-sync-btn-text">同步財報</span>
+            </button>
+            <button type="button" class="btn-secondary" id="btn-mops-report-open" onclick="openMopsReportModal()">
+              <span>四大報表</span>
+            </button>
+            <button type="button" class="watchlist-action-btn" id="btn-toggle-watchlist" onclick="toggleActiveStockWatchlist()">
+              <span id="watchlist-btn-icon">☆</span>
+              <span id="watchlist-btn-text">追蹤</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <div id="alert-area" aria-live="polite"></div>
+
+      <div id="result-area">
+        <!-- 核心估值 4 指標 -->
+        <div class="metrics-hero-grid">
+          <div class="metric-card accent-orange">
+            <div class="metric-label">目前股價</div>
+            <div class="metric-value neu" id="m-price-cur">—</div>
+            <div class="metric-sub">收盤價</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-label">今年預估 EPS</div>
+            <div class="metric-value neu" id="m-eps-cy">—</div>
+            <div class="metric-sub">元 / 股</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-label">明年預估 EPS</div>
+            <div class="metric-value pos" id="m-eps-ny">—</div>
+            <div class="metric-sub">元 / 股</div>
+          </div>
+          <div class="metric-card accent-orange">
+            <div class="metric-label">盈虧比</div>
+            <div class="metric-value hi" id="m-rr-best">—</div>
+            <div class="metric-sub">風險報酬倍數</div>
+          </div>
+        </div>
+
+        <!-- 企業基本快照列 -->
+        <div class="profile-strip">
+          <div class="profile-cell">
+            <div class="profile-label">總市值</div>
+            <div class="profile-val" id="m-market-cap">—</div>
+            <div class="profile-sub" id="m-cap-badge">—</div>
+          </div>
+          <div class="profile-cell">
+            <div class="profile-label">現金流類型</div>
+            <div class="profile-val" id="m-cf-category">—</div>
+            <div class="profile-sub" id="m-cf-label">—</div>
+          </div>
+          <div class="profile-cell">
+            <div class="profile-label">公司資歷</div>
+            <div class="profile-val" id="m-company-years">—</div>
+            <div class="profile-sub" id="m-company-dates">—</div>
+          </div>
+          <div class="profile-cell">
+            <div class="profile-label">流通股本</div>
+            <div class="profile-val" id="m-shares-out">—</div>
+            <div class="profile-sub" id="m-shares-par">—</div>
+          </div>
+          <div class="profile-cell">
+            <div class="profile-label">特別股 / 私募</div>
+            <div class="profile-val" id="m-pref-shares">—</div>
+            <div class="profile-sub" id="m-priv-shares">—</div>
+          </div>
+          <div class="profile-cell">
+            <div class="profile-label">簽證會計師</div>
+            <div class="profile-val profile-val-sm" id="m-cpa-firm">—</div>
+            <div class="profile-sub" id="m-cpa-badge">—</div>
+          </div>
+          <div class="profile-cell">
+            <div class="profile-label">官方網站</div>
+            <div class="profile-val profile-val-sm">
+              <a href="#" target="_blank" rel="noopener noreferrer" id="m-website-link" class="profile-link">官網</a>
+            </div>
+            <div class="profile-sub" id="m-website-domain">—</div>
+          </div>
+        </div>
+
+        <!-- 趨勢圖表 1 -->
+        <div class="two-col">
+          <div class="card">
+            <div class="card-title" id="chart-river-title">歷史本益比河流圖</div>
+            <div class="chart-box"><canvas id="chart-pe-river"></canvas></div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">近 12 月營收與年增率</div>
+            <div class="chart-box"><canvas id="chart-monthly-rev"></canvas></div>
+          </div>
+        </div>
+
+        <!-- 趨勢圖表 2 -->
+        <div class="two-col">
+          <div class="card">
+            <div class="card-title">EPS 歷史與預估</div>
+            <div class="chart-box"><canvas id="chart-eps-trend"></canvas></div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">同業關鍵指標對比</div>
+            <div class="chart-box"><canvas id="chart-industry-compare"></canvas></div>
+          </div>
+        </div>
+
+        <!-- 同業基準與杜邦拆解 -->
+        <div class="two-col">
+          <div class="card">
+            <div class="card-title card-title-between">
+              <span>同業基準對照</span>
+              <span id="benchmark-source-badge" class="card-meta"></span>
+            </div>
+
+            <div class="benchmark-row">
+              <div class="benchmark-label"><span>稅後淨利率</span></div>
+              <div class="benchmark-bar-wrap">
+                <div class="benchmark-bar-company" id="bm-bar-net-margin" style="width:0%;">
+                  <span class="bar-val-inside" id="bm-company-val-net-margin">—</span>
+                </div>
+                <div class="benchmark-bar-industry" id="bm-ind-net-margin" style="left:0%;">
+                  <span class="ind-pin-pill" id="bm-ind-val-net-margin">—</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="benchmark-row">
+              <div class="benchmark-label"><span>ROE</span></div>
+              <div class="benchmark-bar-wrap">
+                <div class="benchmark-bar-company" id="bm-bar-roe" style="width:0%;">
+                  <span class="bar-val-inside" id="bm-company-val-roe">—</span>
+                </div>
+                <div class="benchmark-bar-industry" id="bm-ind-roe" style="left:0%;">
+                  <span class="ind-pin-pill" id="bm-ind-val-roe">—</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="benchmark-row">
+              <div class="benchmark-label"><span>CFO / 淨利比</span></div>
+              <div class="benchmark-bar-wrap">
+                <div class="benchmark-bar-company" id="bm-bar-cfo" style="width:0%;">
+                  <span class="bar-val-inside" id="bm-company-val-cfo">—</span>
+                </div>
+                <div class="benchmark-bar-industry" id="bm-ind-cfo" style="left:0%;">
+                  <span class="ind-pin-pill" id="bm-ind-val-cfo">—</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="chart-guide-badge">
+              <span><span class="dot-legend green"></span>優於同業</span>
+              <span><span class="dot-legend red"></span>低於同業</span>
+              <span><span class="dot-legend orange"></span>產業基準線</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">ROE 杜邦拆解</div>
+
+            <div class="dupont-multi-tier">
+              <div class="dupont-level-card">
+                <div class="dupont-tier-node dupont-top-node">
+                  <div class="node-tag">ROE <span class="node-formula">= 淨利 / 平均權益</span></div>
+                  <div class="node-val dupont-roe-val" id="dp-roe">—%</div>
+                </div>
+              </div>
+
+              <div class="dupont-nodes-row">
+                <div class="dupont-tier-node">
+                  <div class="node-tag">稅後淨利率 <span class="node-formula">淨利/營收</span></div>
+                  <div class="node-val" id="dp-margin">—%</div>
+                </div>
+                <span class="dupont-op-badge">×</span>
+                <div class="dupont-tier-node">
+                  <div class="node-tag">資產週轉率 <span class="node-formula">營收/資產</span></div>
+                  <div class="node-val" id="dp-turnover">—x</div>
+                </div>
+                <span class="dupont-op-badge">×</span>
+                <div class="dupont-tier-node">
+                  <div class="node-tag">權益乘數 <span class="node-formula">資產/權益</span></div>
+                  <div class="node-val accent" id="dp-multiplier">—x</div>
+                </div>
+              </div>
+
+              <div class="dupont-nodes-grid">
+                <div class="dupont-tier-node">
+                  <div class="node-tag">營業利益率 <span class="node-formula">營業利益/營收</span></div>
+                  <div class="node-val" id="dp-ebit-margin">—%</div>
+                </div>
+                <div class="dupont-tier-node">
+                  <div class="node-tag">利息負擔比 <span class="node-formula">稅前/營業利益</span></div>
+                  <div class="node-val" id="dp-interest-burden">—x</div>
+                </div>
+                <div class="dupont-tier-node">
+                  <div class="node-tag">稅負留存比 <span class="node-formula">稅後/稅前</span></div>
+                  <div class="node-val" id="dp-tax-retention">—x</div>
+                </div>
+                <div class="dupont-tier-node">
+                  <div class="node-tag">負債比率 <span class="node-formula">1 - 1/乘數</span></div>
+                  <div class="node-val" id="dp-liability-ratio">—%</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 合理股價區間與盈虧比 -->
+        <div class="two-col">
+          <div class="card">
+            <div class="card-title">預估合理股價區間</div>
+
+            <div class="price-bar-row">
+              <div class="benchmark-label"><span id="lbl-con-title">保守估算（歷史均值）</span></div>
+              <div class="price-bar-wrap">
+                <div class="price-bar-range conservative" id="fill-con" style="left:0%;width:60%;">
+                  <span class="price-range-txt" id="txt-fill-con">—</span>
+                </div>
+                <div class="price-bar-current" id="cur-con" style="left:50%;">
+                  <span class="cur-price-pill" id="txt-cur-con">—</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="price-bar-row">
+              <div class="benchmark-label"><span id="lbl-sta-title">近一年基準</span></div>
+              <div class="price-bar-wrap">
+                <div class="price-bar-range static-pe" id="fill-sta" style="left:0%;width:60%;">
+                  <span class="price-range-txt" id="txt-fill-sta">—</span>
+                </div>
+                <div class="price-bar-current" id="cur-sta" style="left:50%;">
+                  <span class="cur-price-pill" id="txt-cur-sta">—</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="chart-guide-badge">
+              <span><span class="dot-legend orange"></span>橘線：目前股價</span>
+              <span><span class="dot-legend neutral"></span>區間：下限 ~ 上限</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">盈虧比與評級</div>
+            <div class="rr-gauge-wrap">
+              <div class="rr-gauge">
+                <svg viewBox="0 0 200 110">
+                  <path d="M 20 100 A 80 80 0 0 1 180 100" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="16"
+                    stroke-linecap="round" />
+                  <path id="gauge-arc" d="M 20 100 A 80 80 0 0 1 180 100" fill="none" stroke="url(#gaugeGrad)"
+                    stroke-width="16" stroke-linecap="round" stroke-dasharray="251.3" stroke-dashoffset="251.3" />
+                  <defs>
+                    <linearGradient id="gaugeGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                      <stop offset="0%" stop-color="#ef4444" />
+                      <stop offset="45%" stop-color="#f97316" />
+                      <stop offset="100%" stop-color="#22c55e" />
+                    </linearGradient>
+                  </defs>
+                </svg>
+                <div class="rr-label">
+                  <div class="rr-value" id="g-rr-value">—</div>
+                  <div class="rr-sub">盈虧比</div>
+                </div>
+              </div>
+              <div id="classification-badge" class="badge tier-0">—</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 情境敏感度試算 -->
+        <div class="card" id="scenario-simulator-card">
+          <div class="card-title card-title-between">
+            <div class="card-title-group">
+              <span>情境敏感度試算</span>
+              <span id="scenario-mode-label" class="card-meta">—</span>
+            </div>
+            <div class="card-actions-inline">
+              <button type="button" class="btn-secondary btn-compact" id="btn-scenario-verify" onclick="applyScenarioToServer()">後端複驗</button>
+              <button type="button" class="btn-ghost btn-compact" id="btn-scenario-reset" onclick="resetScenarioInputs()">重設</button>
+            </div>
+          </div>
+          <div id="scenario-server-verify" class="scenario-verify-line hidden"></div>
+          <div class="scenario-grid">
+            <div class="scenario-controls-box" id="scenario-controls-area">
+              <div class="empty-hint">載入個股後自動建立參數</div>
+            </div>
+            <div>
+              <div class="scenario-kpi-strip">
+                <div class="scenario-kpi-box">
+                  <div class="scenario-kpi-label" id="scen-kpi-main-label">明年預估 EPS</div>
+                  <div class="scenario-kpi-num" id="scen-kpi-main-val">—</div>
+                </div>
+                <div class="scenario-kpi-box">
+                  <div class="scenario-kpi-label">合理股價區間</div>
+                  <div class="scenario-kpi-num" id="scen-kpi-range">—</div>
+                </div>
+                <div class="scenario-kpi-box">
+                  <div class="scenario-kpi-label">預估盈虧比</div>
+                  <div class="scenario-kpi-num" id="scen-kpi-rr">—</div>
+                </div>
+              </div>
+              <div id="scenario-matrix-container"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 9 大財務診斷檢核表 -->
+        <div class="card">
+          <div class="card-title card-title-between">
+            <span>財務指標檢核 (9 項)</span>
+            <span id="mops-source-badge" class="card-meta"></span>
+          </div>
+          <div class="checklist-grid" id="checklist-grid-area"></div>
+        </div>
+
+        <!-- 估值推導公式 -->
+        <div class="card" id="card-valuation-stages">
+          <div class="card-title card-title-between">
+            <span id="v-stages-title">估值模型推導與數值</span>
+            <span class="card-meta" id="v-stages-stock-badge">—</span>
+          </div>
+          <div class="stages-container" id="valuation-stages-grid">
+            <div class="empty-hint empty-span">選擇個股以檢視推導數值</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ─── TAB 2: 股權籌碼 ─── -->
+    <div id="tab-shareholding" class="hidden">
+      <div class="card">
+        <div class="card-title card-title-between sh-header-bar">
+          <div>
+            <h2 id="sh-stock-name" class="sh-heading">集保股權分散</h2>
+            <div id="sh-cache-badge" class="card-meta">TDCC 集保中心</div>
+          </div>
+          <button type="button" class="btn-secondary btn-compact" id="btn-sh-refresh" onclick="loadShareholdingData(true)">更新籌碼</button>
+        </div>
+
+        <div class="sh-metrics-grid">
+          <div class="metric-card accent-orange">
+            <div class="metric-label">大股東 (&gt;400張)</div>
+            <div class="metric-value pos" id="sh-m-400-pct">—</div>
+            <div class="metric-sub" id="sh-m-400-sub">4W: — · 12W: — · 52W: —</div>
+          </div>
+          <div class="metric-card" id="sh-signal-card">
+            <div class="metric-label">千張大戶 (&gt;1000張)</div>
+            <div class="metric-value hi" id="sh-m-1000-pct">—</div>
+            <div class="metric-sub" id="sh-m-1000-sub">4W: — · 12W: — · 52W: —</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-label">散戶 (&lt;10張)</div>
+            <div class="metric-value neg" id="sh-m-retail-pct">—</div>
+            <div class="metric-sub" id="sh-m-retail-sub">12W: —</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-label">52 週籌碼位階</div>
+            <div class="metric-value neu" id="sh-m-range-val">—</div>
+            <div class="metric-sub" id="sh-m-range-sub">高: — · 低: —</div>
+            <div class="range-bar-track">
+              <div class="range-bar-fill" id="sh-range-bar-fill" style="width:0%;"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="subview-panel-flow" class="subview-panel">
+        <div class="two-col">
+          <div class="card">
+            <div class="card-title">四大族群單期變動 (Δ%)</div>
+            <div class="chart-box chart-box-lg"><canvas id="chartStackedAreaCanvas"></canvas></div>
+          </div>
+          <div class="card">
+            <div class="card-title">大股東單期增減 (Δ%)</div>
+            <div class="chart-box chart-box-lg"><canvas id="chartDualAxisCanvas"></canvas></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="subview-panel-structure" class="subview-panel">
+        <div class="two-col two-col-struct">
+          <div class="card">
+            <div class="card-title">最新持股結構占比</div>
+            <div class="chart-box chart-box-lg"><canvas id="chartGroupedDoughnutCanvas"></canvas></div>
+          </div>
+          <div class="card">
+            <div class="card-title">千張大戶持股趨勢</div>
+            <div class="chart-box chart-box-lg"><canvas id="chartSuperMajorCanvas"></canvas></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="subview-panel-matrix" class="subview-panel">
+        <div class="two-col">
+          <div class="card">
+            <div class="card-title">多期籌碼異動對比</div>
+            <div class="chart-box chart-box-md"><canvas id="chartMultiPeriodDeltaCanvas"></canvas></div>
+          </div>
+          <div class="card">
+            <div class="card-title">近一季族群淨增減</div>
+            <div class="chart-box chart-box-md"><canvas id="chartGroupedDeltaCanvas"></canvas></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="subview-panel-table" class="subview-panel">
+        <div class="card">
+          <div class="card-title card-title-between">
+            <div class="card-title-group">
+              <span id="sh-detail-table-title">集保分級明細</span>
+              <div class="timescale-tab-bar">
+                <button type="button" class="ts-tab" data-ts="month" onclick="switchTimeScale('month', this)">月</button>
+                <button type="button" class="ts-tab" data-ts="week" onclick="switchTimeScale('week', this)">週</button>
+                <button type="button" class="ts-tab active" data-ts="50w" onclick="switchTimeScale('50w', this)">近 50 週</button>
+              </div>
+            </div>
+            <div class="card-actions-inline">
+              <input type="text" id="sh-table-search" class="inline-search-input" placeholder="篩選日期..."
+                oninput="filterShareholdingTable(this.value)" />
+              <span class="card-meta" id="sh-record-count">0 筆</span>
+            </div>
+          </div>
+
+          <div class="data-table-wrap table-scroll-lg">
+            <table>
+              <thead>
+                <tr>
+                  <th>日期</th>
+                  <th>&gt;400張</th>
+                  <th>單期 Δ</th>
+                  <th>&gt;1000張</th>
+                  <th>&lt;10張</th>
+                  <th>&lt;1張</th><th>1~5</th><th>5~10</th><th>10~15</th><th>15~20</th>
+                  <th>20~30</th><th>30~40</th><th>40~50</th><th>50~100</th><th>100~200</th>
+                  <th>200~400</th><th>400~600</th><th>600~800</th><th>800~1000</th><th>&gt;1000</th>
+                </tr>
+              </thead>
+              <tbody id="sh-table-body">
+                <tr><td colspan="20" class="empty-cell">尚未載入資料</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span id="sh-industry-title">同產業個股</span></div>
+          <div class="data-table-wrap table-scroll-md">
+            <table>
+              <thead>
+                <tr>
+                  <th>代號</th><th>公司</th><th>產業</th><th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="sh-industry-table-body">
+                <tr><td colspan="4" class="empty-cell">載入中...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ─── TAB 3: 全市場掃描 ─── -->
+    <div id="tab-scan" class="hidden">
+      <section class="toolbar-panel" aria-label="全市場掃描條件">
+        <div class="scan-action-bar">
+          <button type="button" class="btn-primary scan-primary-btn" id="btn-scan-start" onclick="runScan('full', false)">
+            <span id="scan-btn-icon"></span><span id="scan-btn-text">開始掃描</span>
+          </button>
+          <button type="button" class="btn-secondary" id="btn-scan-force" onclick="runScan('full', true)">
+            強制重算
+          </button>
+          <button type="button" class="btn-secondary" id="btn-scan-export" onclick="exportScanCsv()">
+            匯出 CSV
+          </button>
+        </div>
+
+        <div id="scan-filter-bar" class="scan-filter-grid">
+          <div class="field-group">
+            <label for="scan-filter-rr">最低盈虧比</label>
+            <select id="scan-filter-rr" onchange="applyScanFilters()">
+              <option value="0">不限</option>
+              <option value="1.0">&ge; 1.0x</option>
+              <option value="1.5" selected>&ge; 1.5x</option>
+              <option value="2.0">&ge; 2.0x</option>
+              <option value="2.5">&ge; 2.5x</option>
+              <option value="3.0">&ge; 3.0x</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label for="scan-filter-industry">產業別</label>
+            <select id="scan-filter-industry" onchange="applyScanFilters()">
+              <option value="">全部產業</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label for="scan-filter-tier">評級</label>
+            <select id="scan-filter-tier" onchange="applyScanFilters()">
+              <option value="">全部</option>
+              <option value="3">Tier 3 · 指標幾乎符合</option>
+              <option value="2">Tier 2 · 指標部分符合</option>
+              <option value="1">Tier 1 · 指標多項不符</option>
+              <option value="0">Tier 0 · 未達盈虧比門檻</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label for="scan-filter-mode">估值模式</label>
+            <select id="scan-filter-mode" onchange="onScanModeChange()">
+              <option value="ALL">全部</option>
+              <option value="PE">PE 本益比</option>
+              <option value="PB">PB 淨值比</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label for="scan-filter-growth">最低成長 (%)</label>
+            <input id="scan-filter-growth" type="number" step="5" placeholder="10" onchange="applyScanFilters()" />
+          </div>
+          <div class="field-group">
+            <label for="scan-filter-search">搜尋</label>
+            <input id="scan-filter-search" type="text" placeholder="代號或名稱" oninput="applyScanFiltersDebounced()" />
+          </div>
+          <div class="scan-checkbox-cell">
+            <label class="checkbox-label">
+              <input id="scan-include-pb" type="checkbox" onchange="onIncludePbToggle()" />
+              <span>含金融 / 營建 PB</span>
+            </label>
+          </div>
+        </div>
+      </section>
+
+      <div id="scan-progress-card" class="card hidden">
+        <div class="card-title">掃描進度</div>
+        <div class="scan-progress-box">
+          <div class="radar-spinner-wrap"><div class="radar-spinner"></div></div>
+          <div class="scan-progress-detail">
+            <div class="scan-status-header">
+              <span class="scan-status-title" id="scan-status-text">掃描準備中...</span>
+              <span class="scan-status-count" id="scan-count-text">0%</span>
+            </div>
+            <div class="scan-progress-bar-bg">
+              <div class="scan-progress-bar-fill" id="scan-bar-fill"></div>
+            </div>
+            <div class="scan-steps-grid">
+              <div class="scan-step-item active" id="step-scan-1"><span class="step-dot"></span>載入清單</div>
+              <div class="scan-step-item" id="step-scan-2"><span class="step-dot"></span>估值計算</div>
+              <div class="scan-step-item" id="step-scan-3"><span class="step-dot"></span>財務診斷</div>
+              <div class="scan-step-item" id="step-scan-4"><span class="step-dot"></span>排行完成</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="scan-result-card" class="card hidden">
+        <div class="card-title card-title-between">
+          <span id="scan-result-title">掃描排行</span>
+          <span id="scan-cache-badge" class="card-meta"></span>
+        </div>
+        <div class="data-table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th class="sortable-th" onclick="toggleScanSort('stock_id')">代號 ⇅</th>
+                <th>名稱</th>
+                <th>產業</th>
+                <th class="sortable-th" onclick="toggleScanSort('price_current')">股價 ⇅</th>
+                <th class="sortable-th" onclick="toggleScanSort('eps_this_year')">今年 EPS ⇅</th>
+                <th class="sortable-th" onclick="toggleScanSort('eps_next_year')">明年 EPS ⇅</th>
+                <th class="sortable-th" onclick="toggleScanSort('revenue_growth_rate')">營收成長 ⇅</th>
+                <th class="sortable-th" onclick="toggleScanSort('avg_net_margin')">淨利率 ⇅</th>
+                <th class="sortable-th" onclick="toggleScanSort('best_risk_reward')">盈虧比 ⇅</th>
+                <th class="sortable-th" onclick="toggleScanSort('tier')">評級 ⇅</th>
+              </tr>
+            </thead>
+            <tbody id="scan-table-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- ─── TAB 4: 自選清單 ─── -->
+    <div id="tab-watchlist" class="hidden">
+      <section class="toolbar-panel" aria-label="新增觀察標的">
+        <div class="watchlist-add-grid">
+          <div class="field-group">
+            <label for="wl-input-stock">股票代號</label>
+            <input id="wl-input-stock" type="text" placeholder="2330" maxlength="10" />
+          </div>
+          <div class="field-group">
+            <label for="wl-input-target">目標買價 (元)</label>
+            <input id="wl-input-target" type="number" step="0.5" placeholder="900" />
+          </div>
+          <div class="field-group">
+            <label for="wl-input-note">筆記</label>
+            <input id="wl-input-note" type="text" maxlength="200" placeholder="進場策略或備註" />
+          </div>
+          <div>
+            <button type="button" class="btn-primary" id="btn-wl-add" onclick="addWatchlistFromTab()">新增</button>
+          </div>
+        </div>
+      </section>
+
+      <div class="watchlist-summary-grid">
+        <div class="metric-card">
+          <div class="metric-label">追蹤標的</div>
+          <div class="metric-value neu" id="wl-stat-total">0 檔</div>
+          <div class="metric-sub">已儲存</div>
+        </div>
+        <div class="metric-card accent-orange">
+          <div class="metric-label">已達買價</div>
+          <div class="metric-value pos" id="wl-stat-hit">0 檔</div>
+          <div class="metric-sub">現價 &le; 目標買價</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">最高盈虧比</div>
+          <div class="metric-value hi" id="wl-stat-best-rr">—</div>
+          <div class="metric-sub">即時估值</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title card-title-between">
+          <span>自選觀察明細</span>
+          <button type="button" class="btn-secondary btn-compact" onclick="loadWatchlist()">重算估值</button>
+        </div>
+        <div class="data-table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>代號</th>
+                <th>名稱 / 產業</th>
+                <th>目前股價</th>
+                <th>保守區間</th>
+                <th>盈虧比</th>
+                <th>評級</th>
+                <th>目標買價</th>
+                <th>筆記</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="watchlist-table-body">
+              <tr><td colspan="9" class="empty-cell">載入中...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+  </main>
+
+  <!-- 全市場同步與排程 Modal -->
+  <div id="mops-batch-modal" class="modal-overlay hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title">全市場資料同步與排程</div>
+        <button type="button" class="modal-close-btn" aria-label="關閉" onclick="closeMasterSyncModal()">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div id="scheduler-panel" class="scheduler-banner">
+          <div>
+            <div class="scheduler-title">盤後自動排程</div>
+            <div id="scheduler-status-line" class="card-meta">載入排程中...</div>
+          </div>
+          <div class="card-actions-inline">
+            <label class="checkbox-label checkbox-pill">
+              <input type="checkbox" id="chk-scheduler-enabled" onchange="toggleAutoScheduler(this.checked)" checked />
+              <span>啟用自動同步</span>
+            </label>
+            <button type="button" class="btn-secondary btn-compact" id="btn-scheduler-run-now" onclick="triggerSchedulerNow()">同步行情</button>
+          </div>
+        </div>
+
+        <div class="mops-progress-wrap">
+          <div class="modal-progress-head">
+            <span id="mops-status-text" class="modal-status-label">就緒</span>
+            <span id="mops-percent-text" class="modal-pct-label">0.0%</span>
+          </div>
+          <div class="mops-progress-bar-bg">
+            <div id="mops-bar-fill" class="mops-progress-bar-fill"></div>
+          </div>
+          <div class="mops-stat-grid">
+            <div class="mops-stat-item">
+              <div class="mops-stat-label">當前標的</div>
+              <div class="mops-stat-val" id="mops-cur-stock">—</div>
+            </div>
+            <div class="mops-stat-item">
+              <div class="mops-stat-label">進度</div>
+              <div class="mops-stat-val" id="mops-done-count">0 / 0</div>
+            </div>
+            <div class="mops-stat-item">
+              <div class="mops-stat-label">成功</div>
+              <div class="mops-stat-val accent-pos" id="mops-success-count">0</div>
+            </div>
+            <div class="mops-stat-item">
+              <div class="mops-stat-label">速率</div>
+              <div class="mops-stat-val" id="mops-speed-val">0.0 檔/秒</div>
+            </div>
+            <div class="mops-stat-item">
+              <div class="mops-stat-label">剩餘時間</div>
+              <div class="mops-stat-val accent-orange-text" id="mops-eta-val">—</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-controls-row">
+          <span class="card-meta">執行紀錄</span>
+          <div class="card-actions-inline">
+            <button type="button" class="btn-primary btn-compact" id="btn-start-mops-batch" onclick="startMasterMarketSync()">全市場同步</button>
+            <button type="button" class="btn-danger btn-compact" id="btn-stop-mops-batch" onclick="stopMasterMarketSync()" disabled>停止</button>
+          </div>
+        </div>
+
+        <div class="mops-log-console" id="mops-log-console">等待執行指令...</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MOPS 四大報表 Modal -->
+  <div id="mops-report-modal" class="modal-overlay hidden">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <div class="modal-title"><span id="mops-report-title">MOPS 四大財務報表</span></div>
+        <button type="button" class="modal-close-btn" aria-label="關閉" onclick="closeMopsReportModal()">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="nav-tabs modal-subtabs">
+          <button type="button" class="nav-tab active" id="mops-tab-btn-is" onclick="switchMopsStatementTab('is')">損益表</button>
+          <button type="button" class="nav-tab" id="mops-tab-btn-bs" onclick="switchMopsStatementTab('bs')">資產負債表</button>
+          <button type="button" class="nav-tab" id="mops-tab-btn-scf" onclick="switchMopsStatementTab('scf')">現金流量表</button>
+          <button type="button" class="nav-tab" id="mops-tab-btn-audit" onclick="switchMopsStatementTab('audit')">審計意見</button>
+        </div>
+        <div class="data-table-wrap" id="mops-statements-table-container"></div>
+      </div>
+    </div>
+  </div>
+
+  <footer>
+    資料來源：<a href="https://openapi.twse.com.tw" target="_blank" rel="noopener noreferrer">TWSE OpenAPI</a> · MOPS · TDCC
+  </footer>
+
+  <script src="/js/core.js"></script>
+  <script src="/js/shareholding.js"></script>
+  <script src="/js/financials.js"></script>
+  <script src="/js/valuation.js"></script>
+  <script src="/js/scanner.js"></script>
+  <script src="/js/watchlist.js"></script>
+</body>
+
+</html>

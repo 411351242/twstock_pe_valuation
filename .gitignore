@@ -1,0 +1,22 @@
+# Dependencies & build output
+node_modules/
+dist/
+coverage/
+
+# Runtime SQLite WAL database files (regenerated from data/twse_data.json or live TWSE API)
+data/*.sqlite
+data/*.sqlite-wal
+data/*.sqlite-shm
+data/*.db
+
+# Local environment & logs
+.env
+.env.local
+.env.*.local
+*.log
+npm-debug.log*
+
+# Playwright / OS / Editor artifacts
+.playwright-cli/
+.DS_Store
+Thumbs.db

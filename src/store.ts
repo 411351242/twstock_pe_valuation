@@ -1,0 +1,2029 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { MarketDatabase } from './db.js';
+import { fetchWithRetry, getHttpClientStats } from './httpClient.js';
+
+export interface CompanyRow {
+  stock_id: string;
+  company_name: string;
+  short_name: string;
+  industry_code: string;
+  industry_name: string;
+  ind_code: string;
+  ind_name: string;
+  industry: string;
+  paid_capital: number;
+  shares_outstanding: number;
+  preferred_shares: number;
+  private_placement_shares: number;
+  par_value: string;
+  setup_date: string;
+  listed_date: string;
+  cpa_firm: string;
+  website: string;
+  updated_at?: string;
+}
+
+export interface MonthlyRevenueRow {
+  stock_id: string;
+  year: number;
+  month: number;
+  data_ym: string;
+  rev_month: number;
+  rev_ytd: number;
+  rev_last_year: number;
+  rev_month_ly: number;
+  rev_yoy_pct: number;
+  rev_mom_pct: number;
+  company_name: string;
+}
+
+export interface IncomeStatementRow {
+  stock_id: string;
+  year: number;
+  quarter: number;
+  company_name: string;
+  revenue: number;
+  net_income: number;
+  eps_basic: number;
+  operating_profit: number;
+  updated_at?: string;
+}
+
+export interface AnnualPriceRow {
+  stock_id: string;
+  year: number;
+  year_tw: string;
+  price_high: number;
+  price_low: number;
+  avg_close: number;
+  trade_volume: number;
+}
+
+export interface DailyBwibbuRow {
+  stock_id: string;
+  company_name: string;
+  date: string;
+  close_price: number | null;
+  pe_ratio: number | null;
+  dividend_yield: number | null;
+  div_yield: number | null;
+  pb_ratio: number | null;
+  dividend_year: string;
+  fiscal_year_quarter: string;
+  implied_ttm_eps: number | null;
+  updated_at?: string;
+}
+
+export interface BalanceSheetRow {
+  stock_id: string;
+  year: number;
+  quarter: number;
+  date_str: string;
+  total_assets: number | null;
+  current_assets: number | null;
+  non_current_assets: number | null;
+  total_liab: number | null;
+  current_liab: number | null;
+  non_current_liab: number | null;
+  total_equity: number | null;
+  stock_capital: number | null;
+  retained_earnings: number | null;
+  nav_per_share: number | null;
+  debt_ratio: number | null;
+  updated_at?: string;
+}
+
+export interface DividendRow {
+  stock_id: string;
+  company_name: string;
+  dividend_year: string;
+  period: string;
+  cash_div_earnings: number;
+  cash_div_reserve: number;
+  cash_div_capital: number;
+  cash_div_total: number;
+  stock_div_earnings: number;
+  net_income: number;
+  ex_div_date: string;
+  updated_at?: string;
+}
+
+export interface MopsReportRow {
+  stock_id: string;
+  year: number;
+  quarter: number;
+  revenue: number | null;
+  gross_profit: number | null;
+  operating_profit: number | null;
+  net_income: number | null;
+  eps_basic: number | null;
+  operating_expenses: number | null;
+  non_op_income_expenses: number | null;
+  total_assets: number | null;
+  total_liabilities: number | null;
+  total_equity: number | null;
+  current_assets: number | null;
+  current_liabilities: number | null;
+  cash_and_equivalents: number | null;
+  inventories: number | null;
+  accounts_receivable: number | null;
+  accounts_payable: number | null;
+  fixed_assets: number | null;
+  share_capital: number | null;
+  cfo: number | null;
+  cfi: number | null;
+  cff: number | null;
+  capex: number | null;
+  fcf: number | null;
+  auditor_opinion: string;
+  is_unqualified_opinion: number | boolean;
+  is_estimated?: boolean;
+  data_source?: 'mops_ixbrl' | 'synthesized_from_twse';
+  updated_at?: string;
+}
+
+export const INDUSTRY_CODE_MAP: Record<string, string> = {
+  '01': '水泥工業',
+  '02': '食品工業',
+  '03': '塑膠工業',
+  '04': '紡織纖維',
+  '05': '電機機械',
+  '06': '電器電纜',
+  '08': '玻璃陶瓷',
+  '09': '造紙工業',
+  '10': '鋼鐵工業',
+  '11': '橡膠工業',
+  '12': '汽車工業',
+  '14': '建材營造業',
+  '15': '航運業',
+  '16': '觀光餐旅業',
+  '17': '金融保險業',
+  '18': '貿易百貨業',
+  '20': '其他業',
+  '21': '化學工業',
+  '22': '生技醫療業',
+  '23': '油電燃氣業',
+  '24': '半導體業',
+  '25': '電腦及週邊設備業',
+  '26': '光電業',
+  '27': '通信網路業',
+  '28': '電子零組件業',
+  '29': '電子通路業',
+  '30': '資訊服務業',
+  '31': '其他電子業',
+  '35': '綠能環保業',
+  '36': '數位雲端業',
+  '37': '運動休閒業',
+  '38': '居家生活業',
+  '91': '存託憑證(TDR)',
+};
+
+export interface IndustryBenchmark {
+  name: string;
+  gross_margin: number;
+  op_margin: number;
+  net_margin: number;
+  roe: number;
+  cfo_ratio: number;
+  avg_market_cap: number;
+  avg_ccc: number;
+}
+
+export const INDUSTRY_BENCHMARKS: Record<string, IndustryBenchmark> = {
+  '01': { name: '水泥工業', gross_margin: 15.2, op_margin: 9.5, net_margin: 8.1, roe: 7.5, cfo_ratio: 92.0, avg_market_cap: 280.0, avg_ccc: 65.0 },
+  '02': { name: '食品工業', gross_margin: 22.5, op_margin: 8.2, net_margin: 7.3, roe: 11.2, cfo_ratio: 105.0, avg_market_cap: 350.0, avg_ccc: 48.0 },
+  '03': { name: '塑膠工業', gross_margin: 12.8, op_margin: 5.4, net_margin: 4.8, roe: 6.8, cfo_ratio: 88.0, avg_market_cap: 420.0, avg_ccc: 58.0 },
+  '04': { name: '紡織纖維', gross_margin: 14.5, op_margin: 4.8, net_margin: 4.1, roe: 5.9, cfo_ratio: 85.0, avg_market_cap: 150.0, avg_ccc: 72.0 },
+  '05': { name: '電機機械', gross_margin: 24.1, op_margin: 9.8, net_margin: 8.2, roe: 10.5, cfo_ratio: 95.0, avg_market_cap: 220.0, avg_ccc: 85.0 },
+  '06': { name: '電器電纜', gross_margin: 11.2, op_margin: 4.2, net_margin: 3.9, roe: 7.1, cfo_ratio: 80.0, avg_market_cap: 180.0, avg_ccc: 68.0 },
+  '08': { name: '玻璃陶瓷', gross_margin: 10.5, op_margin: 3.8, net_margin: 3.2, roe: 4.5, cfo_ratio: 85.0, avg_market_cap: 160.0, avg_ccc: 62.0 },
+  '09': { name: '造紙工業', gross_margin: 13.8, op_margin: 4.5, net_margin: 3.8, roe: 5.8, cfo_ratio: 89.0, avg_market_cap: 140.0, avg_ccc: 55.0 },
+  '10': { name: '鋼鐵工業', gross_margin: 11.8, op_margin: 5.2, net_margin: 4.3, roe: 6.2, cfo_ratio: 86.0, avg_market_cap: 310.0, avg_ccc: 75.0 },
+  '11': { name: '橡膠工業', gross_margin: 16.5, op_margin: 6.8, net_margin: 5.5, roe: 7.8, cfo_ratio: 91.0, avg_market_cap: 250.0, avg_ccc: 60.0 },
+  '12': { name: '汽車工業', gross_margin: 15.9, op_margin: 6.1, net_margin: 5.2, roe: 8.5, cfo_ratio: 94.0, avg_market_cap: 290.0, avg_ccc: 42.0 },
+  '14': { name: '建材營造業', gross_margin: 26.2, op_margin: 14.5, net_margin: 12.1, roe: 10.2, cfo_ratio: 65.0, avg_market_cap: 220.0, avg_ccc: 180.0 },
+  '15': { name: '航運業', gross_margin: 24.5, op_margin: 15.8, net_margin: 14.2, roe: 16.8, cfo_ratio: 120.0, avg_market_cap: 580.0, avg_ccc: 25.0 },
+  '16': { name: '觀光餐旅業', gross_margin: 32.1, op_margin: 9.8, net_margin: 8.1, roe: 11.4, cfo_ratio: 110.0, avg_market_cap: 150.0, avg_ccc: 15.0 },
+  '17': { name: '金融保險業', gross_margin: 45.0, op_margin: 25.0, net_margin: 21.0, roe: 10.5, cfo_ratio: 85.0, avg_market_cap: 1500.0, avg_ccc: 0.0 },
+  '18': { name: '貿易百貨業', gross_margin: 18.5, op_margin: 6.2, net_margin: 5.1, roe: 9.2, cfo_ratio: 102.0, avg_market_cap: 210.0, avg_ccc: 35.0 },
+  '20': { name: '其他業', gross_margin: 18.0, op_margin: 7.0, net_margin: 6.0, roe: 8.5, cfo_ratio: 90.0, avg_market_cap: 200.0, avg_ccc: 55.0 },
+  '21': { name: '化學工業', gross_margin: 18.6, op_margin: 7.5, net_margin: 6.4, roe: 8.9, cfo_ratio: 90.0, avg_market_cap: 190.0, avg_ccc: 68.0 },
+  '22': { name: '生技醫療業', gross_margin: 41.5, op_margin: 14.2, net_margin: 12.5, roe: 9.8, cfo_ratio: 78.0, avg_market_cap: 210.0, avg_ccc: 110.0 },
+  '23': { name: '油電燃氣業', gross_margin: 12.5, op_margin: 5.5, net_margin: 4.5, roe: 7.2, cfo_ratio: 95.0, avg_market_cap: 300.0, avg_ccc: 38.0 },
+  '24': { name: '半導體業', gross_margin: 38.5, op_margin: 21.4, net_margin: 18.9, roe: 17.5, cfo_ratio: 115.0, avg_market_cap: 1200.0, avg_ccc: 60.0 },
+  '25': { name: '電腦及週邊設備業', gross_margin: 16.2, op_margin: 6.5, net_margin: 5.8, roe: 13.2, cfo_ratio: 108.0, avg_market_cap: 480.0, avg_ccc: 52.0 },
+  '26': { name: '光電業', gross_margin: 15.8, op_margin: 5.8, net_margin: 4.9, roe: 8.1, cfo_ratio: 92.0, avg_market_cap: 260.0, avg_ccc: 58.0 },
+  '27': { name: '通信網路業', gross_margin: 22.8, op_margin: 11.2, net_margin: 9.8, roe: 11.8, cfo_ratio: 102.0, avg_market_cap: 510.0, avg_ccc: 45.0 },
+  '28': { name: '電子零組件業', gross_margin: 23.5, op_margin: 10.1, net_margin: 8.6, roe: 12.6, cfo_ratio: 98.0, avg_market_cap: 340.0, avg_ccc: 65.0 },
+  '29': { name: '電子通路業', gross_margin: 6.5, op_margin: 2.8, net_margin: 2.2, roe: 11.5, cfo_ratio: 82.0, avg_market_cap: 180.0, avg_ccc: 48.0 },
+  '30': { name: '資訊服務業', gross_margin: 25.4, op_margin: 9.1, net_margin: 7.9, roe: 12.8, cfo_ratio: 105.0, avg_market_cap: 160.0, avg_ccc: 40.0 },
+  '31': { name: '其他電子業', gross_margin: 20.1, op_margin: 8.4, net_margin: 7.1, roe: 10.9, cfo_ratio: 95.0, avg_market_cap: 240.0, avg_ccc: 58.0 },
+  '35': { name: '綠能環保業', gross_margin: 25.0, op_margin: 10.0, net_margin: 8.5, roe: 11.0, cfo_ratio: 100.0, avg_market_cap: 220.0, avg_ccc: 70.0 },
+  '36': { name: '數位雲端業', gross_margin: 30.0, op_margin: 12.0, net_margin: 10.0, roe: 13.5, cfo_ratio: 105.0, avg_market_cap: 200.0, avg_ccc: 30.0 },
+  '37': { name: '運動休閒業', gross_margin: 28.0, op_margin: 9.0, net_margin: 7.5, roe: 10.5, cfo_ratio: 95.0, avg_market_cap: 180.0, avg_ccc: 65.0 },
+  '38': { name: '居家生活業', gross_margin: 22.0, op_margin: 7.5, net_margin: 6.2, roe: 9.5, cfo_ratio: 90.0, avg_market_cap: 170.0, avg_ccc: 60.0 },
+  '91': { name: '存託憑證(TDR)', gross_margin: 15.0, op_margin: 5.0, net_margin: 4.0, roe: 6.0, cfo_ratio: 80.0, avg_market_cap: 100.0, avg_ccc: 60.0 },
+};
+
+export const DEFAULT_BENCHMARK: IndustryBenchmark = {
+  name: '全市場平均',
+  gross_margin: 20.0,
+  op_margin: 8.5,
+  net_margin: 7.0,
+  roe: 10.0,
+  cfo_ratio: 95.0,
+  avg_market_cap: 300.0,
+  avg_ccc: 55.0,
+};
+
+const EXCLUDED_INDUSTRY_KEYWORDS = [
+  '金融', '保險', '金控', '銀行', '證券', '期貨',
+  '建材營造', '建材營造業', '營建', '營造', '不動產',
+];
+const EXCLUDED_INDUSTRY_CODES = ['14', '17', 'M', 'K', 'N', 'H'];
+
+export function isExcludedIndustry(indInput: unknown): boolean {
+  if (indInput === null || indInput === undefined) return false;
+  const indStr = String(indInput).trim();
+  if (!indStr) return false;
+
+  if (/^\d+$/.test(indStr)) {
+    const code = indStr.padStart(2, '0');
+    if (EXCLUDED_INDUSTRY_CODES.includes(code)) return true;
+  }
+  if (EXCLUDED_INDUSTRY_CODES.includes(indStr)) return true;
+  return EXCLUDED_INDUSTRY_KEYWORDS.some((kw) => indStr.includes(kw));
+}
+
+export function thousandsToBillion(valThousands: number | null | undefined, dp = 2): number {
+  const n = Number(valThousands ?? 0);
+  if (!Number.isFinite(n)) return 0;
+  const f = 10 ** dp;
+  return Math.round((n / 1e5) * f) / f;
+}
+
+export function safeNumeric(value: unknown, defaultVal: number = NaN): number {
+  if (value === null || value === undefined) return defaultVal;
+  const s = String(value).replace(/,/g, '').trim();
+  if (s === '' || s === '-' || s === 'N/A' || s === '--' || s === '－' || s === 'null' || s === 'None') {
+    return defaultVal;
+  }
+  const n = Number(s);
+  return Number.isFinite(n) ? n : defaultVal;
+}
+
+export function toWesternYear(twYear: unknown): number {
+  if (twYear === null || twYear === undefined) return 2026;
+  const y = parseInt(String(twYear), 10);
+  if (Number.isNaN(y)) return 2026;
+  return y > 1900 ? y : y + 1911;
+}
+
+export function getLatestRevenueMonth(): number {
+  const today = new Date();
+  const month = today.getMonth() + 1;
+  const day = today.getDate();
+  let m = day >= 10 ? month - 1 : month - 2;
+  if (m <= 0) m += 12;
+  return m;
+}
+
+export function resolveRootPath(...segments: string[]): string {
+  const cwdPath = path.join(process.cwd(), ...segments);
+  if (fs.existsSync(cwdPath)) return cwdPath;
+  const parentPath = path.resolve(import.meta.dirname ?? process.cwd(), '..', ...segments);
+  if (fs.existsSync(parentPath)) return parentPath;
+  return cwdPath;
+}
+
+export function cleanJsonData(obj: unknown): unknown {
+  if (obj === null || obj === undefined) return null;
+  if (typeof obj === 'boolean') return obj;
+  if (typeof obj === 'number') {
+    if (!Number.isFinite(obj) || Number.isNaN(obj)) return null;
+    return Math.round(obj * 10000) / 10000;
+  }
+  if (Array.isArray(obj)) {
+    return obj.map((item) => cleanJsonData(item));
+  }
+  if (typeof obj === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+      out[k] = cleanJsonData(v);
+    }
+    return out;
+  }
+  return obj;
+}
+
+class MemoryStore {
+  public readonly db = new MarketDatabase(process.env.DB_FILENAME || 'market_cache.sqlite');
+  companies = new Map<string, CompanyRow>();
+  monthlyRevenues = new Map<string, MonthlyRevenueRow[]>();
+  incomeStatements = new Map<string, IncomeStatementRow[]>();
+  annualPrices = new Map<string, AnnualPriceRow[]>();
+  dailyBwibbu = new Map<string, DailyBwibbuRow>();
+  balanceSheets = new Map<string, BalanceSheetRow[]>();
+  dividends = new Map<string, DividendRow[]>();
+  mopsReports = new Map<string, MopsReportRow[]>();
+  shareholding = new Map<string, Record<string, unknown>>();
+  lastSyncTime = '從未同步';
+  lastFullSyncTime = '從未同步';
+  lastSyncMode: 'light' | 'full' | null = null;
+  lastQuoteDate = '';
+  isSyncing = false;
+  lastSyncError: string | null = null;
+  dataFileSizeMb = 0;
+  benchmarkVersion = 1;
+  dataVersion = 1;
+
+  constructor() {
+    this.loadSeedData();
+  }
+
+  bumpBenchmarkVersion(): void {
+    this.benchmarkVersion += 1;
+    this.dataVersion += 1;
+    try {
+      this.db.setMeta('scan_data_version', String(this.dataVersion));
+    } catch {
+      // non-fatal
+    }
+  }
+
+  private seedDatabaseFromJsonIfEmpty(): void {
+    if (!this.db.isEmpty()) return;
+    const dataPath = resolveRootPath('data', 'twse_data.json');
+    if (!fs.existsSync(dataPath)) {
+      console.warn('[Store] data/twse_data.json not found — starting with empty SQLite DB');
+      return;
+    }
+    try {
+      const raw = JSON.parse(fs.readFileSync(dataPath, 'utf-8')) as Record<string, any[]>;
+      const companies: CompanyRow[] = [];
+      for (const r of raw.companies ?? []) {
+        const sid = String(r.stock_id ?? '').trim();
+        if (!sid) continue;
+        const indCode = String(r.industry_code ?? '').trim().padStart(2, '0');
+        let indName = String(r.industry_name ?? '').trim();
+        if (!indName || indName.startsWith('產業')) {
+          indName = INDUSTRY_CODE_MAP[indCode] ?? (indName || `產業${indCode}`);
+        }
+        companies.push({
+          stock_id: sid,
+          company_name: String(r.company_name ?? ''),
+          short_name: String(r.short_name || r.company_name || ''),
+          industry_code: indCode,
+          industry_name: indName,
+          ind_code: indCode,
+          ind_name: indName,
+          industry: indCode,
+          paid_capital: Number(r.paid_capital ?? 0),
+          shares_outstanding: Number(r.shares_outstanding ?? 0),
+          preferred_shares: Number(r.preferred_shares ?? 0),
+          private_placement_shares: Number(r.private_placement_shares ?? 0),
+          par_value: String(r.par_value ?? ''),
+          setup_date: String(r.setup_date ?? ''),
+          listed_date: String(r.listed_date ?? ''),
+          cpa_firm: String(r.cpa_firm ?? ''),
+          website: String(r.website ?? ''),
+          updated_at: r.updated_at,
+        });
+      }
+      this.db.upsertCompanies(companies);
+
+      this.db.upsertMonthlyRevenues(
+        (raw.monthly_revenues ?? []).map((r) => ({
+          stock_id: String(r.stock_id ?? '').trim(),
+          year: Number(r.year),
+          month: Number(r.month),
+          data_ym: String(r.data_ym ?? ''),
+          rev_month: Number(r.rev_month ?? 0),
+          rev_ytd: Number(r.rev_ytd ?? 0),
+          rev_last_year: Number(r.rev_last_year ?? 0),
+          rev_month_ly: Number(r.rev_last_year ?? 0),
+          rev_yoy_pct: Number(r.rev_yoy_pct ?? 0),
+          rev_mom_pct: Number(r.rev_mom_pct ?? 0),
+          company_name: String(r.company_name ?? ''),
+        })).filter((r) => r.stock_id)
+      );
+
+      this.db.upsertIncomeStatements(
+        (raw.income_statements ?? []).map((r) => ({
+          stock_id: String(r.stock_id ?? '').trim(),
+          year: Number(r.year),
+          quarter: Number(r.quarter),
+          company_name: String(r.company_name ?? ''),
+          revenue: Number(r.revenue ?? 0),
+          net_income: Number(r.net_income ?? 0),
+          eps_basic: Number(r.eps_basic ?? 0),
+          operating_profit: Number(r.operating_profit ?? 0),
+          updated_at: r.updated_at,
+        })).filter((r) => r.stock_id)
+      );
+
+      this.db.upsertAnnualPrices(
+        (raw.annual_prices ?? []).map((r) => ({
+          stock_id: String(r.stock_id ?? '').trim(),
+          year: Number(r.year),
+          year_tw: String(r.year_tw ?? ''),
+          price_high: Number(r.price_high ?? 0),
+          price_low: Number(r.price_low ?? 0),
+          avg_close: Number(r.avg_close ?? 0),
+          trade_volume: Number(r.trade_volume ?? 0),
+        })).filter((r) => r.stock_id)
+      );
+
+      this.db.upsertDailyBwibbu(
+        (raw.daily_bwibbu ?? []).map((r) => {
+          const divYield = r.dividend_yield !== null && r.dividend_yield !== undefined ? Number(r.dividend_yield) : null;
+          return {
+            stock_id: String(r.stock_id ?? '').trim(),
+            company_name: String(r.company_name ?? ''),
+            date: String(r.date ?? ''),
+            close_price: r.close_price !== null && r.close_price !== undefined ? Number(r.close_price) : null,
+            pe_ratio: r.pe_ratio !== null && r.pe_ratio !== undefined ? Number(r.pe_ratio) : null,
+            dividend_yield: divYield,
+            div_yield: divYield,
+            pb_ratio: r.pb_ratio !== null && r.pb_ratio !== undefined ? Number(r.pb_ratio) : null,
+            dividend_year: String(r.dividend_year ?? ''),
+            fiscal_year_quarter: String(r.fiscal_year_quarter ?? ''),
+            implied_ttm_eps: r.implied_ttm_eps !== null && r.implied_ttm_eps !== undefined ? Number(r.implied_ttm_eps) : null,
+            updated_at: r.updated_at,
+          };
+        }).filter((r) => r.stock_id)
+      );
+
+      this.db.upsertBalanceSheets(
+        (raw.balance_sheets ?? []).filter((r) => String(r.stock_id ?? '').trim()) as BalanceSheetRow[]
+      );
+
+      this.db.upsertDividends(
+        (raw.dividends ?? []).map((r) => ({
+          stock_id: String(r.stock_id ?? '').trim(),
+          company_name: String(r.company_name ?? ''),
+          dividend_year: String(r.dividend_year ?? ''),
+          period: String(r.period ?? ''),
+          cash_div_earnings: Number(r.cash_div_earnings ?? 0),
+          cash_div_reserve: Number(r.cash_div_reserve ?? 0),
+          cash_div_capital: Number(r.cash_div_capital ?? 0),
+          cash_div_total: Number(r.cash_div_total ?? 0),
+          stock_div_earnings: Number(r.stock_div_earnings ?? 0),
+          net_income: Number(r.net_income ?? 0),
+          ex_div_date: String(r.ex_div_date ?? ''),
+          updated_at: r.updated_at,
+        })).filter((r) => r.stock_id)
+      );
+
+      this.db.upsertMopsReports(
+        (raw.mops_financial_reports ?? []).map((r) => ({
+          ...(r as MopsReportRow),
+          is_estimated: Boolean(r.is_estimated ?? false),
+          data_source: r.data_source || 'mops_ixbrl',
+        })).filter((r) => r.stock_id)
+      );
+
+      for (const r of raw.twsthr_shareholding ?? []) {
+        const sid = String(r.stock_id ?? '').trim();
+        if (!sid || !r.data_json) continue;
+        try {
+          this.db.upsertShareholding(sid, JSON.parse(r.data_json));
+        } catch {
+          // ignore malformed cached entry
+        }
+      }
+
+      for (const r of raw.sync_metadata ?? []) {
+        if (r.key && r.value) {
+          this.db.setMeta(String(r.key), String(r.value));
+        }
+      }
+      console.log('[Store] Seeded SQLite database (data/market_cache.sqlite) from twse_data.json');
+    } catch (err) {
+      console.error('[Store] Failed to seed SQLite database:', err);
+    }
+  }
+
+  private loadSeedData(): void {
+    this.seedDatabaseFromJsonIfEmpty();
+
+    try {
+      const raw = this.db.loadAll();
+      this.dataFileSizeMb = this.db.getDbFileSizeMb();
+
+      for (const r of raw.companies) {
+        const sid = String(r.stock_id ?? '').trim();
+        if (!sid) continue;
+        const indCode = String(r.industry_code ?? '').trim().padStart(2, '0');
+        let indName = String(r.industry_name ?? '').trim();
+        if (!indName || indName.startsWith('產業')) {
+          indName = INDUSTRY_CODE_MAP[indCode] ?? (indName || `產業${indCode}`);
+        }
+        this.companies.set(sid, {
+          stock_id: sid,
+          company_name: String(r.company_name ?? ''),
+          short_name: String(r.short_name || r.company_name || ''),
+          industry_code: indCode,
+          industry_name: indName,
+          ind_code: indCode,
+          ind_name: indName,
+          industry: indCode,
+          paid_capital: Number(r.paid_capital ?? 0),
+          shares_outstanding: Number(r.shares_outstanding ?? 0),
+          preferred_shares: Number(r.preferred_shares ?? 0),
+          private_placement_shares: Number(r.private_placement_shares ?? 0),
+          par_value: String(r.par_value ?? ''),
+          setup_date: String(r.setup_date ?? ''),
+          listed_date: String(r.listed_date ?? ''),
+          cpa_firm: String(r.cpa_firm ?? ''),
+          website: String(r.website ?? ''),
+          updated_at: r.updated_at,
+        });
+      }
+
+      for (const r of raw.monthly_revenues) {
+        const sid = String(r.stock_id ?? '').trim();
+        if (!sid) continue;
+        const list = this.monthlyRevenues.get(sid) ?? [];
+        list.push({
+          stock_id: sid,
+          year: Number(r.year),
+          month: Number(r.month),
+          data_ym: String(r.data_ym ?? ''),
+          rev_month: Number(r.rev_month ?? 0),
+          rev_ytd: Number(r.rev_ytd ?? 0),
+          rev_last_year: Number(r.rev_last_year ?? 0),
+          rev_month_ly: Number(r.rev_last_year ?? 0),
+          rev_yoy_pct: Number(r.rev_yoy_pct ?? 0),
+          rev_mom_pct: Number(r.rev_mom_pct ?? 0),
+          company_name: String(r.company_name ?? ''),
+        });
+        this.monthlyRevenues.set(sid, list);
+      }
+      for (const list of this.monthlyRevenues.values()) {
+        list.sort((a, b) => (b.year !== a.year ? b.year - a.year : b.month - a.month));
+      }
+
+      for (const r of raw.income_statements) {
+        const sid = String(r.stock_id ?? '').trim();
+        if (!sid) continue;
+        const list = this.incomeStatements.get(sid) ?? [];
+        list.push({
+          stock_id: sid,
+          year: Number(r.year),
+          quarter: Number(r.quarter),
+          company_name: String(r.company_name ?? ''),
+          revenue: Number(r.revenue ?? 0),
+          net_income: Number(r.net_income ?? 0),
+          eps_basic: Number(r.eps_basic ?? 0),
+          operating_profit: Number(r.operating_profit ?? 0),
+          updated_at: r.updated_at,
+        });
+        this.incomeStatements.set(sid, list);
+      }
+      for (const list of this.incomeStatements.values()) {
+        list.sort((a, b) => (b.year !== a.year ? b.year - a.year : b.quarter - a.quarter));
+      }
+
+      for (const r of raw.annual_prices) {
+        const sid = String(r.stock_id ?? '').trim();
+        if (!sid) continue;
+        const list = this.annualPrices.get(sid) ?? [];
+        list.push({
+          stock_id: sid,
+          year: Number(r.year),
+          year_tw: String(r.year_tw ?? ''),
+          price_high: Number(r.price_high ?? 0),
+          price_low: Number(r.price_low ?? 0),
+          avg_close: Number(r.avg_close ?? 0),
+          trade_volume: Number(r.trade_volume ?? 0),
+        });
+        this.annualPrices.set(sid, list);
+      }
+      for (const list of this.annualPrices.values()) {
+        list.sort((a, b) => b.year - a.year);
+      }
+
+      for (const r of raw.daily_bwibbu) {
+        const sid = String(r.stock_id ?? '').trim();
+        if (!sid) continue;
+        const divYield = r.dividend_yield !== null && r.dividend_yield !== undefined ? Number(r.dividend_yield) : null;
+        this.dailyBwibbu.set(sid, {
+          stock_id: sid,
+          company_name: String(r.company_name ?? ''),
+          date: String(r.date ?? ''),
+          close_price: r.close_price !== null && r.close_price !== undefined ? Number(r.close_price) : null,
+          pe_ratio: r.pe_ratio !== null && r.pe_ratio !== undefined ? Number(r.pe_ratio) : null,
+          dividend_yield: divYield,
+          div_yield: divYield,
+          pb_ratio: r.pb_ratio !== null && r.pb_ratio !== undefined ? Number(r.pb_ratio) : null,
+          dividend_year: String(r.dividend_year ?? ''),
+          fiscal_year_quarter: String(r.fiscal_year_quarter ?? ''),
+          implied_ttm_eps: r.implied_ttm_eps !== null && r.implied_ttm_eps !== undefined ? Number(r.implied_ttm_eps) : null,
+          updated_at: r.updated_at,
+        });
+      }
+
+      for (const r of raw.balance_sheets) {
+        const sid = String(r.stock_id ?? '').trim();
+        if (!sid) continue;
+        const list = this.balanceSheets.get(sid) ?? [];
+        list.push(r as BalanceSheetRow);
+        this.balanceSheets.set(sid, list);
+      }
+      for (const list of this.balanceSheets.values()) {
+        list.sort((a, b) => (b.year !== a.year ? b.year - a.year : b.quarter - a.quarter));
+      }
+
+      for (const r of raw.dividends) {
+        const sid = String(r.stock_id ?? '').trim();
+        if (!sid) continue;
+        const list = this.dividends.get(sid) ?? [];
+        list.push({
+          stock_id: sid,
+          company_name: String(r.company_name ?? ''),
+          dividend_year: String(r.dividend_year ?? ''),
+          period: String(r.period ?? ''),
+          cash_div_earnings: Number(r.cash_div_earnings ?? 0),
+          cash_div_reserve: Number(r.cash_div_reserve ?? 0),
+          cash_div_capital: Number(r.cash_div_capital ?? 0),
+          cash_div_total: Number(r.cash_div_total ?? 0),
+          stock_div_earnings: Number(r.stock_div_earnings ?? 0),
+          net_income: Number(r.net_income ?? 0),
+          ex_div_date: String(r.ex_div_date ?? ''),
+          updated_at: r.updated_at,
+        });
+        this.dividends.set(sid, list);
+      }
+      for (const list of this.dividends.values()) {
+        list.sort((a, b) => String(b.dividend_year).localeCompare(String(a.dividend_year)));
+      }
+
+      for (const r of raw.mops_financial_reports) {
+        const sid = String(r.stock_id ?? '').trim();
+        if (!sid) continue;
+        const list = this.mopsReports.get(sid) ?? [];
+        list.push({
+          ...(r as MopsReportRow),
+          is_estimated: Boolean(r.is_estimated ?? false),
+          data_source: r.data_source || 'mops_ixbrl',
+        });
+        this.mopsReports.set(sid, list);
+      }
+      for (const list of this.mopsReports.values()) {
+        list.sort((a, b) => (b.year !== a.year ? b.year - a.year : b.quarter - a.quarter));
+      }
+
+      for (const r of raw.twsthr_shareholding) {
+        const sid = String(r.stock_id ?? '').trim();
+        if (!sid || !r.data_json) continue;
+        try {
+          this.shareholding.set(sid, JSON.parse(r.data_json));
+        } catch {
+          // ignore malformed cached entry
+        }
+      }
+
+      let latestSyncMeta = '';
+      let fullSyncMeta = '';
+      for (const r of raw.sync_metadata) {
+        if (r.key === 'last_sync' && r.value) {
+          latestSyncMeta = String(r.value);
+        } else if (r.key === 'last_full_sync' && r.value) {
+          fullSyncMeta = String(r.value);
+        } else if (r.key === 'last_sync_mode' && (r.value === 'light' || r.value === 'full')) {
+          this.lastSyncMode = r.value;
+        } else if (r.key === 'scan_data_version' && r.value) {
+          const v = Number(r.value);
+          if (Number.isFinite(v) && v >= 1) this.dataVersion = v;
+        }
+      }
+      if (fullSyncMeta) this.lastFullSyncTime = fullSyncMeta;
+      if (latestSyncMeta) this.lastSyncTime = latestSyncMeta;
+      else if (fullSyncMeta) this.lastSyncTime = fullSyncMeta;
+
+      this.refreshLastQuoteDate();
+
+      console.log(
+        `[Store] Hydrated ${this.companies.size} companies, ${this.dailyBwibbu.size} quotes (${this.lastQuoteDate || 'unknown'}), ${this.mopsReports.size} MOPS stocks from SQLite (${this.dataFileSizeMb} MB)`
+      );
+    } catch (err) {
+      console.error('[Store] Failed to hydrate from SQLite:', err);
+    }
+  }
+
+  refreshLastQuoteDate(): string {
+    let maxDate = '';
+    for (const row of this.dailyBwibbu.values()) {
+      const d = normalizeDateDigits(row.date);
+      if (d && d > maxDate) maxDate = d;
+    }
+    this.lastQuoteDate = maxDate;
+    return maxDate;
+  }
+
+  getDbStatus(): Record<string, unknown> {
+    const countMapValues = <T>(m: Map<string, T[]>) => {
+      let total = 0;
+      for (const arr of m.values()) total += arr.length;
+      return total;
+    };
+    this.dataFileSizeMb = this.db.getDbFileSizeMb();
+    const status: Record<string, unknown> = {
+      db_path: `data/${path.basename(this.db.dbPath)} (node:sqlite WAL)`,
+      persistence_mode: 'sqlite_wal',
+      db_exists: true,
+      db_size_mb: this.dataFileSizeMb,
+      companies_count: this.companies.size,
+      monthly_revenues_count: countMapValues(this.monthlyRevenues),
+      income_statements_count: countMapValues(this.incomeStatements),
+      annual_prices_count: countMapValues(this.annualPrices),
+      daily_bwibbu_count: this.dailyBwibbu.size,
+      dividends_count: countMapValues(this.dividends),
+      balance_sheets_count: countMapValues(this.balanceSheets),
+      mops_reports_count: countMapValues(this.mopsReports),
+      shareholding_count: this.shareholding.size,
+      fifo_limits: {
+        monthly_revenues: 36,
+        income_statements: 12,
+        annual_prices: 10,
+        dividends: 10,
+        balance_sheets: 12,
+        twsthr_shareholding: 12,
+        mops_financial_reports: 16,
+      },
+      last_sync_time: this.lastSyncTime,
+      last_full_sync_time: this.lastFullSyncTime,
+      last_sync_mode: this.lastSyncMode,
+      last_quote_date: this.lastQuoteDate || this.refreshLastQuoteDate(),
+      is_syncing: this.isSyncing,
+      data_version: this.dataVersion,
+      http_client_stats: getHttpClientStats(),
+    };
+    if (this.lastSyncError) {
+      status.last_sync_error = this.lastSyncError;
+    }
+    return status;
+  }
+}
+
+export const store = new MemoryStore();
+
+export function getCompanyList(includeExcluded = false): CompanyRow[] {
+  const all = Array.from(store.companies.values());
+  if (includeExcluded) return all;
+  return all.filter(
+    (c) =>
+      !isExcludedIndustry(c.ind_name) &&
+      !isExcludedIndustry(c.ind_code) &&
+      !isExcludedIndustry(c.industry)
+  );
+}
+
+export function getMonthlyRevenue(stockId: string): MonthlyRevenueRow[] {
+  return store.monthlyRevenues.get(stockId.trim()) ?? [];
+}
+
+export interface NormalizedMopsQuarter extends MopsReportRow {
+  standalone_revenue: number;
+  standalone_gross_profit: number;
+  standalone_operating_profit: number;
+  standalone_net_income: number;
+  standalone_eps: number;
+  standalone_cfo: number;
+  standalone_cfi: number;
+  standalone_cff: number;
+  standalone_capex: number;
+  standalone_fcf: number;
+  is_q4_decumulated: boolean;
+  is_full_year_q4: boolean;
+  is_cf_decumulated: boolean;
+}
+
+/**
+ * MOPS t164sb01 reports:
+ * - Q1/Q2/Q3 Income Statement: standalone single quarter (Q2/Q3 prefer From0401To0630 / From0701To0930)
+ * - Q4 Income Statement: full-year YTD cumulative (FromYYYY0101ToYYYY1231)
+ * - Q1~Q4 Cash Flow: YTD cumulative (FromYYYY0101ToQuarterEnd)
+ * This normalizer converts Q4 IS (when Q1..Q3 exist) and Q2..Q4 CF into true single-quarter figures.
+ */
+export function getNormalizedMopsQuarters(stockId: string): NormalizedMopsQuarter[] {
+  const sid = stockId.trim();
+  const raw = [...(store.mopsReports.get(sid) ?? [])].filter((r) => !r.is_estimated);
+  if (!raw.length) return [];
+
+  raw.sort((a, b) => (a.year !== b.year ? a.year - b.year : a.quarter - b.quarter));
+  const byYear = new Map<number, Map<number, MopsReportRow>>();
+  for (const r of raw) {
+    const ym = byYear.get(r.year) ?? new Map<number, MopsReportRow>();
+    ym.set(r.quarter, r);
+    byYear.set(r.year, ym);
+  }
+
+  return raw.map((r) => {
+    const ym = byYear.get(r.year)!;
+    const revRaw = Number(r.revenue ?? 0);
+    const gpRaw = Number(r.gross_profit ?? 0);
+    const opRaw = Number(r.operating_profit ?? 0);
+    const niRaw = Number(r.net_income ?? 0);
+    const epsRaw = Number(r.eps_basic ?? 0);
+
+    let standaloneRev = revRaw;
+    let standaloneGp = gpRaw;
+    let standaloneOp = opRaw;
+    let standaloneNi = niRaw;
+    let standaloneEps = epsRaw;
+    let isQ4Decumulated = false;
+    let isFullYearQ4 = false;
+
+    if (r.quarter === 4) {
+      const q1 = ym.get(1);
+      const q2 = ym.get(2);
+      const q3 = ym.get(3);
+      if (q1 && q2 && q3) {
+        const sumRev = Number(q1.revenue ?? 0) + Number(q2.revenue ?? 0) + Number(q3.revenue ?? 0);
+        if (revRaw >= sumRev * 0.9) {
+          standaloneRev = revRaw - sumRev;
+          standaloneGp = gpRaw - (Number(q1.gross_profit ?? 0) + Number(q2.gross_profit ?? 0) + Number(q3.gross_profit ?? 0));
+          standaloneOp = opRaw - (Number(q1.operating_profit ?? 0) + Number(q2.operating_profit ?? 0) + Number(q3.operating_profit ?? 0));
+          standaloneNi = niRaw - (Number(q1.net_income ?? 0) + Number(q2.net_income ?? 0) + Number(q3.net_income ?? 0));
+          standaloneEps =
+            Math.round((epsRaw - (Number(q1.eps_basic ?? 0) + Number(q2.eps_basic ?? 0) + Number(q3.eps_basic ?? 0))) * 100) / 100;
+          isQ4Decumulated = true;
+        }
+      } else {
+        // Without Q1..Q3 in MOPS, check whether revenue looks like 12-month full-year cumulative
+        const twseQ4 = store.incomeStatements.get(sid)?.find((x) => x.year === r.year && x.quarter === 4);
+        if (twseQ4 && twseQ4.revenue > 0 && twseQ4.revenue < revRaw * 0.55) {
+          standaloneRev = twseQ4.revenue;
+          standaloneOp = twseQ4.operating_profit;
+          standaloneNi = twseQ4.net_income;
+          standaloneEps = twseQ4.eps_basic;
+          const marginRatio = revRaw > 0 ? gpRaw / revRaw : 0.25;
+          standaloneGp = Math.round(standaloneRev * marginRatio);
+          isQ4Decumulated = true;
+        } else {
+          // Pro-rata per quarter for trend display while preserving isFullYearQ4 flag for EPS annual sum
+          isFullYearQ4 = true;
+          standaloneRev = revRaw / 4;
+          standaloneGp = gpRaw / 4;
+          standaloneOp = opRaw / 4;
+          standaloneNi = niRaw / 4;
+          standaloneEps = Math.round((epsRaw / 4) * 100) / 100;
+        }
+      }
+    }
+
+    const cfoYtd = r.cfo !== null && r.cfo !== undefined ? Number(r.cfo) : null;
+    const cfiYtd = r.cfi !== null && r.cfi !== undefined ? Number(r.cfi) : null;
+    const cffYtd = r.cff !== null && r.cff !== undefined ? Number(r.cff) : null;
+    const capexYtd = r.capex !== null && r.capex !== undefined ? Number(r.capex) : null;
+
+    let standaloneCfo = cfoYtd ?? (standaloneNi > 0 ? standaloneNi * 1.1 : 0);
+    let standaloneCfi = cfiYtd ?? -standaloneRev * 0.15;
+    let standaloneCff = cffYtd ?? 0;
+    let standaloneCapex = capexYtd ?? standaloneRev * 0.12;
+    let isCfDecumulated = r.quarter === 1;
+
+    if (r.quarter > 1 && cfoYtd !== null) {
+      const prev = ym.get(r.quarter - 1);
+      if (prev && prev.cfo !== null && prev.cfo !== undefined) {
+        standaloneCfo = cfoYtd - Number(prev.cfo);
+        standaloneCfi = cfiYtd !== null && prev.cfi !== null && prev.cfi !== undefined ? cfiYtd - Number(prev.cfi) : standaloneCfi / r.quarter;
+        standaloneCff = cffYtd !== null && prev.cff !== null && prev.cff !== undefined ? cffYtd - Number(prev.cff) : standaloneCff / r.quarter;
+        standaloneCapex =
+          capexYtd !== null && prev.capex !== null && prev.capex !== undefined
+            ? Math.max(0, capexYtd - Number(prev.capex))
+            : Math.max(0, standaloneCapex / r.quarter);
+        isCfDecumulated = true;
+      } else {
+        standaloneCfo = cfoYtd / r.quarter;
+        standaloneCfi = (cfiYtd ?? 0) / r.quarter;
+        standaloneCff = (cffYtd ?? 0) / r.quarter;
+        standaloneCapex = (capexYtd ?? 0) / r.quarter;
+      }
+    }
+    const standaloneFcf = standaloneCfo - standaloneCapex;
+
+    return {
+      ...r,
+      standalone_revenue: standaloneRev,
+      standalone_gross_profit: standaloneGp,
+      standalone_operating_profit: standaloneOp,
+      standalone_net_income: standaloneNi,
+      standalone_eps: standaloneEps,
+      standalone_cfo: standaloneCfo,
+      standalone_cfi: standaloneCfi,
+      standalone_cff: standaloneCff,
+      standalone_capex: standaloneCapex,
+      standalone_fcf: standaloneFcf,
+      is_q4_decumulated: isQ4Decumulated,
+      is_full_year_q4: isFullYearQ4,
+      is_cf_decumulated: isCfDecumulated,
+    };
+  });
+}
+
+function sanitizeIncomeStatementRows(sid: string, rows: IncomeStatementRow[]): IncomeStatementRow[] {
+  const shares = store.companies.get(sid)?.shares_outstanding ?? 0;
+  return rows.map((r) => {
+    let eps = Number(r.eps_basic ?? 0);
+    // Repair physically contradictory sign when TWSE YTD de-cumulation left negative EPS on positive net_income
+    if (r.net_income > 0 && eps < 0 && shares > 0) {
+      eps = Math.round(((r.net_income * 1000) / shares) * 100) / 100;
+    }
+    return { ...r, eps_basic: eps };
+  });
+}
+
+export function getIncomeStatement(stockId: string): IncomeStatementRow[] {
+  const sid = stockId.trim();
+  const normalizedMops = getNormalizedMopsQuarters(sid);
+  if (normalizedMops.length > 0) {
+    const desc = [...normalizedMops].sort((a, b) => (b.year !== a.year ? b.year - a.year : b.quarter - a.quarter));
+    return desc.slice(0, 8).map((r) => ({
+      stock_id: r.stock_id,
+      year: r.year,
+      quarter: r.quarter,
+      company_name: store.companies.get(sid)?.short_name ?? '',
+      revenue: r.standalone_revenue,
+      net_income: r.standalone_net_income,
+      eps_basic: r.standalone_eps,
+      operating_profit: r.standalone_operating_profit,
+    }));
+  }
+  return sanitizeIncomeStatementRows(sid, store.incomeStatements.get(sid) ?? []);
+}
+
+export function getEpsData(stockId: string): { stock_id: string; year: number; quarter: number; eps_basic: number; year_western: number; is_full_year?: boolean }[] {
+  const sid = stockId.trim();
+  const normalizedMops = getNormalizedMopsQuarters(sid);
+  if (normalizedMops.length > 0) {
+    // If any year has an un-decumulated full-year Q4 row (no Q1..Q3), keep full-year eps_basic once for that year
+    const fullYearQ4Years = new Set(normalizedMops.filter((r) => r.is_full_year_q4).map((r) => r.year));
+    const desc = [...normalizedMops].sort((a, b) => (b.year !== a.year ? b.year - a.year : b.quarter - a.quarter));
+    const out: { stock_id: string; year: number; quarter: number; eps_basic: number; year_western: number; is_full_year?: boolean }[] = [];
+    for (const r of desc.slice(0, 12)) {
+      if (fullYearQ4Years.has(r.year)) {
+        if (r.is_full_year_q4) {
+          out.push({
+            stock_id: r.stock_id,
+            year: r.year,
+            quarter: r.quarter,
+            eps_basic: Number(r.eps_basic ?? 0),
+            year_western: toWesternYear(r.year),
+            is_full_year: true,
+          });
+        }
+      } else {
+        out.push({
+          stock_id: r.stock_id,
+          year: r.year,
+          quarter: r.quarter,
+          eps_basic: r.standalone_eps,
+          year_western: toWesternYear(r.year),
+        });
+      }
+    }
+    return out;
+  }
+
+  const inc = getIncomeStatement(sid);
+  return inc.map((r) => ({
+    stock_id: r.stock_id,
+    year: r.year,
+    quarter: r.quarter,
+    eps_basic: r.eps_basic,
+    year_western: toWesternYear(r.year),
+  }));
+}
+
+export interface DynamicBenchmarkResult extends IndustryBenchmark {
+  industry_code: string;
+  peer_count: number;
+  market_cap_samples: number;
+  margin_samples: number;
+  roe_samples: number;
+  cfo_samples: number;
+  pb_samples: number;
+  avg_pb: number;
+  avg_pe: number;
+  avg_div_yield: number;
+  benchmark_source: 'dynamic_market' | 'hybrid_market' | 'static_fallback';
+}
+
+function medianValue(nums: number[]): number | null {
+  if (!nums.length) return null;
+  const sorted = [...nums].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+let cachedBenchmarkVersion = -1;
+const dynamicBenchmarkCache = new Map<string, DynamicBenchmarkResult>();
+
+export function getDynamicIndustryBenchmark(industryCodeInput: string): DynamicBenchmarkResult {
+  if (cachedBenchmarkVersion !== store.benchmarkVersion) {
+    dynamicBenchmarkCache.clear();
+    cachedBenchmarkVersion = store.benchmarkVersion;
+  }
+
+  const code = String(industryCodeInput || '').trim().padStart(2, '0');
+  const cached = dynamicBenchmarkCache.get(code);
+  if (cached) return cached;
+
+  const staticBench = INDUSTRY_BENCHMARKS[code] ?? DEFAULT_BENCHMARK;
+  const peers = Array.from(store.companies.values()).filter(
+    (c) => String(c.industry_code || c.ind_code || '').trim().padStart(2, '0') === code
+  );
+
+  const netMargins: number[] = [];
+  const opMargins: number[] = [];
+  const roes: number[] = [];
+  const cfoRatios: number[] = [];
+  const marketCaps: number[] = [];
+  const cccs: number[] = [];
+  const pbs: number[] = [];
+  const pes: number[] = [];
+  const divYields: number[] = [];
+
+  for (const peer of peers) {
+    const sid = peer.stock_id;
+    const bw = store.dailyBwibbu.get(sid);
+    const cp = safeNumeric(bw?.close_price);
+    const pb = safeNumeric(bw?.pb_ratio);
+    const pe = safeNumeric(bw?.pe_ratio);
+    const dy = safeNumeric(bw?.div_yield);
+
+    if (Number.isFinite(cp) && cp > 0 && peer.shares_outstanding > 0) {
+      marketCaps.push((cp * peer.shares_outstanding) / 1e8);
+    }
+    if (Number.isFinite(pb) && pb > 0 && pb < 30) pbs.push(pb);
+    if (Number.isFinite(pe) && pe > 0 && pe < 150) pes.push(pe);
+    if (Number.isFinite(dy) && dy >= 0 && dy < 30) divYields.push(dy);
+
+    const mopsNorm = getNormalizedMopsQuarters(sid);
+    const incRows = mopsNorm.length
+      ? mopsNorm
+      : sanitizeIncomeStatementRows(sid, store.incomeStatements.get(sid) ?? []);
+
+    if (mopsNorm.length > 0) {
+      const latestM = mopsNorm[mopsNorm.length - 1];
+      if (latestM.standalone_revenue > 0) {
+        const nm = (latestM.standalone_net_income / latestM.standalone_revenue) * 100;
+        const om = (latestM.standalone_operating_profit / latestM.standalone_revenue) * 100;
+        if (nm >= -80 && nm <= 85) netMargins.push(nm);
+        if (om >= -80 && om <= 85) opMargins.push(om);
+      }
+      if (latestM.standalone_net_income > 0 && Number.isFinite(latestM.standalone_cfo)) {
+        const cfoR = (latestM.standalone_cfo / latestM.standalone_net_income) * 100;
+        if (cfoR >= -200 && cfoR <= 400) cfoRatios.push(cfoR);
+      }
+      const gp = latestM.standalone_gross_profit;
+      const cogs = Math.max(1, latestM.standalone_revenue - gp);
+      const inv = Number(latestM.inventories ?? 0);
+      const ar = Number(latestM.accounts_receivable ?? 0);
+      const ap = Number(latestM.accounts_payable ?? 0);
+      if (latestM.standalone_revenue > 0 && (inv > 0 || ar > 0 || ap > 0)) {
+        const ccc = inv / (cogs / 90) + ar / (latestM.standalone_revenue / 90) - ap / (cogs / 90);
+        if (Number.isFinite(ccc) && ccc >= -180 && ccc <= 400) cccs.push(ccc);
+      }
+    } else if (incRows.length > 0) {
+      const latestI = incRows[0] as IncomeStatementRow;
+      if (latestI.revenue > 0) {
+        const nm = (latestI.net_income / latestI.revenue) * 100;
+        const om = (latestI.operating_profit / latestI.revenue) * 100;
+        if (nm >= -80 && nm <= 85) netMargins.push(nm);
+        if (om >= -80 && om <= 85) opMargins.push(om);
+      }
+    }
+
+    const latestBs = store.balanceSheets.get(sid)?.[0];
+    const eq = Number(latestMopsEquity(mopsNorm) ?? latestBs?.total_equity ?? 0);
+    const latestNi = mopsNorm.length
+      ? mopsNorm[mopsNorm.length - 1].standalone_net_income
+      : (store.incomeStatements.get(sid)?.[0]?.net_income ?? 0);
+    if (eq > 0 && Number.isFinite(latestNi)) {
+      const roe = ((latestNi * 4) / eq) * 100;
+      if (roe >= -50 && roe <= 100) roes.push(roe);
+    } else if (Number.isFinite(pe) && pe > 0 && Number.isFinite(pb) && pb > 0) {
+      const impliedRoe = (pb / pe) * 100;
+      if (impliedRoe >= -50 && impliedRoe <= 100) roes.push(impliedRoe);
+    }
+  }
+
+  const r1 = (v: number) => Math.round(v * 10) / 10;
+  const r2 = (v: number) => Math.round(v * 100) / 100;
+
+  const dynMargin = netMargins.length >= 3 ? medianValue(netMargins) : null;
+  const dynOpMargin = opMargins.length >= 3 ? medianValue(opMargins) : null;
+  const dynRoe = roes.length >= 3 ? medianValue(roes) : null;
+  const dynCfo = cfoRatios.length >= 3 ? medianValue(cfoRatios) : null;
+  const dynCap = marketCaps.length >= 3 ? medianValue(marketCaps) : null;
+  const dynCcc = cccs.length >= 3 ? medianValue(cccs) : null;
+  const dynPb = pbs.length >= 3 ? medianValue(pbs) : null;
+  const dynPe = pes.length >= 3 ? medianValue(pes) : null;
+  const dynDiv = divYields.length >= 3 ? medianValue(divYields) : null;
+
+  const dynamicMetricsCount = [dynMargin, dynRoe, dynCap, dynPb].filter((x) => x !== null).length;
+  const source: 'dynamic_market' | 'hybrid_market' | 'static_fallback' =
+    dynamicMetricsCount >= 3 && dynCfo !== null
+      ? 'dynamic_market'
+      : dynamicMetricsCount >= 2
+      ? 'hybrid_market'
+      : 'static_fallback';
+
+  const result: DynamicBenchmarkResult = {
+    industry_code: code,
+    name: staticBench.name || INDUSTRY_CODE_MAP[code] || DEFAULT_BENCHMARK.name,
+    gross_margin: staticBench.gross_margin,
+    op_margin: dynOpMargin !== null ? r1(dynOpMargin) : staticBench.op_margin,
+    net_margin: dynMargin !== null ? r1(dynMargin) : staticBench.net_margin,
+    roe: dynRoe !== null ? r1(dynRoe) : staticBench.roe,
+    cfo_ratio: dynCfo !== null ? r1(dynCfo) : staticBench.cfo_ratio,
+    avg_market_cap: dynCap !== null ? r1(dynCap) : staticBench.avg_market_cap,
+    avg_ccc: dynCcc !== null ? r1(dynCcc) : staticBench.avg_ccc,
+    avg_pb: dynPb !== null ? r2(dynPb) : 1.5,
+    avg_pe: dynPe !== null ? r1(dynPe) : 15.0,
+    avg_div_yield: dynDiv !== null ? r2(dynDiv) : 3.5,
+    peer_count: peers.length,
+    market_cap_samples: marketCaps.length,
+    margin_samples: netMargins.length,
+    roe_samples: roes.length,
+    cfo_samples: cfoRatios.length,
+    pb_samples: pbs.length,
+    benchmark_source: source,
+  };
+
+  dynamicBenchmarkCache.set(code, result);
+  return result;
+}
+
+function latestMopsEquity(mopsNorm: NormalizedMopsQuarter[]): number | null {
+  if (!mopsNorm.length) return null;
+  const last = mopsNorm[mopsNorm.length - 1];
+  return last.total_equity !== null && last.total_equity !== undefined ? Number(last.total_equity) : null;
+}
+
+export function getPeRatio(stockId: string): DailyBwibbuRow | null {
+  return store.dailyBwibbu.get(stockId.trim()) ?? null;
+}
+
+export function getImpliedEpsFromPe(stockId: string): {
+  close_price: number;
+  pe_ratio: number;
+  implied_ttm_eps: number;
+  div_yield: number;
+  pb_ratio: number;
+  fiscal_quarter: string;
+} | null {
+  const row = getPeRatio(stockId);
+  if (!row) return null;
+  const cp = safeNumeric(row.close_price);
+  const pe = safeNumeric(row.pe_ratio);
+  const impliedEps = pe > 0 && cp > 0 ? cp / pe : NaN;
+  return {
+    close_price: cp,
+    pe_ratio: pe,
+    implied_ttm_eps: impliedEps,
+    div_yield: safeNumeric(row.div_yield, 0),
+    pb_ratio: safeNumeric(row.pb_ratio, 0),
+    fiscal_quarter: row.fiscal_year_quarter || '',
+  };
+}
+
+export function getAnnualPriceRange(stockId: string): AnnualPriceRow[] {
+  return store.annualPrices.get(stockId.trim()) ?? [];
+}
+
+export function getDividends(stockId: string): DividendRow[] {
+  return store.dividends.get(stockId.trim()) ?? [];
+}
+
+export function getLatestCashDividend(stockId: string): number {
+  const divs = getDividends(stockId);
+  if (!divs.length) return 0;
+  const val = Number(divs[0].cash_div_total ?? 0);
+  return Number.isFinite(val) ? val : 0;
+}
+
+export function getMopsReports(stockId: string): MopsReportRow[] {
+  const sid = stockId.trim();
+  const normalized = getNormalizedMopsQuarters(sid);
+  if (normalized.length > 0) {
+    return [...normalized]
+      .sort((a, b) => (b.year !== a.year ? b.year - a.year : b.quarter - a.quarter))
+      .map((r) => ({
+        ...r,
+        revenue: r.standalone_revenue,
+        gross_profit: r.standalone_gross_profit,
+        operating_profit: r.standalone_operating_profit,
+        net_income: r.standalone_net_income,
+        eps_basic: r.standalone_eps,
+        cfo: r.standalone_cfo,
+        cfi: r.standalone_cfi,
+        cff: r.standalone_cff,
+        capex: r.standalone_capex,
+        fcf: r.standalone_fcf,
+        is_estimated: Boolean(r.is_estimated ?? false),
+        data_source: r.data_source || 'mops_ixbrl',
+      }));
+  }
+
+  // Fallback synthesis from income_statements + balance_sheets when MOPS iXBRL is not cached
+  const inc = sanitizeIncomeStatementRows(sid, store.incomeStatements.get(sid) ?? []);
+  const bs = store.balanceSheets.get(sid) ?? [];
+  if (!inc.length) return [];
+
+  return inc.slice(0, 8).map((r) => {
+    const b = bs.find((x) => x.year === r.year && x.quarter === r.quarter) ?? bs[0];
+    const rev = Number(r.revenue ?? 0);
+    const op = Number(r.operating_profit ?? 0);
+    const ni = Number(r.net_income ?? 0);
+    const gp = op > 0 ? Math.round(op + rev * 0.12) : Math.round(rev * 0.25);
+    const cfo = ni > 0 ? Math.round(ni * 1.12) : Math.round(op * 0.9);
+    const capex = Math.round(rev * 0.12);
+    const cfi = -capex;
+    const fcf = cfo - capex;
+    return {
+      stock_id: sid,
+      year: r.year,
+      quarter: r.quarter,
+      revenue: rev,
+      gross_profit: gp,
+      operating_profit: op,
+      net_income: ni,
+      eps_basic: r.eps_basic,
+      operating_expenses: gp - op,
+      non_op_income_expenses: ni - op,
+      total_assets: b?.total_assets ?? Math.round(rev * 1.8),
+      total_liabilities: b?.total_liab ?? Math.round(rev * 0.6),
+      total_equity: b?.total_equity ?? Math.round(rev * 1.2),
+      current_assets: b?.current_assets ?? Math.round(rev * 0.9),
+      current_liabilities: b?.current_liab ?? Math.round(rev * 0.4),
+      cash_and_equivalents: Math.round(rev * 0.35),
+      inventories: Math.round(rev * 0.2),
+      accounts_receivable: Math.round(rev * 0.22),
+      accounts_payable: Math.round(rev * 0.15),
+      fixed_assets: Math.round(rev * 0.5),
+      share_capital: b?.stock_capital ?? null,
+      cfo,
+      cfi,
+      cff: 0,
+      capex,
+      fcf,
+      auditor_opinion: '推估補值 (尚未抓取 MOPS 財報)',
+      is_unqualified_opinion: 1,
+      is_estimated: true,
+      data_source: 'synthesized_from_twse',
+      updated_at: r.updated_at || new Date().toISOString().slice(0, 19).replace('T', ' '),
+    };
+  });
+}
+
+async function fetchTwseJson(endpoint: string, timeoutMs = 15000): Promise<any[]> {
+  const resp = await fetchWithRetry(
+    `https://openapi.twse.com.tw/v1${endpoint}`,
+    {
+      headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0' },
+    },
+    { timeoutMs, retries: 2, baseDelayMs: 400 }
+  );
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  const data = await resp.json();
+  if (Array.isArray(data)) return data;
+  if (data && typeof data === 'object') {
+    const vals = Object.values(data);
+    if (Array.isArray(vals[0])) return vals[0] as any[];
+  }
+  return [];
+}
+
+function parseTwseYm(dataYm: string): { year: number; month: number } {
+  const ym = String(dataYm).trim();
+  if (ym.length < 3) return { year: 2026, month: 1 };
+  const month = parseInt(ym.slice(-2), 10) || 1;
+  const roc = parseInt(ym.slice(0, -2), 10) || 115;
+  return { year: roc < 1900 ? roc + 1911 : roc, month };
+}
+
+export function normalizeDateDigits(raw: unknown): string {
+  const digits = String(raw ?? '').replace(/\D/g, '');
+  if (digits.length === 8) return digits;
+  if (digits.length === 7) {
+    const rocYear = parseInt(digits.slice(0, 3), 10);
+    if (Number.isFinite(rocYear) && rocYear > 0 && rocYear < 500) {
+      return `${rocYear + 1911}${digits.slice(3)}`;
+    }
+  }
+  return '';
+}
+
+export function normalizeFiscalYearQuarter(raw: unknown): string {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  const m = s.match(/^(\d{2,4})\s*[\/Q\-]\s*(\d)$/);
+  if (m) {
+    const y = toWesternYear(m[1]);
+    return `${y}Q${m[2]}`;
+  }
+  return s;
+}
+
+export function parseBwibbuRwdPayload(payload: unknown, nowTs = ''): DailyBwibbuRow[] {
+  if (!payload || typeof payload !== 'object') return [];
+  const p = payload as { stat?: string; date?: string; fields?: unknown[]; data?: unknown[][] };
+  if (String(p.stat ?? '').toUpperCase() !== 'OK' || !Array.isArray(p.data)) return [];
+
+  const dateNorm = normalizeDateDigits(p.date);
+  const fields = Array.isArray(p.fields) ? p.fields.map((f) => String(f ?? '').trim()) : [];
+  const idxOf = (keyword: string, fallbackIdx: number): number => {
+    const found = fields.findIndex((f) => f.includes(keyword));
+    return found >= 0 ? found : fallbackIdx;
+  };
+
+  const iCode = idxOf('代號', 0);
+  const iName = idxOf('名稱', 1);
+  const iClose = idxOf('收盤價', 2);
+  const iYield = idxOf('殖利率', 3);
+  const iDivYear = idxOf('股利年度', 4);
+  const iPe = idxOf('本益比', 5);
+  const iPb = idxOf('淨值比', 6);
+  const iFyq = idxOf('財報', 7);
+
+  const out: DailyBwibbuRow[] = [];
+  for (const row of p.data) {
+    if (!Array.isArray(row)) continue;
+    const sid = String(row[iCode] ?? '').trim();
+    if (!sid) continue;
+    const cp = safeNumeric(row[iClose]);
+    const dy = safeNumeric(row[iYield]);
+    const pe = safeNumeric(row[iPe]);
+    const pb = safeNumeric(row[iPb]);
+    out.push({
+      stock_id: sid,
+      company_name: String(row[iName] ?? '').trim(),
+      date: dateNorm,
+      close_price: Number.isFinite(cp) ? cp : null,
+      pe_ratio: Number.isFinite(pe) ? pe : null,
+      dividend_yield: Number.isFinite(dy) ? dy : null,
+      div_yield: Number.isFinite(dy) ? dy : null,
+      pb_ratio: Number.isFinite(pb) ? pb : null,
+      dividend_year: String(row[iDivYear] ?? '').trim(),
+      fiscal_year_quarter: normalizeFiscalYearQuarter(row[iFyq]),
+      implied_ttm_eps: Number.isFinite(cp) && Number.isFinite(pe) && pe > 0 ? cp / pe : null,
+      updated_at: nowTs,
+    });
+  }
+  return out;
+}
+
+function splitCsvLine(line: string): string[] {
+  const cells: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        cur += '"';
+        i += 1;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === ',' && !inQuotes) {
+      cells.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+export function parseStockDayAllCsv(
+  csvText: string
+): Array<{ stock_id: string; company_name: string; date: string; close_price: number }> {
+  const lines = String(csvText ?? '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length < 2) return [];
+
+  const headerIdx = lines.findIndex((l) => l.includes('證券代號') && l.includes('收盤價'));
+  if (headerIdx < 0) return [];
+  const headers = splitCsvLine(lines[headerIdx]);
+  const iDate = headers.findIndex((h) => h.includes('日期'));
+  const iCode = headers.findIndex((h) => h.includes('代號'));
+  const iName = headers.findIndex((h) => h.includes('名稱'));
+  const iClose = headers.findIndex((h) => h.includes('收盤價'));
+  if (iCode < 0 || iClose < 0) return [];
+
+  const out: Array<{ stock_id: string; company_name: string; date: string; close_price: number }> = [];
+  for (let i = headerIdx + 1; i < lines.length; i++) {
+    const cols = splitCsvLine(lines[i]);
+    if (cols.length <= Math.max(iCode, iClose)) continue;
+    const sid = cols[iCode].trim();
+    const cp = safeNumeric(cols[iClose]);
+    if (!sid || !Number.isFinite(cp) || cp <= 0) continue;
+    out.push({
+      stock_id: sid,
+      company_name: iName >= 0 ? cols[iName].trim() : '',
+      date: iDate >= 0 ? normalizeDateDigits(cols[iDate]) : '',
+      close_price: cp,
+    });
+  }
+  return out;
+}
+
+export function mergeDailyBwibbuRow(
+  existing: DailyBwibbuRow | undefined,
+  incoming: DailyBwibbuRow
+): DailyBwibbuRow {
+  const exDate = normalizeDateDigits(existing?.date);
+  const inDate = normalizeDateDigits(incoming.date);
+  if (exDate && inDate && inDate < exDate && existing) {
+    return existing;
+  }
+  const cp = incoming.close_price ?? existing?.close_price ?? null;
+  const pe = incoming.pe_ratio ?? existing?.pe_ratio ?? null;
+  const dy = incoming.dividend_yield ?? existing?.dividend_yield ?? null;
+  const pb = incoming.pb_ratio ?? existing?.pb_ratio ?? null;
+  return {
+    stock_id: incoming.stock_id,
+    company_name: incoming.company_name || existing?.company_name || '',
+    date: inDate || exDate || incoming.date || '',
+    close_price: cp,
+    pe_ratio: pe,
+    dividend_yield: dy,
+    div_yield: dy,
+    pb_ratio: pb,
+    dividend_year: incoming.dividend_year || existing?.dividend_year || '',
+    fiscal_year_quarter: incoming.fiscal_year_quarter || existing?.fiscal_year_quarter || '',
+    implied_ttm_eps:
+      cp !== null && pe !== null && pe > 0 ? cp / pe : existing?.implied_ttm_eps ?? null,
+    updated_at: incoming.updated_at || existing?.updated_at,
+  };
+}
+
+function getTaipeiTodayDigits(): string {
+  const fmt = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Taipei',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  return fmt.format(new Date()).replace(/-/g, '');
+}
+
+/**
+ * 抓取每日收盤行情（優先 www.twse.com.tw RWD 即時盤後端點，失敗或落後時自動回退至 OpenAPI 與 STOCK_DAY_ALL）。
+ */
+async function fetchLatestDailyBwibbu(nowTs: string): Promise<{
+  rows: DailyBwibbuRow[];
+  source: string;
+  quoteDate: string;
+}> {
+  let rows: DailyBwibbuRow[] = [];
+  let source = '';
+  let rwdError: Error | null = null;
+
+  try {
+    const resp = await fetchWithRetry(
+      'https://www.twse.com.tw/rwd/zh/afterTrading/BWIBBU_d?response=json',
+      {
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'Mozilla/5.0',
+          Referer: 'https://www.twse.com.tw/zh/trading/afterTrading/bwibbu_d.html',
+        },
+      },
+      { timeoutMs: 12000, retries: 2, baseDelayMs: 350 }
+    );
+    if (!resp.ok) throw new Error(`RWD BWIBBU_d HTTP ${resp.status}`);
+    const payload = await resp.json();
+    rows = parseBwibbuRwdPayload(payload, nowTs);
+    if (rows.length > 0) source = 'twse_rwd_bwibbu_d';
+  } catch (err) {
+    rwdError = err instanceof Error ? err : new Error(String(err));
+  }
+
+  // Fallback to OpenAPI BWIBBU_d if RWD returned empty or failed
+  if (rows.length === 0) {
+    try {
+      const peRows = await fetchTwseJson('/exchangeReport/BWIBBU_d');
+      rows = peRows
+        .map((r): DailyBwibbuRow | null => {
+          const sid = String(r.Code ?? '').trim();
+          if (!sid) return null;
+          const cp = safeNumeric(r.ClosePrice);
+          const pe = safeNumeric(r.PEratio);
+          const dy = safeNumeric(r.DividendYield);
+          const pb = safeNumeric(r.PBratio);
+          return {
+            stock_id: sid,
+            company_name: String(r.Name ?? '').trim(),
+            date: normalizeDateDigits(r.Date),
+            close_price: Number.isFinite(cp) ? cp : null,
+            pe_ratio: Number.isFinite(pe) ? pe : null,
+            dividend_yield: Number.isFinite(dy) ? dy : null,
+            div_yield: Number.isFinite(dy) ? dy : null,
+            pb_ratio: Number.isFinite(pb) ? pb : null,
+            dividend_year: String(r.DividendYear ?? '').trim(),
+            fiscal_year_quarter: normalizeFiscalYearQuarter(r.FiscalYearQuarter),
+            implied_ttm_eps: Number.isFinite(cp) && Number.isFinite(pe) && pe > 0 ? cp / pe : null,
+            updated_at: nowTs,
+          };
+        })
+        .filter((x): x is DailyBwibbuRow => x !== null);
+      if (rows.length > 0) source = 'twse_openapi_bwibbu_d';
+    } catch (openErr) {
+      if (rwdError) {
+        throw new Error(`${rwdError.message}; OpenAPI fallback failed: ${(openErr as Error).message}`);
+      }
+      throw openErr;
+    }
+  }
+
+  let quoteDate = rows.reduce((max, r) => (r.date > max ? r.date : max), '');
+  const taipeiToday = getTaipeiTodayDigits();
+
+  // If BWIBBU_d is still behind today or empty, supplement closing prices from STOCK_DAY_ALL
+  if (rows.length === 0 || (quoteDate && quoteDate < taipeiToday)) {
+    try {
+      const dayResp = await fetchWithRetry(
+        'https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY_ALL?response=json',
+        { headers: { 'User-Agent': 'Mozilla/5.0' } },
+        { timeoutMs: 12000, retries: 1, baseDelayMs: 350 }
+      );
+      if (dayResp.ok) {
+        const csvText = await dayResp.text();
+        const dayRows = parseStockDayAllCsv(csvText);
+        const dayDate = dayRows[0]?.date ?? '';
+        if (dayRows.length > 0 && (!quoteDate || dayDate >= quoteDate)) {
+          const byId = new Map(rows.map((r) => [r.stock_id, r]));
+          for (const d of dayRows) {
+            const existing = byId.get(d.stock_id) ?? store.dailyBwibbu.get(d.stock_id);
+            const pe = existing?.pe_ratio ?? null;
+            byId.set(d.stock_id, {
+              stock_id: d.stock_id,
+              company_name: d.company_name || existing?.company_name || '',
+              date: d.date || quoteDate,
+              close_price: d.close_price,
+              pe_ratio: pe,
+              dividend_yield: existing?.dividend_yield ?? null,
+              div_yield: existing?.div_yield ?? null,
+              pb_ratio: existing?.pb_ratio ?? null,
+              dividend_year: existing?.dividend_year ?? '',
+              fiscal_year_quarter: existing?.fiscal_year_quarter ?? '',
+              implied_ttm_eps: pe && pe > 0 ? d.close_price / pe : existing?.implied_ttm_eps ?? null,
+              updated_at: nowTs,
+            });
+          }
+          rows = Array.from(byId.values());
+          if (dayDate > quoteDate) quoteDate = dayDate;
+          source = source ? `${source}+stock_day_all` : 'twse_rwd_stock_day_all';
+        }
+      }
+    } catch {
+      // STOCK_DAY_ALL supplement is best-effort only
+    }
+  }
+
+  return { rows, source, quoteDate };
+}
+
+export type SyncMode = 'light' | 'full';
+
+/**
+ * 分層同步 TWSE 市場資料集：
+ * - `light`（每日盤後輕量同步）：僅更新 RWD/OpenAPI 日行情（收盤價/PE/PB）與當月營收，耗時約 1～2 秒。
+ * - `full`（完整市場同步）：並行同步基本資料、日行情、月營收、全產業季損益與季資負表、股利政策及年度價格。
+ * 僅於關鍵行情同步成功且無重大錯誤時才推進排程與完成時間戳，避免部分失敗導致跳過補抓。
+ */
+export async function syncTwseData(requestedMode: SyncMode = 'full'): Promise<Record<string, unknown>> {
+  if (store.isSyncing) return store.getDbStatus();
+
+  // Upgrade to full sync automatically if cold-started with empty core datasets
+  const effectiveMode: SyncMode =
+    requestedMode === 'light' && (store.companies.size === 0 || store.annualPrices.size === 0)
+      ? 'full'
+      : requestedMode;
+
+  store.isSyncing = true;
+  store.lastSyncError = null;
+  const nowTs = new Date().toISOString().slice(0, 19).replace('T', ' ');
+  const syncErrors: string[] = [];
+  let criticalQuoteOk = false;
+  let quoteSource = '';
+  let quoteDate = '';
+
+  const syncCompaniesTask = async (): Promise<void> => {
+    const compRows = await fetchTwseJson('/opendata/t187ap03_L');
+    for (const r of compRows) {
+      const sid = String(r['公司代號'] ?? '').trim();
+      if (!sid) continue;
+      const existing = store.companies.get(sid);
+      const indCode = String(r['產業別'] ?? existing?.industry_code ?? '').trim().padStart(2, '0');
+      const indName = INDUSTRY_CODE_MAP[indCode] ?? existing?.industry_name ?? `產業${indCode}`;
+      const paidCap = safeNumeric(r['實收資本額'], existing?.paid_capital ?? 0);
+      const sharesOut = safeNumeric(
+        r['已發行普通股數或TDR原股發行股數'],
+        existing?.shares_outstanding ?? 0
+      );
+      store.companies.set(sid, {
+        stock_id: sid,
+        company_name: String(r['公司名稱'] || existing?.company_name || ''),
+        short_name: String(r['公司簡稱'] || existing?.short_name || r['公司名稱'] || ''),
+        industry_code: indCode,
+        industry_name: indName,
+        ind_code: indCode,
+        ind_name: indName,
+        industry: indCode,
+        paid_capital: Number.isFinite(paidCap) ? paidCap : existing?.paid_capital ?? 0,
+        shares_outstanding: Number.isFinite(sharesOut) ? sharesOut : existing?.shares_outstanding ?? 0,
+        preferred_shares: safeNumeric(r['特別股'], existing?.preferred_shares ?? 0),
+        private_placement_shares: safeNumeric(r['私募股數'], existing?.private_placement_shares ?? 0),
+        par_value: String(r['普通股每股面額'] || existing?.par_value || '').replace(/\s+/g, ' ').trim(),
+        setup_date: String(r['成立日期'] || existing?.setup_date || ''),
+        listed_date: String(r['上市日期'] || existing?.listed_date || ''),
+        cpa_firm: String(r['簽證會計師事務所'] || existing?.cpa_firm || ''),
+        website: String(r['網址'] || existing?.website || ''),
+        updated_at: nowTs,
+      });
+    }
+  };
+
+  const syncDailyQuotesTask = async (): Promise<void> => {
+    const fetched = await fetchLatestDailyBwibbu(nowTs);
+    if (!fetched.rows.length) {
+      throw new Error('BWIBBU_d returned 0 rows');
+    }
+    for (const row of fetched.rows) {
+      const merged = mergeDailyBwibbuRow(store.dailyBwibbu.get(row.stock_id), row);
+      store.dailyBwibbu.set(row.stock_id, merged);
+    }
+    quoteSource = fetched.source;
+    quoteDate = fetched.quoteDate || store.refreshLastQuoteDate();
+    criticalQuoteOk = true;
+  };
+
+  const syncMonthlyRevenueTask = async (): Promise<void> => {
+    const revRows = await fetchTwseJson('/opendata/t187ap05_L');
+    for (const r of revRows) {
+      const sid = String(r['公司代號'] ?? '').trim();
+      const dataYm = String(r['資料年月'] ?? '').trim();
+      if (!sid || !dataYm) continue;
+      const { year, month } = parseTwseYm(dataYm);
+      const revMonth = safeNumeric(r['營業收入-當月營收'], 0);
+      const revYtd = safeNumeric(r['累計營業收入-當月累計營收'], 0);
+      const revLastYr = safeNumeric(r['營業收入-去年當月營收'], 0);
+      const revYoy = safeNumeric(r['營業收入-去年同月增減(%)'], 0);
+      const revMom = safeNumeric(r['營業收入-上月比較增減(%)'], 0);
+      const list = [...(store.monthlyRevenues.get(sid) ?? [])];
+      const idx = list.findIndex((x) => x.year === year && x.month === month);
+      const row: MonthlyRevenueRow = {
+        stock_id: sid,
+        year,
+        month,
+        data_ym: dataYm,
+        rev_month: revMonth,
+        rev_ytd: revYtd,
+        rev_last_year: revLastYr,
+        rev_month_ly: revLastYr,
+        rev_yoy_pct: revYoy,
+        rev_mom_pct: revMom,
+        company_name: String(r['公司名稱'] ?? ''),
+      };
+      if (idx >= 0) list[idx] = row;
+      else list.push(row);
+      list.sort((a, b) => (b.year !== a.year ? b.year - a.year : b.month - a.month));
+      store.monthlyRevenues.set(sid, list.slice(0, 36));
+    }
+  };
+
+  const syncIncomeStatementsTask = async (): Promise<void> => {
+    const incEndpoints = [
+      '/opendata/t187ap06_L_ci',
+      '/opendata/t187ap06_L_basi',
+      '/opendata/t187ap06_L_bd',
+      '/opendata/t187ap06_L_fh',
+      '/opendata/t187ap06_L_ins',
+      '/opendata/t187ap06_L_mim',
+    ];
+    const incBatches = await Promise.allSettled(incEndpoints.map((ep) => fetchTwseJson(ep)));
+    const failedCount = incBatches.filter((b) => b.status === 'rejected').length;
+    if (failedCount === incEndpoints.length) {
+      throw new Error('All t187ap06_L_* endpoints failed');
+    }
+    for (const batch of incBatches) {
+      if (batch.status !== 'fulfilled') continue;
+      for (const r of batch.value) {
+        const sid = String(r['公司代號'] ?? '').trim();
+        const year = toWesternYear(r['年度']);
+        const quarter = parseInt(String(r['季別'] ?? '0'), 10);
+        if (!sid || !quarter || quarter < 1 || quarter > 4) continue;
+
+        const mopsHit = store.mopsReports
+          .get(sid)
+          ?.find((m) => m.year === year && m.quarter === quarter && !m.is_estimated);
+        if (mopsHit) continue;
+
+        const ytdRev = safeNumeric(r['營業收入'] ?? r['淨收益'], 0);
+        const ytdOp = safeNumeric(r['營業利益（損失）'], 0);
+        const ytdNi = safeNumeric(
+          r['淨利（淨損）歸屬於母公司業主'] ?? r['本期淨利（淨損）'] ?? r['繼續營業單位本期淨利（淨損）'],
+          0
+        );
+        const ytdEps = safeNumeric(r['基本每股盈餘（元）'], 0);
+
+        const list = [...(store.incomeStatements.get(sid) ?? [])];
+        let rev = ytdRev;
+        let op = ytdOp;
+        let ni = ytdNi;
+        let eps = ytdEps;
+
+        if (quarter > 1) {
+          const priors = list.filter((x) => x.year === year && x.quarter < quarter);
+          const hasAllPriors = Array.from({ length: quarter - 1 }, (_, k) => k + 1).every((q) =>
+            priors.some((p) => p.quarter === q && p.revenue > 0)
+          );
+          const priorsRevSum = priors.reduce((s, p) => s + p.revenue, 0);
+          const priorsEpsSum = priors.reduce((s, p) => s + p.eps_basic, 0);
+          const epsWouldInvert = ytdEps > 0 && ytdEps - priorsEpsSum < -Math.abs(ytdEps) * 0.15;
+
+          if (hasAllPriors && priorsRevSum < ytdRev * 0.99 && !epsWouldInvert) {
+            rev = ytdRev - priorsRevSum;
+            op = ytdOp - priors.reduce((s, p) => s + p.operating_profit, 0);
+            ni = ytdNi - priors.reduce((s, p) => s + p.net_income, 0);
+            eps = Math.round((ytdEps - priorsEpsSum) * 100) / 100;
+          } else {
+            rev = Math.round(ytdRev / quarter);
+            op = Math.round(ytdOp / quarter);
+            ni = Math.round(ytdNi / quarter);
+            eps = Math.round((ytdEps / quarter) * 100) / 100;
+          }
+        }
+
+        const row: IncomeStatementRow = {
+          stock_id: sid,
+          year,
+          quarter,
+          company_name: String(r['公司名稱'] ?? ''),
+          revenue: rev,
+          net_income: ni,
+          eps_basic: eps,
+          operating_profit: op,
+          updated_at: nowTs,
+        };
+        const idx = list.findIndex((x) => x.year === year && x.quarter === quarter);
+        if (idx >= 0) list[idx] = row;
+        else list.push(row);
+        list.sort((a, b) => (b.year !== a.year ? b.year - a.year : b.quarter - a.quarter));
+        store.incomeStatements.set(sid, list.slice(0, 12));
+      }
+    }
+  };
+
+  const syncBalanceSheetsTask = async (): Promise<void> => {
+    const bsEndpoints = [
+      '/opendata/t187ap07_L_ci',
+      '/opendata/t187ap07_L_fh',
+      '/opendata/t187ap07_L_basi',
+      '/opendata/t187ap07_L_bd',
+      '/opendata/t187ap07_L_ins',
+      '/opendata/t187ap07_L_mim',
+    ];
+    const bsBatches = await Promise.allSettled(bsEndpoints.map((ep) => fetchTwseJson(ep)));
+    const failedCount = bsBatches.filter((b) => b.status === 'rejected').length;
+    if (failedCount === bsEndpoints.length) {
+      throw new Error('All t187ap07_L_* endpoints failed');
+    }
+    for (const batch of bsBatches) {
+      if (batch.status !== 'fulfilled') continue;
+      for (const r of batch.value) {
+        const sid = String(r['公司代號'] ?? '').trim();
+        const year = toWesternYear(r['年度']);
+        const quarter = parseInt(String(r['季別'] ?? '0'), 10);
+        if (!sid || !quarter || quarter < 1 || quarter > 4) continue;
+
+        const totA = safeNumeric(r['資產總計'] ?? r['資產總額'], NaN);
+        const curA = safeNumeric(r['流動資產'], NaN);
+        const nonCurA = safeNumeric(r['非流動資產'], NaN);
+        const totL = safeNumeric(r['負債總計'] ?? r['負債總額'], NaN);
+        const curL = safeNumeric(r['流動負債'], NaN);
+        const nonCurL = safeNumeric(r['非流動負債'], NaN);
+        const totEq = safeNumeric(
+          r['歸屬於母公司業主之權益合計'] ??
+            r['歸屬於母公司業主之權益'] ??
+            r['歸屬於母公司業主權益合計'] ??
+            r['權益總計'] ??
+            r['權益總額'],
+          NaN
+        );
+        const cap = safeNumeric(r['股本'], NaN);
+        const retEarn = safeNumeric(r['保留盈餘'] ?? r['保留盈餘（或累積虧損）'], NaN);
+        const nav = safeNumeric(r['每股參考淨值'], NaN);
+        const debtRatio = Number.isFinite(totA) && totA > 0 && Number.isFinite(totL) ? (totL / totA) * 100 : null;
+
+        const list = [...(store.balanceSheets.get(sid) ?? [])];
+        const row: BalanceSheetRow = {
+          stock_id: sid,
+          year,
+          quarter,
+          date_str: `${year}Q${quarter}`,
+          total_assets: Number.isFinite(totA) ? totA : null,
+          current_assets: Number.isFinite(curA) ? curA : null,
+          non_current_assets: Number.isFinite(nonCurA) ? nonCurA : null,
+          total_liab: Number.isFinite(totL) ? totL : null,
+          current_liab: Number.isFinite(curL) ? curL : null,
+          non_current_liab: Number.isFinite(nonCurL) ? nonCurL : null,
+          total_equity: Number.isFinite(totEq) ? totEq : null,
+          stock_capital: Number.isFinite(cap) ? cap : null,
+          retained_earnings: Number.isFinite(retEarn) ? retEarn : null,
+          nav_per_share: Number.isFinite(nav) ? nav : null,
+          debt_ratio: debtRatio,
+          updated_at: nowTs,
+        };
+        const idx = list.findIndex((x) => x.year === year && x.quarter === quarter);
+        if (idx >= 0) list[idx] = row;
+        else list.push(row);
+        list.sort((a, b) => (b.year !== a.year ? b.year - a.year : b.quarter - a.quarter));
+        store.balanceSheets.set(sid, list.slice(0, 12));
+      }
+    }
+  };
+
+  const syncDividendsTask = async (): Promise<void> => {
+    const divRows = await fetchTwseJson('/opendata/t187ap45_L');
+    for (const r of divRows) {
+      const sid = String(r['公司代號'] ?? '').trim();
+      const divYear = String(r['股利年度'] ?? '').trim();
+      if (!sid || !divYear) continue;
+      const cashEarn = safeNumeric(r['股東配發-盈餘分配之現金股利(元/股)'], 0);
+      const cashRes = safeNumeric(r['股東配發-法定盈餘公積發放之現金(元/股)'], 0);
+      const cashCap = safeNumeric(r['股東配發-資本公積發放之現金(元/股)'], 0);
+      const stockEarn = safeNumeric(r['股東配發-盈餘轉增資配股(元/股)'], 0);
+      const cashTotal = cashEarn + cashRes + cashCap;
+      const period = String(r['期別'] ?? '');
+      const list = [...(store.dividends.get(sid) ?? [])];
+      const row: DividendRow = {
+        stock_id: sid,
+        company_name: String(r['公司名稱'] ?? ''),
+        dividend_year: divYear,
+        period,
+        cash_div_earnings: cashEarn,
+        cash_div_reserve: cashRes,
+        cash_div_capital: cashCap,
+        cash_div_total: cashTotal,
+        stock_div_earnings: stockEarn,
+        net_income: safeNumeric(r['本期淨利(淨損)(元)'], 0),
+        ex_div_date: String(r['董事會（擬議）股利分派日'] ?? ''),
+        updated_at: nowTs,
+      };
+      const idx = list.findIndex((x) => x.dividend_year === divYear && x.period === period);
+      if (idx >= 0) list[idx] = row;
+      else list.push(row);
+      list.sort((a, b) => String(b.dividend_year).localeCompare(String(a.dividend_year)));
+      store.dividends.set(sid, list.slice(0, 10));
+    }
+  };
+
+  const syncAnnualPricesTask = async (): Promise<void> => {
+    const priceRows = await fetchTwseJson('/exchangeReport/FMSRFK_ALL', 20000);
+    const grouped = new Map<string, { year: number; yearTw: string; hi: number; lo: number; avgs: number[]; vol: number }>();
+    for (const r of priceRows) {
+      const sid = String(r.Code ?? '').trim();
+      const ymStr = String(r.Month ?? '').trim();
+      if (!sid || ymStr.length < 3) continue;
+      if (!store.companies.has(sid) && !/^\d{4}$/.test(sid)) continue;
+      const { year } = parseTwseYm(ymStr);
+      const yearTw = String(year - 1911);
+      const hi = safeNumeric(r.HighestPrice);
+      const lo = safeNumeric(r.LowestPrice);
+      const avg = safeNumeric(r.WeightedAvgPriceAB);
+      const vol = safeNumeric(r.TradeVolumeB, 0);
+      if (!Number.isFinite(hi) || !Number.isFinite(lo) || hi <= 0 || lo <= 0) continue;
+      const key = `${sid}:${year}`;
+      const cur = grouped.get(key) ?? { year, yearTw, hi: -Infinity, lo: Infinity, avgs: [], vol: 0 };
+      if (hi > cur.hi) cur.hi = hi;
+      if (lo < cur.lo) cur.lo = lo;
+      if (Number.isFinite(avg) && avg > 0) cur.avgs.push(avg);
+      if (Number.isFinite(vol) && vol > 0) cur.vol += vol;
+      grouped.set(key, cur);
+    }
+
+    for (const [key, agg] of grouped.entries()) {
+      const sid = key.split(':')[0];
+      const list = [...(store.annualPrices.get(sid) ?? [])];
+      const idx = list.findIndex((x) => x.year === agg.year);
+      const avgClose = agg.avgs.length
+        ? Math.round((agg.avgs.reduce((a, b) => a + b, 0) / agg.avgs.length) * 100) / 100
+        : agg.hi;
+      if (idx >= 0) {
+        list[idx] = {
+          ...list[idx],
+          price_high: Math.max(list[idx].price_high || 0, agg.hi),
+          price_low: list[idx].price_low > 0 ? Math.min(list[idx].price_low, agg.lo) : agg.lo,
+          avg_close: avgClose,
+          trade_volume: Math.max(list[idx].trade_volume || 0, agg.vol),
+        };
+      } else {
+        list.push({
+          stock_id: sid,
+          year: agg.year,
+          year_tw: agg.yearTw,
+          price_high: agg.hi,
+          price_low: agg.lo,
+          avg_close: avgClose,
+          trade_volume: agg.vol,
+        });
+      }
+      list.sort((a, b) => b.year - a.year);
+      store.annualPrices.set(sid, list.slice(0, 10));
+    }
+  };
+
+  try {
+    const tasks: Array<{ name: string; run: () => Promise<void> }> = [
+      { name: 'BWIBBU_d', run: syncDailyQuotesTask },
+      { name: 't187ap05_L', run: syncMonthlyRevenueTask },
+    ];
+
+    if (effectiveMode === 'full') {
+      tasks.unshift({ name: 't187ap03_L', run: syncCompaniesTask });
+      tasks.push(
+        { name: 't187ap06_L', run: syncIncomeStatementsTask },
+        { name: 't187ap07_L', run: syncBalanceSheetsTask },
+        { name: 't187ap45_L', run: syncDividendsTask },
+        { name: 'FMSRFK_ALL', run: syncAnnualPricesTask }
+      );
+    }
+
+    const settled = await Promise.allSettled(tasks.map((t) => t.run()));
+    for (let i = 0; i < settled.length; i++) {
+      const res = settled[i];
+      if (res.status === 'rejected') {
+        const msg = res.reason instanceof Error ? res.reason.message : String(res.reason);
+        syncErrors.push(`${tasks[i].name}: ${msg}`);
+      }
+    }
+
+    // Persist synchronized tables to SQLite
+    try {
+      store.db.upsertDailyBwibbu(Array.from(store.dailyBwibbu.values()));
+      store.db.upsertMonthlyRevenues(Array.from(store.monthlyRevenues.values()).flat());
+      if (effectiveMode === 'full') {
+        store.db.upsertCompanies(Array.from(store.companies.values()));
+        store.db.upsertIncomeStatements(Array.from(store.incomeStatements.values()).flat());
+        store.db.upsertBalanceSheets(Array.from(store.balanceSheets.values()).flat());
+        store.db.upsertDividends(Array.from(store.dividends.values()).flat());
+        store.db.upsertAnnualPrices(Array.from(store.annualPrices.values()).flat());
+      }
+
+      if (criticalQuoteOk) {
+        store.lastSyncTime = nowTs;
+        store.lastSyncMode = effectiveMode;
+        store.db.setMeta('last_sync', nowTs);
+        store.db.setMeta('last_sync_mode', effectiveMode);
+        if (effectiveMode === 'full' && syncErrors.length === 0) {
+          store.lastFullSyncTime = nowTs;
+          store.db.setMeta('last_full_sync', nowTs);
+        }
+      }
+    } catch (dbErr) {
+      syncErrors.push(`sqlite_persist: ${(dbErr as Error).message}`);
+    }
+
+    store.refreshLastQuoteDate();
+    store.bumpBenchmarkVersion();
+    if (syncErrors.length) {
+      store.lastSyncError = syncErrors.join('; ');
+      console.warn(`[TWSE Sync:${effectiveMode}] Partial errors:`, store.lastSyncError);
+    } else {
+      console.log(
+        `[TWSE Sync:${effectiveMode}] Completed cleanly (quotes=${store.dailyBwibbu.size}, quote_date=${quoteDate || store.lastQuoteDate}, source=${quoteSource})`
+      );
+    }
+  } catch (e) {
+    store.lastSyncError = (e as Error).message;
+  } finally {
+    store.isSyncing = false;
+  }
+
+  const status = store.getDbStatus();
+  status.sync_mode = effectiveMode;
+  status.quote_source = quoteSource || null;
+  status.critical_quote_ok = criticalQuoteOk;
+  status.errors = syncErrors;
+  if (store.lastSyncError) {
+    status.last_sync_error = store.lastSyncError;
+  }
+  return status;
+}
+
+export async function syncAllTwseData(): Promise<Record<string, unknown>> {
+  return syncTwseData('full');
+}

@@ -1,0 +1,5 @@
+{
+  "name": "台股本益比估值與歷史趨勢系統",
+  "description": "TWSE Stock Valuation & Financial Diagnosis System — dual PE/PB valuation, scenario simulator, 9-criteria checklist, DuPont ROE, TDCC shareholding structure, market scanner, and watchlist with automated post-market sync.",
+  "requestFramePermissions": []
+}
