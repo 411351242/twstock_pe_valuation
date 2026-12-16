@@ -415,6 +415,92 @@
           <div class="checklist-grid" id="checklist-grid-area"></div>
         </div>
 
+        <!-- 企業評價財務檢核與分析規範 (一至五獨立分析) -->
+        <section id="spec-evaluation-section" class="spec-eval-section hidden" aria-label="企業評價財務檢核與分析規範">
+          <div class="spec-eval-header card">
+            <div class="card-title card-title-between" style="margin-bottom:4px;">
+              <span>企業評價財務檢核與分析規範（一至五獨立診斷）</span>
+              <span id="spec-eval-meta" class="card-meta">—</span>
+            </div>
+            <div class="spec-independent-line">本區塊依《企業評價財務檢核與分析規範》獨立試算，不影響既有評級分數與 9 項檢核指標。</div>
+          </div>
+
+          <!-- 一、核心計算定義與例外處理 -->
+          <div class="card spec-block-card">
+            <div class="card-title">一、核心計算定義與例外處理（防呆機制）</div>
+            <div id="spec-sec1-body"></div>
+          </div>
+
+          <!-- 二、財務檢核門檻 -->
+          <div class="card spec-block-card">
+            <div class="card-title card-title-between">
+              <span>二、財務檢核門檻 · 1. 營運品質與成長性（增量比較）</span>
+              <span id="spec-sec2-op-summary" class="card-meta">—</span>
+            </div>
+            <div class="spec-sec2-layout">
+              <div class="spec-op-grid" id="spec-sec2-op-grid"></div>
+              <div class="spec-chart-panel">
+                <div class="spec-subpanel-title">跨期增量對比圖 (%)</div>
+                <div class="chart-box chart-box-md"><canvas id="spec-chart-sec2-inc"></canvas></div>
+              </div>
+            </div>
+
+            <div class="spec-subblock-divider"></div>
+            <div class="card-title" style="margin-bottom:12px;">二、財務檢核門檻 · 2. 財務結構與現金流（絕對比率）</div>
+            <div class="spec-struct-grid" id="spec-sec2-struct-grid"></div>
+          </div>
+
+          <!-- 三、基礎特徵陳列與估值參考基準 -->
+          <div class="card spec-block-card">
+            <div class="card-title">三、基礎特徵陳列與估值參考基準</div>
+            <div class="spec-sec3-grid" id="spec-sec3-grid"></div>
+          </div>
+
+          <!-- 四、同產業比較與結構分析 -->
+          <div class="card spec-block-card">
+            <div class="card-title card-title-between">
+              <span>四、同產業比較與結構分析</span>
+              <span id="spec-sec4-industry-meta" class="card-meta">—</span>
+            </div>
+
+            <div class="spec-sec4-subgrid">
+              <div class="spec-subpanel">
+                <div class="spec-subpanel-title">1. 獲利結構與費用控管（對照同業）</div>
+                <div id="spec-sec4-profit-table"></div>
+                <div class="chart-box chart-box-md" style="margin-top:12px;"><canvas id="spec-chart-sec4-profit"></canvas></div>
+              </div>
+
+              <div class="spec-subpanel">
+                <div class="spec-subpanel-title">2. 營運效率與週轉分析（對照同業）</div>
+                <div id="spec-sec4-eff-table"></div>
+                <div class="chart-box chart-box-md" style="margin-top:12px;"><canvas id="spec-chart-sec4-cycle"></canvas></div>
+              </div>
+            </div>
+
+            <div class="spec-subblock-divider"></div>
+            <div class="spec-sec4-subgrid">
+              <div class="spec-subpanel">
+                <div class="spec-subpanel-title">3. 槓桿程度分析 (DOL / DFL / DTL)</div>
+                <div id="spec-sec4-leverage-wrap"></div>
+                <div class="chart-box chart-box-md" style="margin-top:12px;"><canvas id="spec-chart-sec4-leverage"></canvas></div>
+              </div>
+
+              <div class="spec-subpanel">
+                <div class="spec-subpanel-title">4. 三因子杜邦分析法（對照同業）</div>
+                <div id="spec-sec4-dupont-wrap"></div>
+                <div class="chart-box chart-box-md" style="margin-top:12px;"><canvas id="spec-chart-sec4-dupont"></canvas></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 五、操作與出場決策規則 -->
+          <div class="card spec-block-card">
+            <div class="card-title">五、操作與出場決策規則</div>
+            <div id="spec-sec5-banner" class="spec-exit-banner hold"></div>
+            <div id="spec-sec5-grid" class="spec-exit-grid"></div>
+          </div>
+        </section>
+
         <!-- 估值推導公式 -->
         <div class="card" id="card-valuation-stages">
           <div class="card-title card-title-between">
@@ -842,6 +928,7 @@
   <script src="/js/core.js"></script>
   <script src="/js/shareholding.js"></script>
   <script src="/js/financials.js"></script>
+  <script src="/js/specAnalysis.js"></script>
   <script src="/js/valuation.js"></script>
   <script src="/js/scanner.js"></script>
   <script src="/js/watchlist.js"></script>

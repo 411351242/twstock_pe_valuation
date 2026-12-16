@@ -1,4 +1,5 @@
 import { evaluateFinancialCriteria } from './financialEvaluator.js';
+import { evaluateNormativeSpec } from './specAnalyzer.js';
 import {
   AnnualPriceRow,
   IncomeStatementRow,
@@ -11,6 +12,7 @@ import {
   getLatestCashDividend,
   getLatestRevenueMonth,
   getMonthlyRevenue,
+  getNormalizedMopsQuarters,
   getPeRatio,
   isExcludedIndustry,
   safeNumeric,
@@ -890,6 +892,24 @@ function runPbValuationModel(opts: {
     valuationMode: 'PB',
   });
 
+  const mopsDescPb = [...getNormalizedMopsQuarters(stockId)].sort((a, b) =>
+    b.year !== a.year ? b.year - a.year : b.quarter - a.quarter
+  );
+  result.spec_evaluation = evaluateNormativeSpec({
+    stockId,
+    company: store.companies.get(stockId) ?? null,
+    mopsQuartersDesc: mopsDescPb,
+    priceCurrent: priceNow,
+    sharesOutstanding,
+    annualPrices: priceRows,
+    bwibbu: bwibbu ?? null,
+    estAnnualRevenueK: typeof result.est_annual_revenue === 'number' ? result.est_annual_revenue : null,
+    upsideDecimal: rrCon.upside,
+    shareholding: store.shareholding.get(stockId) ?? null,
+    indBench: getDynamicIndustryBenchmark(coInd),
+    valuationMode: 'PB',
+  });
+
   return result;
 }
 
@@ -1153,6 +1173,24 @@ export function peValuation(opts: PeValuationOptions): Record<string, unknown> {
       downside: rrCon.downside,
       bwibbu: bwibbu ?? {},
       avgNetMargin: typeof result.avg_net_margin === 'number' ? result.avg_net_margin : null,
+      valuationMode: 'PE',
+    });
+
+    const mopsDescPe = [...getNormalizedMopsQuarters(stockId)].sort((a, b) =>
+      b.year !== a.year ? b.year - a.year : b.quarter - a.quarter
+    );
+    result.spec_evaluation = evaluateNormativeSpec({
+      stockId,
+      company: company ?? null,
+      mopsQuartersDesc: mopsDescPe,
+      priceCurrent: priceNow,
+      sharesOutstanding,
+      annualPrices: priceRows,
+      bwibbu: bwibbu ?? null,
+      estAnnualRevenueK: typeof result.est_annual_revenue === 'number' ? result.est_annual_revenue : null,
+      upsideDecimal: rrCon.upside,
+      shareholding: store.shareholding.get(stockId) ?? null,
+      indBench: getDynamicIndustryBenchmark(coInd),
       valuationMode: 'PE',
     });
   } catch (err) {

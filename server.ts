@@ -21,6 +21,7 @@ import {
   syncTwseData,
 } from './src/store.js';
 import { peValuation } from './src/valuationEngine.js';
+import { ensureComprehensiveFinancialHistory } from './src/financialHistoryFetcher.js';
 import { ensureMonthlyRevenueHistory } from './src/revenueFetcher.js';
 import {
   ScanFilterOptions,
@@ -323,7 +324,7 @@ export function createApp(): Express {
   app.get('/api/valuation/:stock_id', async (req: Request, res: Response) => {
     const sid = validateStockParam(req, res);
     if (!sid) return;
-    await ensureMonthlyRevenueHistory(sid);
+    await ensureComprehensiveFinancialHistory(sid);
     return ok(res, peValuation({ stock_id: sid }));
   });
 
@@ -402,7 +403,7 @@ export function createApp(): Express {
         ? body.industry_code.trim().slice(0, 16)
         : 'ci';
 
-    await ensureMonthlyRevenueHistory(sid);
+    await ensureComprehensiveFinancialHistory(sid);
     const result = peValuation({
       stock_id: sid,
       eps_by_year: epsByYear,
@@ -510,9 +511,10 @@ export function createApp(): Express {
     }
   });
 
-  app.get('/api/mops/report/:stock_id', (req: Request, res: Response) => {
+  app.get('/api/mops/report/:stock_id', async (req: Request, res: Response) => {
     const sid = validateStockParam(req, res);
     if (!sid) return;
+    await ensureComprehensiveFinancialHistory(sid);
     const rows = getMopsReports(sid);
     if (!rows.length) return err(res, `找不到 ${sid} MOPS 財報資料`, 404);
     return ok(res, rows);

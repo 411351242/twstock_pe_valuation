@@ -148,6 +148,9 @@ function renderResult(d) {
   }
 
   renderChecklist(fe.checklist || []);
+  if (typeof renderSpecEvaluation === 'function') {
+    renderSpecEvaluation(d);
+  }
   renderValuationStages(d);
   initScenarioSimulator(d);
 }

@@ -517,8 +517,11 @@ function renderMopsStatementsTable(tab) {
             <th>營業收入 (億元)</th>
             <th>營業毛利 (億元)</th>
             <th>毛利率 (%)</th>
+            <th>銷貨費用 (億元)</th>
+            <th>研發費用 (億元)</th>
             <th>營業利益 (億元)</th>
             <th>營業利益率 (%)</th>
+            <th>稅前淨利 (億元)</th>
             <th>稅後淨利 (億元)</th>
             <th>稅後淨利率 (%)</th>
             <th>每股盈餘 (EPS 元)</th>
@@ -540,8 +543,11 @@ function renderMopsStatementsTable(tab) {
                 <td class="pos">$${fmtNum(rev)}</td>
                 <td>$${fmtNum(gp)}</td>
                 <td style="color:var(--text);font-weight:600;">${gpMargin}</td>
+                <td>${r.selling_expenses != null ? '$' + fmtNum(r.selling_expenses) : '—'}</td>
+                <td>${r.rd_expenses != null ? '$' + fmtNum(r.rd_expenses) : '—'}</td>
                 <td>$${fmtNum(op)}</td>
                 <td style="color:var(--emerald);font-weight:600;">${opMargin}</td>
+                <td>${r.pretax_income != null ? '$' + fmtNum(r.pretax_income) : '—'}</td>
                 <td class="pos" style="font-weight:700;">$${fmtNum(ni)}</td>
                 <td style="color:var(--emerald);font-weight:700;">${niMargin}</td>
                 <td class="pos" style="font-size:14.5px;font-weight:800;">$${fmtRaw(r.eps_basic)}</td>

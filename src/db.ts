@@ -220,6 +220,22 @@ export class MarketDatabase {
         updated_at TEXT NOT NULL
       );
     `);
+
+    const mopsCols = new Set(
+      (this.db.prepare('PRAGMA table_info(mops_financial_reports)').all() as Array<{ name: string }>).map((c) => c.name)
+    );
+    const migrations: Array<[string, string]> = [
+      ['selling_expenses', 'REAL'],
+      ['rd_expenses', 'REAL'],
+      ['bad_debt_allowance', 'REAL'],
+      ['bad_debt_is_flow', 'INTEGER DEFAULT 0'],
+      ['pretax_income', 'REAL'],
+    ];
+    for (const [col, def] of migrations) {
+      if (!mopsCols.has(col)) {
+        this.db.exec(`ALTER TABLE mops_financial_reports ADD COLUMN ${col} ${def}`);
+      }
+    }
   }
 
   private runInTransaction(fn: () => void): void {
@@ -462,12 +478,14 @@ export class MarketDatabase {
     const stmt = this.db.prepare(`
       INSERT OR REPLACE INTO mops_financial_reports (
         stock_id, year, quarter, revenue, gross_profit, operating_profit, net_income,
-        eps_basic, operating_expenses, non_op_income_expenses, total_assets,
+        eps_basic, operating_expenses, selling_expenses, rd_expenses,
+        non_op_income_expenses, pretax_income, total_assets,
         total_liabilities, total_equity, current_assets, current_liabilities,
         cash_and_equivalents, inventories, accounts_receivable, accounts_payable,
+        bad_debt_allowance, bad_debt_is_flow,
         fixed_assets, share_capital, cfo, cfi, cff, capex, fcf,
         auditor_opinion, is_unqualified_opinion, is_estimated, data_source, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     this.runInTransaction(() => {
       for (const r of rows) {
@@ -481,7 +499,10 @@ export class MarketDatabase {
           toDbNum(r.net_income),
           toDbNum(r.eps_basic),
           toDbNum(r.operating_expenses),
+          toDbNum(r.selling_expenses),
+          toDbNum(r.rd_expenses),
           toDbNum(r.non_op_income_expenses),
+          toDbNum(r.pretax_income),
           toDbNum(r.total_assets),
           toDbNum(r.total_liabilities),
           toDbNum(r.total_equity),
@@ -491,6 +512,8 @@ export class MarketDatabase {
           toDbNum(r.inventories),
           toDbNum(r.accounts_receivable),
           toDbNum(r.accounts_payable),
+          toDbNum(r.bad_debt_allowance),
+          r.bad_debt_is_flow ? Number(r.bad_debt_is_flow) : 0,
           toDbNum(r.fixed_assets),
           toDbNum(r.share_capital),
           toDbNum(r.cfo),

@@ -120,7 +120,10 @@ export interface MopsReportRow {
   net_income: number | null;
   eps_basic: number | null;
   operating_expenses: number | null;
+  selling_expenses?: number | null;
+  rd_expenses?: number | null;
   non_op_income_expenses: number | null;
+  pretax_income?: number | null;
   total_assets: number | null;
   total_liabilities: number | null;
   total_equity: number | null;
@@ -130,6 +133,8 @@ export interface MopsReportRow {
   inventories: number | null;
   accounts_receivable: number | null;
   accounts_payable: number | null;
+  bad_debt_allowance?: number | null;
+  bad_debt_is_flow?: number | boolean;
   fixed_assets: number | null;
   share_capital: number | null;
   cfo: number | null;
@@ -140,7 +145,7 @@ export interface MopsReportRow {
   auditor_opinion: string;
   is_unqualified_opinion: number | boolean;
   is_estimated?: boolean;
-  data_source?: 'mops_ixbrl' | 'synthesized_from_twse';
+  data_source?: 'mops_ixbrl' | 'finmind_statements' | 'synthesized_from_twse';
   updated_at?: string;
 }
 
@@ -750,9 +755,9 @@ class MemoryStore {
         income_statements: 12,
         annual_prices: 10,
         dividends: 10,
-        balance_sheets: 12,
+        balance_sheets: 20,
         twsthr_shareholding: 12,
-        mops_financial_reports: 16,
+        mops_financial_reports: 24,
       },
       last_sync_time: this.lastSyncTime,
       last_full_sync_time: this.lastFullSyncTime,
@@ -792,6 +797,12 @@ export interface NormalizedMopsQuarter extends MopsReportRow {
   standalone_operating_profit: number;
   standalone_net_income: number;
   standalone_eps: number;
+  standalone_operating_expenses: number;
+  standalone_selling_expenses: number | null;
+  standalone_rd_expenses: number | null;
+  standalone_non_op: number;
+  standalone_pretax_income: number | null;
+  standalone_bad_debt: number | null;
   standalone_cfo: number;
   standalone_cfi: number;
   standalone_cff: number;
@@ -829,16 +840,41 @@ export function getNormalizedMopsQuarters(stockId: string): NormalizedMopsQuarte
     const opRaw = Number(r.operating_profit ?? 0);
     const niRaw = Number(r.net_income ?? 0);
     const epsRaw = Number(r.eps_basic ?? 0);
+    const opexRaw =
+      r.operating_expenses !== null && r.operating_expenses !== undefined
+        ? Number(r.operating_expenses)
+        : gpRaw - opRaw;
+    const sellRaw = r.selling_expenses !== null && r.selling_expenses !== undefined ? Number(r.selling_expenses) : null;
+    const rdRaw = r.rd_expenses !== null && r.rd_expenses !== undefined ? Number(r.rd_expenses) : null;
+    const nonOpRaw =
+      r.non_op_income_expenses !== null && r.non_op_income_expenses !== undefined
+        ? Number(r.non_op_income_expenses)
+        : r.pretax_income !== null && r.pretax_income !== undefined
+        ? Number(r.pretax_income) - opRaw
+        : 0;
+    const pretaxRaw =
+      r.pretax_income !== null && r.pretax_income !== undefined
+        ? Number(r.pretax_income)
+        : r.operating_profit !== null && r.non_op_income_expenses !== null
+        ? opRaw + Number(r.non_op_income_expenses)
+        : null;
 
     let standaloneRev = revRaw;
     let standaloneGp = gpRaw;
     let standaloneOp = opRaw;
     let standaloneNi = niRaw;
     let standaloneEps = epsRaw;
+    let standaloneOpex = opexRaw;
+    let standaloneSell = sellRaw;
+    let standaloneRd = rdRaw;
+    let standaloneNonOp = nonOpRaw;
+    let standalonePretax = pretaxRaw;
     let isQ4Decumulated = false;
     let isFullYearQ4 = false;
 
-    if (r.quarter === 4) {
+    const isFinMindSingleQ = r.data_source === 'finmind_statements';
+
+    if (r.quarter === 4 && !isFinMindSingleQ) {
       const q1 = ym.get(1);
       const q2 = ym.get(2);
       const q3 = ym.get(3);
@@ -851,6 +887,45 @@ export function getNormalizedMopsQuarters(stockId: string): NormalizedMopsQuarte
           standaloneNi = niRaw - (Number(q1.net_income ?? 0) + Number(q2.net_income ?? 0) + Number(q3.net_income ?? 0));
           standaloneEps =
             Math.round((epsRaw - (Number(q1.eps_basic ?? 0) + Number(q2.eps_basic ?? 0) + Number(q3.eps_basic ?? 0))) * 100) / 100;
+
+          const qOpex = (x: MopsReportRow) =>
+            x.operating_expenses !== null && x.operating_expenses !== undefined
+              ? Number(x.operating_expenses)
+              : Number(x.gross_profit ?? 0) - Number(x.operating_profit ?? 0);
+          standaloneOpex = opexRaw - (qOpex(q1) + qOpex(q2) + qOpex(q3));
+
+          if (
+            sellRaw !== null &&
+            q1.selling_expenses != null &&
+            q2.selling_expenses != null &&
+            q3.selling_expenses != null
+          ) {
+            standaloneSell =
+              sellRaw - (Number(q1.selling_expenses) + Number(q2.selling_expenses) + Number(q3.selling_expenses));
+          }
+          if (rdRaw !== null && q1.rd_expenses != null && q2.rd_expenses != null && q3.rd_expenses != null) {
+            standaloneRd = rdRaw - (Number(q1.rd_expenses) + Number(q2.rd_expenses) + Number(q3.rd_expenses));
+          }
+
+          const qNonOp = (x: MopsReportRow) =>
+            x.non_op_income_expenses !== null && x.non_op_income_expenses !== undefined
+              ? Number(x.non_op_income_expenses)
+              : x.pretax_income !== null && x.pretax_income !== undefined
+              ? Number(x.pretax_income) - Number(x.operating_profit ?? 0)
+              : 0;
+          standaloneNonOp = nonOpRaw - (qNonOp(q1) + qNonOp(q2) + qNonOp(q3));
+
+          if (
+            pretaxRaw !== null &&
+            q1.pretax_income != null &&
+            q2.pretax_income != null &&
+            q3.pretax_income != null
+          ) {
+            standalonePretax = pretaxRaw - (Number(q1.pretax_income) + Number(q2.pretax_income) + Number(q3.pretax_income));
+          } else {
+            standalonePretax = standaloneOp + standaloneNonOp;
+          }
+
           isQ4Decumulated = true;
         }
       } else {
@@ -863,6 +938,12 @@ export function getNormalizedMopsQuarters(stockId: string): NormalizedMopsQuarte
           standaloneEps = twseQ4.eps_basic;
           const marginRatio = revRaw > 0 ? gpRaw / revRaw : 0.25;
           standaloneGp = Math.round(standaloneRev * marginRatio);
+          const ratio = revRaw > 0 ? standaloneRev / revRaw : 0.25;
+          standaloneOpex = Math.round(opexRaw * ratio);
+          if (sellRaw !== null) standaloneSell = Math.round(sellRaw * ratio);
+          if (rdRaw !== null) standaloneRd = Math.round(rdRaw * ratio);
+          standaloneNonOp = Math.round(nonOpRaw * ratio);
+          standalonePretax = pretaxRaw !== null ? Math.round(pretaxRaw * ratio) : standaloneOp + standaloneNonOp;
           isQ4Decumulated = true;
         } else {
           // Pro-rata per quarter for trend display while preserving isFullYearQ4 flag for EPS annual sum
@@ -872,7 +953,34 @@ export function getNormalizedMopsQuarters(stockId: string): NormalizedMopsQuarte
           standaloneOp = opRaw / 4;
           standaloneNi = niRaw / 4;
           standaloneEps = Math.round((epsRaw / 4) * 100) / 100;
+          standaloneOpex = opexRaw / 4;
+          if (sellRaw !== null) standaloneSell = sellRaw / 4;
+          if (rdRaw !== null) standaloneRd = rdRaw / 4;
+          standaloneNonOp = nonOpRaw / 4;
+          if (pretaxRaw !== null) standalonePretax = pretaxRaw / 4;
         }
+      }
+    }
+
+    let standaloneBadDebt: number | null =
+      r.bad_debt_allowance !== null && r.bad_debt_allowance !== undefined ? Number(r.bad_debt_allowance) : null;
+    const badDebtFlowMode = Number(r.bad_debt_is_flow ?? 0);
+    if (standaloneBadDebt !== null && badDebtFlowMode === 2 && !isFinMindSingleQ && r.quarter > 1) {
+      const prev = ym.get(r.quarter - 1);
+      if (prev && prev.bad_debt_allowance !== null && prev.bad_debt_allowance !== undefined && Number(prev.bad_debt_is_flow ?? 0) === 2) {
+        standaloneBadDebt = standaloneBadDebt - Number(prev.bad_debt_allowance);
+      } else {
+        standaloneBadDebt = standaloneBadDebt / r.quarter;
+      }
+    } else if (standaloneBadDebt !== null && badDebtFlowMode === 1 && !isFinMindSingleQ && r.quarter === 4) {
+      const q1 = ym.get(1);
+      const q2 = ym.get(2);
+      const q3 = ym.get(3);
+      if (q1?.bad_debt_allowance != null && q2?.bad_debt_allowance != null && q3?.bad_debt_allowance != null) {
+        standaloneBadDebt =
+          standaloneBadDebt - (Number(q1.bad_debt_allowance) + Number(q2.bad_debt_allowance) + Number(q3.bad_debt_allowance));
+      } else if (isFullYearQ4) {
+        standaloneBadDebt = standaloneBadDebt / 4;
       }
     }
 
@@ -885,9 +993,9 @@ export function getNormalizedMopsQuarters(stockId: string): NormalizedMopsQuarte
     let standaloneCfi = cfiYtd ?? -standaloneRev * 0.15;
     let standaloneCff = cffYtd ?? 0;
     let standaloneCapex = capexYtd ?? standaloneRev * 0.12;
-    let isCfDecumulated = r.quarter === 1;
+    let isCfDecumulated = r.quarter === 1 || isFinMindSingleQ;
 
-    if (r.quarter > 1 && cfoYtd !== null) {
+    if (!isFinMindSingleQ && r.quarter > 1 && cfoYtd !== null) {
       const prev = ym.get(r.quarter - 1);
       if (prev && prev.cfo !== null && prev.cfo !== undefined) {
         standaloneCfo = cfoYtd - Number(prev.cfo);
@@ -914,6 +1022,12 @@ export function getNormalizedMopsQuarters(stockId: string): NormalizedMopsQuarte
       standalone_operating_profit: standaloneOp,
       standalone_net_income: standaloneNi,
       standalone_eps: standaloneEps,
+      standalone_operating_expenses: standaloneOpex,
+      standalone_selling_expenses: standaloneSell,
+      standalone_rd_expenses: standaloneRd,
+      standalone_non_op: standaloneNonOp,
+      standalone_pretax_income: standalonePretax,
+      standalone_bad_debt: standaloneBadDebt,
       standalone_cfo: standaloneCfo,
       standalone_cfi: standaloneCfi,
       standalone_cff: standaloneCff,
@@ -1000,6 +1114,37 @@ export function getEpsData(stockId: string): { stock_id: string; year: number; q
   }));
 }
 
+export type SpecBenchmarkMetricKey =
+  | 'gross_margin'
+  | 'op_expense_ratio'
+  | 'rd_ratio'
+  | 'rd_ratio_delta'
+  | 'op_conversion_rate'
+  | 'non_op_ratio'
+  | 'inventory_revenue_ratio'
+  | 'dpo'
+  | 'dio'
+  | 'dso'
+  | 'operating_cycle'
+  | 'ccc'
+  | 'ap_turnover'
+  | 'inv_turnover'
+  | 'ar_turnover'
+  | 'dol'
+  | 'dfl'
+  | 'dtl'
+  | 'net_margin'
+  | 'asset_turnover'
+  | 'equity_multiplier'
+  | 'roe';
+
+export interface SpecBenchmarkStat {
+  median: number;
+  mean: number;
+  samples: number;
+  source: 'market' | 'fallback';
+}
+
 export interface DynamicBenchmarkResult extends IndustryBenchmark {
   industry_code: string;
   peer_count: number;
@@ -1025,6 +1170,7 @@ export interface DynamicBenchmarkResult extends IndustryBenchmark {
     market_cap: PeerSample[];
     ccc: PeerSample[];
   };
+  spec_metrics: Record<SpecBenchmarkMetricKey, SpecBenchmarkStat>;
 }
 
 function medianValue(nums: number[]): number | null {
@@ -1067,6 +1213,31 @@ export function getDynamicIndustryBenchmark(industryCodeInput: string): DynamicB
   const pes: number[] = [];
   const divYields: number[] = [];
 
+  const specCollector: Record<SpecBenchmarkMetricKey, number[]> = {
+    gross_margin: [],
+    op_expense_ratio: [],
+    rd_ratio: [],
+    rd_ratio_delta: [],
+    op_conversion_rate: [],
+    non_op_ratio: [],
+    inventory_revenue_ratio: [],
+    dpo: [],
+    dio: [],
+    dso: [],
+    operating_cycle: [],
+    ccc: [],
+    ap_turnover: [],
+    inv_turnover: [],
+    ar_turnover: [],
+    dol: [],
+    dfl: [],
+    dtl: [],
+    net_margin: [],
+    asset_turnover: [],
+    equity_multiplier: [],
+    roe: [],
+  };
+
   for (const peer of peers) {
     const sid = peer.stock_id;
     const pname = peer.short_name || peer.company_name || sid;
@@ -1089,17 +1260,153 @@ export function getDynamicIndustryBenchmark(industryCodeInput: string): DynamicB
 
     const mopsNorm = getNormalizedMopsQuarters(sid);
     const rawTwseInc = sanitizeIncomeStatementRows(sid, store.incomeStatements.get(sid) ?? []);
+    const latestBs = store.balanceSheets.get(sid)?.[0];
 
     if (mopsNorm.length > 0) {
-      const latestM = mopsNorm[mopsNorm.length - 1];
+      const descM = [...mopsNorm].sort((a, b) => (b.year !== a.year ? b.year - a.year : b.quarter - a.quarter));
+      const latestM = descM[0];
+      const ttmBlock = descM.slice(0, Math.min(4, descM.length));
+      const scaleToAnnual = ttmBlock.length === 4 ? 1 : 4 / ttmBlock.length;
+      const ttmRev = ttmBlock.reduce((s, q) => s + q.standalone_revenue, 0) * scaleToAnnual;
+      const ttmGp = ttmBlock.reduce((s, q) => s + q.standalone_gross_profit, 0) * scaleToAnnual;
+      const ttmOp = ttmBlock.reduce((s, q) => s + q.standalone_operating_profit, 0) * scaleToAnnual;
+      const ttmNi = ttmBlock.reduce((s, q) => s + q.standalone_net_income, 0) * scaleToAnnual;
+      const ttmOpex = ttmBlock.reduce((s, q) => s + q.standalone_operating_expenses, 0) * scaleToAnnual;
+      const ttmNonOp = ttmBlock.reduce((s, q) => s + q.standalone_non_op, 0) * scaleToAnnual;
+      const rdRows = ttmBlock.filter((q) => q.standalone_rd_expenses !== null);
+      const ttmRd = rdRows.length === ttmBlock.length ? rdRows.reduce((s, q) => s + (q.standalone_rd_expenses ?? 0), 0) * scaleToAnnual : null;
+
       if (latestM.standalone_revenue > 0) {
         const nm = (latestM.standalone_net_income / latestM.standalone_revenue) * 100;
         const om = (latestM.standalone_operating_profit / latestM.standalone_revenue) * 100;
         if (nm >= -80 && nm <= 85) {
           netMarginSamples.push({ stock_id: sid, name: pname, value: nm });
+          specCollector.net_margin.push(nm);
         }
         if (om >= -80 && om <= 85) opMargins.push(om);
       }
+
+      if (ttmRev > 0) {
+        const gm = (ttmGp / ttmRev) * 100;
+        if (gm >= -50 && gm <= 95) specCollector.gross_margin.push(gm);
+        const opexR = (ttmOpex / ttmRev) * 100;
+        if (opexR >= 0 && opexR <= 120) specCollector.op_expense_ratio.push(opexR);
+        if (ttmRd !== null && ttmRd >= 0) {
+          const rdR = (ttmRd / ttmRev) * 100;
+          if (rdR >= 0 && rdR <= 60) specCollector.rd_ratio.push(rdR);
+        }
+        if (ttmGp > 0) {
+          const conv = (ttmOp / ttmGp) * 100;
+          if (conv >= -100 && conv <= 150) specCollector.op_conversion_rate.push(conv);
+        }
+        const nonOpR = (ttmNonOp / ttmRev) * 100;
+        if (nonOpR >= -80 && nonOpR <= 80) specCollector.non_op_ratio.push(nonOpR);
+
+        const invEnd = Number(latestM.inventories ?? 0);
+        const arEnd = Number(latestM.accounts_receivable ?? 0);
+        const apEnd = Number(latestM.accounts_payable ?? 0);
+        const cogsTtm = Math.max(1, ttmRev - ttmGp);
+        if (invEnd >= 0 && (invEnd > 0 || arEnd > 0 || apEnd > 0)) {
+          const invRevR = (invEnd / ttmRev) * 100;
+          if (invRevR >= 0 && invRevR <= 200) specCollector.inventory_revenue_ratio.push(invRevR);
+          const dioV = (invEnd / cogsTtm) * 365;
+          const dsoV = (arEnd / ttmRev) * 365;
+          const dpoV = (apEnd / cogsTtm) * 365;
+          const opCyc = dioV + dsoV;
+          const cccV = dioV + dsoV - dpoV;
+          if (dioV >= 0 && dioV <= 500) specCollector.dio.push(dioV);
+          if (dsoV >= 0 && dsoV <= 400) specCollector.dso.push(dsoV);
+          if (dpoV >= 0 && dpoV <= 400) specCollector.dpo.push(dpoV);
+          if (opCyc >= 0 && opCyc <= 700) specCollector.operating_cycle.push(opCyc);
+          if (cccV >= -180 && cccV <= 450) specCollector.ccc.push(cccV);
+          if (invEnd > 0) {
+            const invTurn = cogsTtm / invEnd;
+            if (invTurn > 0 && invTurn <= 120) specCollector.inv_turnover.push(invTurn);
+          }
+          if (arEnd > 0) {
+            const arTurn = ttmRev / arEnd;
+            if (arTurn > 0 && arTurn <= 120) specCollector.ar_turnover.push(arTurn);
+          }
+          if (apEnd > 0) {
+            const apTurn = cogsTtm / apEnd;
+            if (apTurn > 0 && apTurn <= 120) specCollector.ap_turnover.push(apTurn);
+          }
+        }
+
+        const taEnd = Number(latestM.total_assets ?? latestBs?.total_assets ?? 0);
+        const teEnd = Number(latestM.total_equity ?? latestBs?.total_equity ?? 0);
+        if (taEnd > 0) {
+          const at = ttmRev / taEnd;
+          if (at > 0 && at <= 8) specCollector.asset_turnover.push(at);
+          if (teEnd > 0) {
+            const em = taEnd / teEnd;
+            if (em >= 1 && em <= 15) specCollector.equity_multiplier.push(em);
+            const peerRoe = (ttmNi / teEnd) * 100;
+            if (peerRoe >= -50 && peerRoe <= 100) specCollector.roe.push(peerRoe);
+          }
+        }
+      }
+
+      // Compute peer R&D ratio incremental & DOL/DFL/DTL when >= 8 quarters exist
+      if (descM.length >= 12) {
+        const b0 = descM.slice(0, 4);
+        const b1 = descM.slice(4, 8);
+        const b2 = descM.slice(8, 12);
+        const rev0 = b0.reduce((s, q) => s + q.standalone_revenue, 0);
+        const rev1 = b1.reduce((s, q) => s + q.standalone_revenue, 0);
+        const rev2 = b2.reduce((s, q) => s + q.standalone_revenue, 0);
+        if (
+          rev0 > 0 &&
+          rev1 > 0 &&
+          rev2 > 0 &&
+          b0.every((q) => q.standalone_rd_expenses !== null) &&
+          b1.every((q) => q.standalone_rd_expenses !== null) &&
+          b2.every((q) => q.standalone_rd_expenses !== null)
+        ) {
+          const r0 = b0.reduce((s, q) => s + (q.standalone_rd_expenses ?? 0), 0) / rev0;
+          const r1v = b1.reduce((s, q) => s + (q.standalone_rd_expenses ?? 0), 0) / rev1;
+          const r2v = b2.reduce((s, q) => s + (q.standalone_rd_expenses ?? 0), 0) / rev2;
+          const rBase = (r1v + r2v) / 2;
+          if (rBase > 0) {
+            const deltaPct = ((r0 - rBase) / rBase) * 100;
+            if (deltaPct >= -90 && deltaPct <= 200) specCollector.rd_ratio_delta.push(deltaPct);
+          }
+        }
+      }
+      if (descM.length >= 8) {
+        const curB = descM.slice(0, 4);
+        const prevB = descM.slice(4, 8);
+        const revC = curB.reduce((s, q) => s + q.standalone_revenue, 0);
+        const revP = prevB.reduce((s, q) => s + q.standalone_revenue, 0);
+        const ebitC = curB.reduce((s, q) => s + q.standalone_operating_profit, 0);
+        const ebitP = prevB.reduce((s, q) => s + q.standalone_operating_profit, 0);
+        const ebtC = curB.reduce((s, q) => s + (q.standalone_pretax_income ?? q.standalone_operating_profit + q.standalone_non_op), 0);
+        const ebtP = prevB.reduce((s, q) => s + (q.standalone_pretax_income ?? q.standalone_operating_profit + q.standalone_non_op), 0);
+        const dRev = revC - revP;
+        const dEbit = ebitC - ebitP;
+        const dEbt = ebtC - ebtP;
+        let dolV: number | null = null;
+        let dflV: number | null = null;
+        if (revP > 0 && ebitP > 0 && dRev !== 0) {
+          const val = (dEbit * revP) / (dRev * ebitP);
+          if (Number.isFinite(val) && Math.abs(val) <= 25) {
+            dolV = val;
+            specCollector.dol.push(val);
+          }
+        }
+        if (ebitP > 0 && ebtP > 0 && dEbit !== 0) {
+          const val = (dEbt * ebitP) / (dEbit * ebtP);
+          if (Number.isFinite(val) && Math.abs(val) <= 25) {
+            dflV = val;
+            specCollector.dfl.push(val);
+          }
+        }
+        if (dolV !== null && dflV !== null) {
+          const dtlV = dolV * dflV;
+          if (Number.isFinite(dtlV) && Math.abs(dtlV) <= 40) specCollector.dtl.push(dtlV);
+        }
+      }
+
       if (latestM.standalone_net_income > 0 && Number.isFinite(latestM.standalone_cfo)) {
         const cfoR = (latestM.standalone_cfo / latestM.standalone_net_income) * 100;
         if (cfoR >= -200 && cfoR <= 400) {
@@ -1124,12 +1431,20 @@ export function getDynamicIndustryBenchmark(industryCodeInput: string): DynamicB
         const om = (latestI.operating_profit / latestI.revenue) * 100;
         if (nm >= -80 && nm <= 85) {
           netMarginSamples.push({ stock_id: sid, name: pname, value: nm });
+          specCollector.net_margin.push(nm);
         }
         if (om >= -80 && om <= 85) opMargins.push(om);
+        if (latestBs?.total_assets && latestBs.total_assets > 0) {
+          const at = (latestI.revenue * 4) / latestBs.total_assets;
+          if (at > 0 && at <= 8) specCollector.asset_turnover.push(at);
+          if (latestBs.total_equity && latestBs.total_equity > 0) {
+            const em = latestBs.total_assets / latestBs.total_equity;
+            if (em >= 1 && em <= 15) specCollector.equity_multiplier.push(em);
+          }
+        }
       }
     }
 
-    const latestBs = store.balanceSheets.get(sid)?.[0];
     const eq = Number(latestMopsEquity(mopsNorm) ?? latestBs?.total_equity ?? 0);
     let annualizedNi = 0;
     if (mopsNorm.length > 0) {
@@ -1146,6 +1461,7 @@ export function getDynamicIndustryBenchmark(industryCodeInput: string): DynamicB
       const roe = (annualizedNi / eq) * 100;
       if (roe >= -50 && roe <= 100) {
         roeSamples.push({ stock_id: sid, name: pname, value: roe });
+        if (mopsNorm.length === 0) specCollector.roe.push(roe);
       }
     } else if (Number.isFinite(pe) && pe > 0 && Number.isFinite(pb) && pb > 0) {
       const impliedRoe = (pb / pe) * 100;
@@ -1187,10 +1503,83 @@ export function getDynamicIndustryBenchmark(industryCodeInput: string): DynamicB
       ? 'hybrid_market'
       : 'static_fallback';
 
+  const fallbackOpEx = Math.max(4, staticBench.gross_margin - staticBench.op_margin);
+  const fallbackConv = staticBench.gross_margin > 0 ? (staticBench.op_margin / staticBench.gross_margin) * 100 : 45;
+  const fallbackCcc = staticBench.avg_ccc || 55;
+  const fallbackDio = Math.round(fallbackCcc * 0.7);
+  const fallbackDso = Math.round(fallbackCcc * 0.8);
+  const fallbackDpo = Math.max(15, fallbackDio + fallbackDso - fallbackCcc);
+
+  const specFallbacks: Record<SpecBenchmarkMetricKey, number> = {
+    gross_margin: staticBench.gross_margin,
+    op_expense_ratio: r1(fallbackOpEx),
+    rd_ratio: code === '24' ? 8.5 : code === '22' ? 12.0 : ['25', '26', '27', '28', '30', '31'].includes(code) ? 4.2 : 1.5,
+    rd_ratio_delta: 0,
+    op_conversion_rate: r1(fallbackConv),
+    non_op_ratio: 1.2,
+    inventory_revenue_ratio: r1((fallbackDio / 365) * 100),
+    dpo: fallbackDpo,
+    dio: fallbackDio,
+    dso: fallbackDso,
+    operating_cycle: fallbackDio + fallbackDso,
+    ccc: fallbackCcc,
+    ap_turnover: r2(365 / Math.max(10, fallbackDpo)),
+    inv_turnover: r2(365 / Math.max(10, fallbackDio)),
+    ar_turnover: r2(365 / Math.max(10, fallbackDso)),
+    dol: 1.4,
+    dfl: 1.05,
+    dtl: 1.47,
+    net_margin: medMargin !== null ? r1(medMargin) : staticBench.net_margin,
+    asset_turnover: 0.72,
+    equity_multiplier: 1.65,
+    roe: medRoe !== null ? r1(medRoe) : staticBench.roe,
+  };
+
+  const buildStat = (key: SpecBenchmarkMetricKey, dp = 1): SpecBenchmarkStat => {
+    const arr = specCollector[key];
+    if (arr.length >= 2) {
+      const med = medianValue(arr) ?? specFallbacks[key];
+      const mn = meanValue(arr) ?? specFallbacks[key];
+      const rnd = dp === 2 ? r2 : r1;
+      return { median: rnd(med), mean: rnd(mn), samples: arr.length, source: 'market' };
+    }
+    return {
+      median: specFallbacks[key],
+      mean: specFallbacks[key],
+      samples: arr.length,
+      source: 'fallback',
+    };
+  };
+
+  const spec_metrics: Record<SpecBenchmarkMetricKey, SpecBenchmarkStat> = {
+    gross_margin: buildStat('gross_margin', 1),
+    op_expense_ratio: buildStat('op_expense_ratio', 1),
+    rd_ratio: buildStat('rd_ratio', 2),
+    rd_ratio_delta: buildStat('rd_ratio_delta', 1),
+    op_conversion_rate: buildStat('op_conversion_rate', 1),
+    non_op_ratio: buildStat('non_op_ratio', 2),
+    inventory_revenue_ratio: buildStat('inventory_revenue_ratio', 1),
+    dpo: buildStat('dpo', 1),
+    dio: buildStat('dio', 1),
+    dso: buildStat('dso', 1),
+    operating_cycle: buildStat('operating_cycle', 1),
+    ccc: buildStat('ccc', 1),
+    ap_turnover: buildStat('ap_turnover', 2),
+    inv_turnover: buildStat('inv_turnover', 2),
+    ar_turnover: buildStat('ar_turnover', 2),
+    dol: buildStat('dol', 2),
+    dfl: buildStat('dfl', 2),
+    dtl: buildStat('dtl', 2),
+    net_margin: buildStat('net_margin', 1),
+    asset_turnover: buildStat('asset_turnover', 2),
+    equity_multiplier: buildStat('equity_multiplier', 2),
+    roe: buildStat('roe', 1),
+  };
+
   const result: DynamicBenchmarkResult = {
     industry_code: code,
     name: staticBench.name || INDUSTRY_CODE_MAP[code] || DEFAULT_BENCHMARK.name,
-    gross_margin: staticBench.gross_margin,
+    gross_margin: spec_metrics.gross_margin.median,
     op_margin: medOpMargin !== null ? r1(medOpMargin) : staticBench.op_margin,
     net_margin: medMargin !== null ? r1(medMargin) : staticBench.net_margin,
     roe: medRoe !== null ? r1(medRoe) : staticBench.roe,
@@ -1220,6 +1609,7 @@ export function getDynamicIndustryBenchmark(industryCodeInput: string): DynamicB
       market_cap: marketCapSamples,
       ccc: cccSamples,
     },
+    spec_metrics,
   };
 
   dynamicBenchmarkCache.set(code, result);
@@ -1284,7 +1674,12 @@ export function getMopsReports(stockId: string): MopsReportRow[] {
         ...r,
         revenue: r.standalone_revenue,
         gross_profit: r.standalone_gross_profit,
+        operating_expenses: r.standalone_operating_expenses,
+        selling_expenses: r.standalone_selling_expenses,
+        rd_expenses: r.standalone_rd_expenses,
         operating_profit: r.standalone_operating_profit,
+        non_op_income_expenses: r.standalone_non_op,
+        pretax_income: r.standalone_pretax_income,
         net_income: r.standalone_net_income,
         eps_basic: r.standalone_eps,
         cfo: r.standalone_cfo,

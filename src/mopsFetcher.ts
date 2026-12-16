@@ -121,7 +121,20 @@ export function parseMopsIxbmlHtml(
     'tifrs-bsci-ci:GrossProfitLossFromOperations',
     'ifrs-full:GrossProfit',
   ]);
-  const operatingExpenses = lookup(isCtxOrder, [
+  const sellingExpenses = lookup(isCtxOrder, [
+    'ifrs-full:SellingExpense',
+    'ifrs-full:DistributionCosts',
+    'tifrs-bsci-ci:SellingExpenses',
+  ]);
+  const adminExpenses = lookup(isCtxOrder, [
+    'ifrs-full:AdministrativeExpense',
+    'tifrs-bsci-ci:AdministrativeExpenses',
+  ]);
+  const rdExpenses = lookup(isCtxOrder, [
+    'ifrs-full:ResearchAndDevelopmentExpense',
+    'tifrs-bsci-ci:ResearchAndDevelopmentExpenses',
+  ]);
+  let operatingExpenses = lookup(isCtxOrder, [
     'ifrs-full:OperatingExpense',
     'tifrs-bsci-ci:OperatingExpenses',
   ]);
@@ -129,10 +142,29 @@ export function parseMopsIxbmlHtml(
     'ifrs-full:ProfitLossFromOperatingActivities',
     'tifrs-bsci-ci:OperatingIncomeLoss',
   ]);
-  const nonOp = lookup(isCtxOrder, [
+  if (operatingExpenses === null) {
+    const parts = [sellingExpenses, adminExpenses, rdExpenses].filter((v): v is number => v !== null);
+    if (parts.length > 0) {
+      operatingExpenses = parts.reduce((a, b) => a + b, 0);
+    } else if (grossProfit !== null && operatingProfit !== null) {
+      operatingExpenses = grossProfit - operatingProfit;
+    }
+  }
+  let nonOp = lookup(isCtxOrder, [
     'tifrs-bsci-ci:NonoperatingIncomeAndExpenses',
     'ifrs-full:NonoperatingIncomeAndExpenses',
   ]);
+  let pretaxIncome = lookup(isCtxOrder, [
+    'ifrs-full:ProfitLossBeforeTax',
+    'tifrs-SCF:ProfitLossBeforeTax',
+    'tifrs-bsci-ci:ProfitLossFromContinuingOperationsBeforeTax',
+  ]);
+  if (pretaxIncome === null && operatingProfit !== null && nonOp !== null) {
+    pretaxIncome = operatingProfit + nonOp;
+  }
+  if (nonOp === null && pretaxIncome !== null && operatingProfit !== null) {
+    nonOp = pretaxIncome - operatingProfit;
+  }
   const netIncome = lookup(isCtxOrder, [
     'ifrs-full:ProfitLossAttributableToOwnersOfParent',
     'ifrs-full:ProfitLoss',
@@ -175,6 +207,11 @@ export function parseMopsIxbmlHtml(
     'tifrs-bsci-ci:AccountsPayable',
     'ifrs-full:CurrentTradePayables',
   ]);
+  const bsBadDebtRaw = lookup(bsCtxOrder, [
+    'ifrs-full:AllowanceAccountForCreditLossesTradeReceivables',
+    'tifrs-notes:AllowanceForBadDebts',
+    'ifrs-full:AllowanceForDoubtfulAccounts',
+  ]);
   const fixedAssets = lookup(bsCtxOrder, ['ifrs-full:PropertyPlantAndEquipment']);
   const shareCapital = lookup(bsCtxOrder, ['ifrs-full:IssuedCapital']);
 
@@ -195,6 +232,36 @@ export function parseMopsIxbmlHtml(
   const capex = ppePurchase !== null ? Math.abs(ppePurchase) : null;
   const fcf = cfo !== null && capex !== null ? cfo - capex : null;
 
+  // 備抵呆帳 / 預期信用減損：優先非零資產負債表備抵呆帳；其次損益表單季信用減損；再次現金流量表 YTD 呆帳提列/迴轉
+  let badDebtAllowance: number | null = null;
+  let badDebtIsFlow = 0;
+  if (bsBadDebtRaw !== null && bsBadDebtRaw > 0) {
+    badDebtAllowance = bsBadDebtRaw;
+    badDebtIsFlow = 0;
+  } else {
+    const isBadDebt = lookup(isCtxOrder, [
+      'ifrs-full:ImpairmentLossReversalOfImpairmentLossDeterminedInAccordanceWithIFRS9',
+      'tifrs-bsci-ci:ExpectedCreditLossGain',
+    ]);
+    if (isBadDebt !== null) {
+      badDebtAllowance = isBadDebt;
+      badDebtIsFlow = 1;
+    } else {
+      const scfBadDebt = lookup(cfCtxOrder, [
+        'tifrs-SCF:ProvisionReversalOfProvisionForBadDebtExpense',
+        'tifrs-notes:ProvisionForImpairmentLoss',
+        'tifrs-notes:ReversalOfImpairmentLossImpairmentLossRecognisedInProfitOrLossFinancialAssets_n',
+      ]);
+      if (scfBadDebt !== null) {
+        badDebtAllowance = scfBadDebt;
+        badDebtIsFlow = 2;
+      } else if (bsBadDebtRaw !== null) {
+        badDebtAllowance = bsBadDebtRaw;
+        badDebtIsFlow = 0;
+      }
+    }
+  }
+
   if (revenue === null && totalAssets === null && netIncome === null) {
     return null;
   }
@@ -211,7 +278,10 @@ export function parseMopsIxbmlHtml(
     net_income: netIncome,
     eps_basic: epsBasic,
     operating_expenses: operatingExpenses,
+    selling_expenses: sellingExpenses,
+    rd_expenses: rdExpenses,
     non_op_income_expenses: nonOp,
+    pretax_income: pretaxIncome,
     total_assets: totalAssets,
     total_liabilities: totalLiabilities,
     total_equity: totalEquity,
@@ -221,6 +291,8 @@ export function parseMopsIxbmlHtml(
     inventories,
     accounts_receivable: accountsReceivable,
     accounts_payable: accountsPayable,
+    bad_debt_allowance: badDebtAllowance,
+    bad_debt_is_flow: badDebtIsFlow,
     fixed_assets: fixedAssets,
     share_capital: shareCapital,
     cfo,
@@ -337,7 +409,7 @@ export function upsertMopsReportIntoStore(row: MopsReportRow): void {
   if (idx >= 0) existing[idx] = row;
   else existing.push(row);
   existing.sort((a, b) => (b.year !== a.year ? b.year - a.year : b.quarter - a.quarter));
-  store.mopsReports.set(sid, existing.slice(0, 16));
+  store.mopsReports.set(sid, existing.slice(0, 24));
   store.bumpBenchmarkVersion();
   try {
     store.db.upsertMopsReports([row]);
@@ -364,7 +436,7 @@ export function upsertMopsReportIntoStore(row: MopsReportRow): void {
     if (iIdx >= 0) incList[iIdx] = incRow;
     else incList.push(incRow);
     incList.sort((a, b) => (b.year !== a.year ? b.year - a.year : b.quarter - a.quarter));
-    store.incomeStatements.set(sid, incList.slice(0, 12));
+    store.incomeStatements.set(sid, incList.slice(0, 20));
     try {
       store.db.upsertIncomeStatements([incRow]);
     } catch {
@@ -407,7 +479,7 @@ export function upsertMopsReportIntoStore(row: MopsReportRow): void {
     if (bIdx >= 0) bsList[bIdx] = bsRow;
     else bsList.push(bsRow);
     bsList.sort((a, b) => (b.year !== a.year ? b.year - a.year : b.quarter - a.quarter));
-    store.balanceSheets.set(sid, bsList.slice(0, 12));
+    store.balanceSheets.set(sid, bsList.slice(0, 20));
     try {
       store.db.upsertBalanceSheets([bsRow]);
     } catch {
@@ -416,20 +488,32 @@ export function upsertMopsReportIntoStore(row: MopsReportRow): void {
   }
 }
 
+export function isMopsRowUpgraded(row: MopsReportRow): boolean {
+  if (row.is_estimated) return false;
+  if (row.data_source === 'finmind_statements') return true;
+  return (
+    (row.pretax_income !== null && row.pretax_income !== undefined) ||
+    (row.selling_expenses !== null && row.selling_expenses !== undefined) ||
+    (row.rd_expenses !== null && row.rd_expenses !== undefined)
+  );
+}
+
 export async function fetchMopsHistoryForStock(
   stockId: string,
-  targetQuarters = 6,
+  targetQuarters = 14,
   forceRefresh = false,
-  quarterConcurrency = 2
+  quarterConcurrency = 4
 ): Promise<{ synced: MopsReportRow[]; newlyAdded: number }> {
   const sid = stockId.trim();
   const candidates = getRecentCandidateQuarters(targetQuarters);
   const existing = store.mopsReports.get(sid) ?? [];
   const missing = forceRefresh
     ? candidates
-    : candidates.filter(
-        (q) => !existing.some((r) => r.year === q.year && r.quarter === q.quarter && !r.is_estimated)
-      );
+    : candidates.filter((q) => {
+        const hit = existing.find((r) => r.year === q.year && r.quarter === q.quarter && !r.is_estimated);
+        if (!hit) return true;
+        return !isMopsRowUpgraded(hit);
+      });
 
   let newlyAdded = 0;
   const step = Math.max(1, quarterConcurrency);

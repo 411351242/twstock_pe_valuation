@@ -1,5 +1,5 @@
+import { ensureComprehensiveFinancialHistory } from './financialHistoryFetcher.js';
 import { fetchMopsHistoryForStock, hasFreshLatestMopsQuarter } from './mopsFetcher.js';
-import { ensureMonthlyRevenueHistory } from './revenueFetcher.js';
 import { getCompanyList, getMopsReports, MopsReportRow, store, syncAllTwseData } from './store.js';
 import { peValuation } from './valuationEngine.js';
 
@@ -283,26 +283,25 @@ export async function syncSingleStockAllData(stockId: string): Promise<Record<st
   if (existingPromise) return existingPromise;
 
   const task = (async (): Promise<Record<string, unknown>> => {
-    // 抓取近 6 季真實 MOPS iXBRL 報表（受 httpClient Host 限流保護）
-    const [{ synced, newlyAdded }] = await Promise.all([
-      fetchMopsHistoryForStock(sid, 6, false),
-      ensureMonthlyRevenueHistory(sid, true),
-    ]);
+    const beforeCount = (store.mopsReports.get(sid) ?? []).filter((r) => !r.is_estimated).length;
+    await ensureComprehensiveFinancialHistory(sid, true);
 
     // 若缺少日行情或月營收則補齊（輕量同步即可補齊當日行情與月營收；若為空資料庫會自動升級 full）
     if (!store.dailyBwibbu.has(sid) || !store.monthlyRevenues.has(sid)) {
       await syncAllTwseData();
     }
 
-    const reports = synced.length > 0 ? synced : getMopsReports(sid);
+    const realReports = (store.mopsReports.get(sid) ?? []).filter((r) => !r.is_estimated);
+    const reports = realReports.length > 0 ? realReports : getMopsReports(sid);
+    const newlyAdded = Math.max(0, realReports.length - beforeCount);
     const valRes = peValuation({ stock_id: sid });
 
     return {
       stock_id: sid,
-      mops_quarters_synced: synced.length,
+      mops_quarters_synced: realReports.length,
       newly_added_quarters: newlyAdded,
       records_count: reports.length,
-      has_real_mops: synced.length > 0,
+      has_real_mops: realReports.length > 0,
       valuation: valRes,
       updated_at: new Date().toISOString().slice(0, 19).replace('T', ' '),
     };
