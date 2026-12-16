@@ -16,25 +16,36 @@ function renderChecklist(items) {
     let innerVisualHtml = '';
 
     if (c.id === 1) {
-      innerVisualHtml = `
-        <div class="cap-meter-container">
-          <div class="cap-stat-row">
-            <span style="font-size:11.5px; color:var(--text-soft)">目前市值</span>
-            <span class="cap-stat-val">$${(d.company_cap || 0).toLocaleString()} 億</span>
+      const dist = d.distribution;
+      if (dist && dist.bins && dist.bins.length) {
+        const capMean = Number(dist.mean ?? d.industry_mean_cap ?? 0);
+        const capMed = Number(dist.median ?? d.industry_median_cap ?? 0);
+        const rankTxt = dist.company_rank != null ? `第 ${dist.company_rank}/${dist.sample_count} 名 · PR ${dist.company_percentile}` : `${dist.sample_count} 檔`;
+        innerVisualHtml = `
+          <div style="display:flex;flex-direction:column;height:100%;gap:4px;">
+            <div style="flex:1;min-height:0;position:relative;"><canvas id="check-chart-1"></canvas></div>
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:10.5px;font-family:var(--font-mono);color:var(--text-soft);padding:3px 2px 0;border-top:1px solid rgba(255,255,255,0.06);">
+              <span>中位 ${capMed >= 10000 ? (capMed / 10000).toFixed(2) + '兆' : Math.round(capMed) + '億'} · 均 ${capMean >= 10000 ? (capMean / 10000).toFixed(2) + '兆' : Math.round(capMean) + '億'}</span>
+              <span style="color:var(--orange-lite);font-weight:700;">${escapeHtml(rankTxt)}</span>
+            </div>
           </div>
-          <div class="cap-threshold-track">
-            <div class="cap-threshold-fill" style="width: 100%;"></div>
+        `;
+      } else {
+        innerVisualHtml = `
+          <div class="cap-meter-container">
+            <div class="cap-stat-row">
+              <span style="font-size:11.5px; color:var(--text-soft)">目前市值</span>
+              <span class="cap-stat-val">$${(d.company_cap || 0).toLocaleString()} 億</span>
+            </div>
+            <div class="cap-threshold-track">
+              <div class="cap-threshold-fill" style="width: 100%;"></div>
+            </div>
+            <div style="font-size:11px; color:var(--orange-lite); text-align:center; font-family:var(--font-mono); background:rgba(249,115,22,0.08); padding:4px 6px; border-radius:4px;">
+              ${d.company_cap >= 200 ? `達標 (${((d.company_cap || 0) / 200).toFixed(0)}x)` : '未達 200 億'} · 同業中位 ${d.industry_avg_cap || 300} 億
+            </div>
           </div>
-          <div class="cap-tiers-grid">
-            <div class="cap-tier-badge">小型 (&lt;200億)</div>
-            <div class="cap-tier-badge">中型 (200~1000億)</div>
-            <div class="cap-tier-badge active">大型 (&gt;1000億)</div>
-          </div>
-          <div style="font-size:11px; color:var(--orange-lite); text-align:center; font-family:var(--font-mono); background:rgba(249,115,22,0.08); padding:4px 6px; border-radius:4px;">
-            ${d.company_cap >= 200 ? `達標 (${((d.company_cap || 0) / 200).toFixed(0)}x)` : '未達 200 億'} · 同業均值 ${d.industry_avg_cap || 300} 億
-          </div>
-        </div>
-      `;
+        `;
+      }
     } else if (c.id === 5) {
       const curCat = d.current_category || '甲類';
       innerVisualHtml = `
@@ -88,29 +99,55 @@ function renderChecklist(items) {
         </div>
       `;
     } else if (c.id === 9) {
+      const upRaw = Number(d.upside_pct ?? 0);
+      const downRaw = Number(d.downside_pct ?? 0);
+      const upMag = Math.max(0, upRaw);
+      const downMag = Math.max(0, downRaw);
+      const totalMag = upMag + downMag;
+      const upPctShare = totalMag > 0 ? Math.round((upMag / totalMag) * 1000) / 10 : 0;
+      const downPctShare = totalMag > 0 ? Math.max(0, Math.round((100 - upPctShare) * 10) / 10) : 0;
+      const upLabelVal = upRaw >= 0 ? `+${upRaw.toFixed(1)}%` : `${upRaw.toFixed(1)}%`;
+      const hasRisk = downRaw > 0;
+      const downClass = hasRisk ? 'down' : 'safe';
+      const downLabelVal = hasRisk ? `下檔 -${downRaw.toFixed(1)}%` : (downRaw < 0 ? `安全墊 +${Math.abs(downRaw).toFixed(1)}%` : '下檔 0.0%');
+      const thresholdRr = Number(d.threshold_rr ?? 1.5);
+      const thresholdShare = Math.round((thresholdRr / (1 + thresholdRr)) * 1000) / 10;
+
       innerVisualHtml = `
         <div class="rr-meter-container">
-          <div class="rr-bar-item">
-            <div class="rr-bar-labels">
-              <span style="color:var(--emerald); font-weight:700;">上檔空間</span>
-              <span style="color:var(--emerald); font-family:var(--font-mono); font-weight:800;">+${d.upside_pct || 0}%</span>
+          <div class="rr-prop-header">
+            <div class="rr-prop-side up">
+              <span class="rr-prop-dot up"></span>
+              <span>上檔 ${upLabelVal}</span>
+              <span class="rr-prop-share">${upPctShare.toFixed(0)}%</span>
             </div>
-            <div class="rr-bar-track">
-              <div class="rr-bar-fill-upside" style="width: ${Math.min(100, Math.max(12, d.upside_pct || 0))}%;"></div>
-            </div>
-          </div>
-          <div class="rr-bar-item">
-            <div class="rr-bar-labels">
-              <span style="color:var(--rose); font-weight:700;">下檔空間</span>
-              <span style="color:var(--rose); font-family:var(--font-mono); font-weight:800;">-${Math.abs(d.downside_pct || 0)}%</span>
-            </div>
-            <div class="rr-bar-track">
-              <div class="rr-bar-fill-downside" style="width: ${Math.min(100, Math.max(6, Math.abs(d.downside_pct || 0)) * 3)}%;"></div>
+            <div class="rr-prop-side ${downClass}">
+              <span class="rr-prop-share">${downPctShare.toFixed(0)}%</span>
+              <span>${downLabelVal}</span>
+              <span class="rr-prop-dot ${downClass}"></span>
             </div>
           </div>
-          <div style="display:flex; justify-content:space-between; align-items:center; background:rgba(249,115,22,0.1); border:1px solid rgba(249,115,22,0.3); border-radius:6px; padding:5px 10px; font-size:11.5px;">
+
+          <div class="rr-combined-wrap">
+            <div class="rr-combined-track" title="上檔佔 ${upPctShare.toFixed(1)}% (${upLabelVal}) vs 下檔佔 ${downPctShare.toFixed(1)}% (${downLabelVal})">
+              ${totalMag > 0 ? `
+                <div class="rr-seg-upside" style="width:${upPctShare}%;">
+                  ${upPctShare >= 18 ? `<span>${upPctShare.toFixed(0)}%</span>` : ''}
+                </div>
+                <div class="rr-seg-downside" style="width:${downPctShare}%;">
+                  ${downPctShare >= 18 ? `<span>${downPctShare.toFixed(0)}%</span>` : ''}
+                </div>
+              ` : `<div class="rr-seg-empty">無有效價差區間</div>`}
+            </div>
+            <div class="rr-threshold-marker" style="left:${thresholdShare}%;" title="${thresholdRr}x 門檻比例（上檔 ${thresholdShare.toFixed(0)}% : 下檔 ${(100 - thresholdShare).toFixed(0)}%）">
+              <span class="rr-threshold-tick"></span>
+              <span class="rr-threshold-tag">${thresholdRr}x (${thresholdShare.toFixed(0)}%)</span>
+            </div>
+          </div>
+
+          <div class="rr-ratio-footer">
             <span style="color:var(--text-soft); font-weight:600;">盈虧比</span>
-            <span style="color:var(--orange-lite); font-family:var(--font-mono); font-weight:800;">${(d.best_rr || 0).toFixed(2)}x (門檻 1.5x)</span>
+            <span style="color:var(--orange-lite); font-family:var(--font-mono); font-weight:800;">${(d.best_rr || 0).toFixed(2)}x (門檻 ${thresholdRr}x)</span>
           </div>
         </div>
       `;
@@ -141,9 +178,9 @@ function renderChecklist(items) {
     `;
   }).join('');
 
-  // 繪製 Chart.js 畫布圖表 (項次 2, 3, 4, 6, 7；1, 5, 8, 9 使用專屬面板元件)
+  // 繪製 Chart.js 畫布圖表 (項次 1, 2, 3, 4, 6, 7；5, 8, 9 使用專屬面板元件)
   items.forEach(c => {
-    if ([1, 5, 8, 9].includes(c.id)) return;
+    if ([5, 8, 9].includes(c.id)) return;
     const canvas = document.getElementById(`check-chart-${c.id}`);
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -151,7 +188,61 @@ function renderChecklist(items) {
     const lbs = (d.labels && d.labels.length) ? d.labels : ['近期'];
 
     try {
-      if (c.id === 2) {
+      if (c.id === 1 && d.distribution && d.distribution.bins && d.distribution.bins.length) {
+        const dist = d.distribution;
+        const bins = dist.bins;
+        const isLarge = Number(d.company_cap || 0) >= Number(d.threshold || 200);
+        const markers = [];
+        if (dist.threshold_bin_index != null) {
+          markers.push({ binIndex: dist.threshold_bin_index, label: '200億', color: '#a1a1aa', dash: [3, 3], lineWidth: 1.2 });
+        }
+        if (dist.mean_bin_index != null) {
+          markers.push({ binIndex: dist.mean_bin_index, label: '均', color: '#38bdf8', dash: [4, 3], lineWidth: 1.4 });
+        }
+        if (dist.median_bin_index != null) {
+          markers.push({ binIndex: dist.median_bin_index, label: '中位', color: '#f4f4f5', dash: [2, 2], lineWidth: 1.4 });
+        }
+        if (dist.company_marker_index != null) {
+          markers.push({ binIndex: dist.company_marker_index, label: '本企', color: isLarge ? '#22c55e' : '#f87171', dash: [], lineWidth: 1.8, isPin: true });
+        }
+        const pluginsArr = typeof window.createDistMarkersPlugin === 'function' ? [window.createDistMarkersPlugin(markers)] : [];
+        checkChartInstances[c.id] = new Chart(ctx, {
+          type: 'bar',
+          data: {
+            labels: bins.map(b => b.label),
+            datasets: [{
+              label: '同業家數',
+              data: bins.map(b => b.count),
+              backgroundColor: bins.map(b => b.has_company ? (isLarge ? 'rgba(249,115,22,0.9)' : 'rgba(239,68,68,0.85)') : 'rgba(249,115,22,0.26)'),
+              borderColor: bins.map(b => b.has_company ? '#fb923c' : 'rgba(249,115,22,0.5)'),
+              borderWidth: 1,
+              borderRadius: 3
+            }]
+          },
+          plugins: pluginsArr,
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            layout: { padding: { left: 0, right: 2, top: 36, bottom: 0 } },
+            plugins: {
+              legend: { display: false },
+              tooltip: {
+                callbacks: {
+                  title: (its) => `市值區間：${bins[its[0]?.dataIndex ?? 0]?.label || ''}`,
+                  label: (cx) => {
+                    const b = bins[cx.dataIndex];
+                    return `${b.count} 家 (${b.pct}%)${b.has_company ? ' ★ 本企業所在' : ''}`;
+                  }
+                }
+              }
+            },
+            scales: {
+              y: { beginAtZero: true, grid: { color: 'rgba(255,255,255,0.04)' }, ticks: { color: '#71717a', font: { size: 9 }, precision: 0 } },
+              x: { grid: { display: false }, ticks: { color: '#71717a', font: { size: 8.5 }, maxRotation: 20, minRotation: 0 } }
+            }
+          }
+        });
+      } else if (c.id === 2) {
         checkChartInstances[c.id] = new Chart(ctx, {
           data: {
             labels: lbs,
@@ -299,13 +390,17 @@ function renderChecklist(items) {
 
       } else if (c.id === 7) {
         const cccArr = d.ccc_days || [60];
+        const medCcc = Number(d.industry_median_ccc ?? d.industry_avg_ccc ?? 55);
+        const meanCcc = Number(d.industry_mean_ccc ?? medCcc);
+        const sparseTag = (d.ccc_samples != null && d.ccc_samples < 3) ? '·參考值' : '';
         checkChartInstances[c.id] = new Chart(ctx, {
           type: 'line',
           data: {
             labels: lbs,
             datasets: [
-              { label: 'CCC (天)', data: cccArr, borderColor: '#f97316', backgroundColor: 'rgba(249,115,22,0.14)', fill: true, tension: 0.3, pointRadius: 3.5, borderWidth: 2 },
-              { label: `同業 (${d.industry_avg_ccc || 55}天)`, data: lbs.map(() => d.industry_avg_ccc || 55), borderColor: '#a1a1aa', borderDash: [4, 4], pointRadius: 0, borderWidth: 1.5 }
+              { label: '本企業 CCC', data: cccArr, borderColor: '#f97316', backgroundColor: 'rgba(249,115,22,0.14)', fill: true, tension: 0.3, pointRadius: 3.5, borderWidth: 2 },
+              { label: `中位 (${medCcc.toFixed(0)}天${sparseTag})`, data: lbs.map(() => medCcc), borderColor: '#f4f4f5', borderDash: [4, 4], pointRadius: 0, borderWidth: 1.5 },
+              { label: `平均 (${meanCcc.toFixed(0)}天)`, data: lbs.map(() => meanCcc), borderColor: '#38bdf8', borderDash: [2, 3], pointRadius: 0, borderWidth: 1.4 }
             ]
           },
           options: {

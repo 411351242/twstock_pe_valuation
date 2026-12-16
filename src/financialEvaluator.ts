@@ -1,4 +1,8 @@
 import {
+  buildMetricDistribution,
+  MARKET_CAP_DISTRIBUTION_EDGES,
+} from './industryDistribution.js';
+import {
   getAnnualPriceRange,
   getDynamicIndustryBenchmark,
   getIncomeStatement,
@@ -455,6 +459,77 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
   }
 
   const indBench = getDynamicIndustryBenchmark(industryCode);
+  const compInfo = store.companies.get(stockId);
+  const compDisplayName = compInfo?.short_name || compInfo?.company_name || stockId;
+
+  const netMarginDist = buildMetricDistribution(indBench.peer_samples.net_margin, {
+    metric_key: 'net_margin',
+    label: '稅後淨利率',
+    unit: '%',
+    higher_is_better: true,
+    total_peers: indBench.peer_count,
+    company_stock_id: stockId,
+    company_name: compDisplayName,
+    company_value: roundTo(estNetMargin, 1),
+    decimals: 1,
+    target_bins: 9,
+  });
+
+  const roeDist = buildMetricDistribution(indBench.peer_samples.roe, {
+    metric_key: 'roe',
+    label: 'ROE (股東權益報酬率)',
+    unit: '%',
+    higher_is_better: true,
+    total_peers: indBench.peer_count,
+    company_stock_id: stockId,
+    company_name: compDisplayName,
+    company_value: roundTo(estRoe, 1),
+    decimals: 1,
+    target_bins: 9,
+  });
+
+  const cfoRatioDist = buildMetricDistribution(indBench.peer_samples.cfo_ratio, {
+    metric_key: 'cfo_ratio',
+    label: 'CFO / 淨利比',
+    unit: '%',
+    higher_is_better: true,
+    total_peers: indBench.peer_count,
+    company_stock_id: stockId,
+    company_name: compDisplayName,
+    company_value: roundTo(cfoRatio, 1),
+    decimals: 1,
+    threshold_value: 50,
+    threshold_label: '50% 及格線',
+    target_bins: 8,
+  });
+
+  const marketCapDist = buildMetricDistribution(indBench.peer_samples.market_cap, {
+    metric_key: 'market_cap',
+    label: '總市值規模',
+    unit: '億元',
+    higher_is_better: true,
+    total_peers: indBench.peer_count,
+    company_stock_id: stockId,
+    company_name: compDisplayName,
+    company_value: roundTo(marketCapBillion, 1),
+    decimals: 1,
+    threshold_value: 200,
+    threshold_label: '200億門檻',
+    fixed_edges: MARKET_CAP_DISTRIBUTION_EDGES,
+  });
+
+  const cccDist = buildMetricDistribution(indBench.peer_samples.ccc, {
+    metric_key: 'ccc',
+    label: '現金轉換循環 (CCC)',
+    unit: '天',
+    higher_is_better: false,
+    total_peers: indBench.peer_count,
+    company_stock_id: stockId,
+    company_name: compDisplayName,
+    company_value: roundTo(cccDays, 1),
+    decimals: 1,
+    target_bins: 8,
+  });
 
   const marginVsInd = estNetMargin - indBench.net_margin;
   const roeVsInd = estRoe - indBench.roe;
@@ -481,14 +556,17 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
     {
       id: 1,
       title: '公司規模門檻與市值分布',
-      desc: '市值是否大於 200 億元 (大股本/大市值避免流動性與連續跌停風險)',
+      desc: '市值是否大於 200 億元，並於同產業市值分布中定位',
       passed: isLargeCap,
-      detail: `目前市值 ${marketCapBillion.toFixed(1)} 億元 (${isLargeCap ? '符合 ≥ 200 億門檻' : '未達 200 億'}) | 產業平均 ${indBench.avg_market_cap.toFixed(0)} 億元`,
-      chart_type: 'market_cap_bar',
+      detail: `目前市值 ${marketCapBillion.toFixed(1)} 億 (${isLargeCap ? '≥ 200 億' : '未達 200 億'}) · 同業均 ${marketCapDist.mean.toFixed(0)} 億 · 中位 ${marketCapDist.median.toFixed(0)} 億 (${marketCapDist.company_rank ? `第 ${marketCapDist.company_rank}/${marketCapDist.sample_count} 名 · PR ${marketCapDist.company_percentile}` : ''})`,
+      chart_type: 'market_cap_distribution',
       chart_data: {
         company_cap: roundTo(marketCapBillion, 1),
         threshold: 200.0,
-        industry_avg_cap: indBench.avg_market_cap,
+        industry_avg_cap: marketCapDist.median,
+        industry_mean_cap: marketCapDist.mean,
+        industry_median_cap: marketCapDist.median,
+        distribution: marketCapDist,
         shares_out_billion: sharesOutstanding ? roundTo(sharesOutstanding / 1e8, 2) : 0.0,
       },
     },
@@ -574,7 +652,7 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
       title: '營運效率與現金轉換循環 (CCC)',
       desc: 'CCC (DIO + DSO - DPO) 未持續惡化走高，營運資金回收順暢',
       passed: cccDays <= (indBench.avg_ccc ?? 65.0) + 15.0,
-      detail: `現金轉換循環 CCC ${cccDays.toFixed(1)} 天 (存貨 ${dioDays.toFixed(0)}天 + 應收 ${dsoDays.toFixed(0)}天 - 應付 ${dpoDays.toFixed(0)}天) | 產業平均 ${(indBench.avg_ccc ?? 55.0).toFixed(0)}天`,
+      detail: `CCC ${cccDays.toFixed(1)} 天 (存貨 ${dioDays.toFixed(0)} + 應收 ${dsoDays.toFixed(0)} - 應付 ${dpoDays.toFixed(0)}) · 同業中位 ${(indBench.avg_ccc ?? 55.0).toFixed(0)} 天 / 均 ${(indBench.mean_ccc ?? 55.0).toFixed(0)} 天`,
       chart_type: 'ccc_timeline_line',
       chart_data: {
         labels: qLabels,
@@ -583,6 +661,9 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
         dso: dsoDays,
         dpo: dpoDays,
         industry_avg_ccc: indBench.avg_ccc ?? 55.0,
+        industry_mean_ccc: indBench.mean_ccc ?? 55.0,
+        industry_median_ccc: indBench.avg_ccc ?? 55.0,
+        ccc_samples: indBench.ccc_samples,
         current_category: cashFlowCategory,
       },
     },
@@ -610,7 +691,7 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
           ? '股價淨值比倍數法向上目標空間優於向下風險，且目前 P/B 處於合理區間'
           : '本益比倍數法向上目標空間 ≥ 70%，向下風險空間 5%~10%，盈虧比優異',
       passed: bestRiskReward >= 1.5,
-      detail: `盈虧比 ${bestRiskReward.toFixed(2)} | 潛在向上空間 +${(upside * 100).toFixed(1)}% vs 向下風險 -${(downside * 100).toFixed(1)}%`,
+      detail: `盈虧比 ${bestRiskReward.toFixed(2)} | 上檔空間 ${upside >= 0 ? '+' : ''}${(upside * 100).toFixed(1)}% vs ${downside > 0 ? `下檔風險 -${(downside * 100).toFixed(1)}%` : `低於下限 +${(Math.abs(downside) * 100).toFixed(1)}% 安全墊`}`,
       chart_type: 'risk_reward_bar',
       chart_data: {
         upside_pct: roundTo(upside * 100, 1),
@@ -670,16 +751,31 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
       avg_pe: indBench.avg_pe,
       company_net_margin: roundTo(estNetMargin, 1),
       industry_net_margin: indBench.net_margin,
+      industry_net_margin_mean: indBench.mean_net_margin,
+      industry_net_margin_median: indBench.net_margin,
       margin_diff: roundTo(marginVsInd, 1),
       company_roe: roundTo(estRoe, 1),
       industry_roe: indBench.roe,
+      industry_roe_mean: indBench.mean_roe,
+      industry_roe_median: indBench.roe,
       roe_diff: roundTo(roeVsInd, 1),
       company_cfo_ratio: roundTo(cfoRatio, 1),
       industry_cfo_ratio: indBench.cfo_ratio,
+      industry_cfo_ratio_mean: indBench.mean_cfo_ratio,
+      industry_cfo_ratio_median: indBench.cfo_ratio,
       cfo_diff: roundTo(cfoVsInd, 1),
       company_market_cap: roundTo(marketCapBillion, 1),
       industry_market_cap: indBench.avg_market_cap,
+      industry_market_cap_mean: indBench.mean_market_cap,
+      industry_market_cap_median: indBench.avg_market_cap,
       cap_diff: roundTo(capVsInd, 1),
+      distributions: {
+        net_margin: netMarginDist,
+        roe: roeDist,
+        cfo_ratio: cfoRatioDist,
+        market_cap: marketCapDist,
+        ccc: cccDist,
+      },
     },
     historical_series: histSeries,
     checklist,

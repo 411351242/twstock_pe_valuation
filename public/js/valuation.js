@@ -73,17 +73,18 @@ function renderResult(d) {
   document.getElementById('m-company-dates').textContent = dateSub;
 
   const ind = fe.industry_comparison || {};
-  renderBenchmarkBar('net-margin', ind.company_net_margin, ind.industry_net_margin, '%');
-  renderBenchmarkBar('roe', ind.company_roe, ind.industry_roe, '%');
-  renderBenchmarkBar('cfo', ind.company_cfo_ratio, ind.industry_cfo_ratio, '%');
+  const dists = ind.distributions || {};
+  renderDistributionBenchmarkTrack('net_margin', dists.net_margin, ind.company_net_margin, ind.industry_net_margin_mean ?? ind.industry_net_margin, ind.industry_net_margin_median ?? ind.industry_net_margin, '%', true);
+  renderDistributionBenchmarkTrack('roe', dists.roe, ind.company_roe, ind.industry_roe_mean ?? ind.industry_roe, ind.industry_roe_median ?? ind.industry_roe, '%', true);
+  renderDistributionBenchmarkTrack('cfo_ratio', dists.cfo_ratio, ind.company_cfo_ratio, ind.industry_cfo_ratio_mean ?? ind.industry_cfo_ratio, ind.industry_cfo_ratio_median ?? ind.industry_cfo_ratio, '%', true);
 
   const bmSrcBadge = document.getElementById('benchmark-source-badge');
   if (bmSrcBadge) {
     const srcText =
       ind.benchmark_source === 'dynamic_market'
-        ? `同業均值 (${ind.peer_count || 0} 檔)`
+        ? `中位數 / 平均基準 (${ind.peer_count || 0} 檔同業)`
         : ind.benchmark_source === 'hybrid_market'
-        ? `市場均值 (${ind.peer_count || 0} 檔)`
+        ? `市場基準 (${ind.peer_count || 0} 檔)`
         : '產業基準';
     bmSrcBadge.textContent = `${ind.industry_name || '同業'} · ${srcText}`;
   }
@@ -99,8 +100,20 @@ function renderResult(d) {
   document.getElementById('dp-liability-ratio').textContent = `${dp.liability_ratio || 0}%`;
 
   const isPbMode = d.valuation_mode === 'PB';
+  const riverRows = (isPbMode && d.pb_table ? d.pb_table : d.pe_table) || [];
   const riverTitle = document.getElementById('chart-river-title');
-  if (riverTitle) riverTitle.textContent = isPbMode ? '歷史淨值比 (P/B) 河流圖' : '歷史本益比河流圖';
+  if (riverTitle) {
+    const baseRiver = isPbMode ? '歷史淨值比 (P/B) 河流圖' : '歷史本益比河流圖';
+    if (riverRows.length >= 2) {
+      const yFirst = riverRows[0].year;
+      const yLast = riverRows[riverRows.length - 1].year;
+      riverTitle.textContent = `${baseRiver} (${yFirst}–${yLast} · ${riverRows.length} 年)`;
+    } else if (riverRows.length === 1) {
+      riverTitle.textContent = `${baseRiver} (${riverRows[0].year})`;
+    } else {
+      riverTitle.textContent = baseRiver;
+    }
+  }
   const legHigh = document.getElementById('legend-river-high');
   const legLow = document.getElementById('legend-river-low');
   if (legHigh) legHigh.textContent = isPbMode ? '昂貴 P/B 通道' : '昂貴本益比通道';
@@ -559,6 +572,338 @@ function renderTrendCharts(d) {
   drawCanvasIndustryCompare(d);
 }
 
+function formatYearMonthLabel(r) {
+  if (!r) return '—';
+  const yr = r.year ? String(r.year) : String(r.data_ym || '').slice(0, 4);
+  const mo = r.month ? String(r.month).padStart(2, '0') : String(r.data_ym || '').slice(-2).padStart(2, '0');
+  if (yr.length >= 4 && mo.length === 2) {
+    return `${yr.slice(-2)}/${mo}`;
+  }
+  return r.data_ym ? String(r.data_ym) : `${mo}月`;
+}
+
+function formatDistMetricVal(val, metricKey, unit) {
+  if (val == null || isNaN(val)) return '—';
+  const num = Number(val);
+  if (metricKey === 'market_cap') {
+    if (Math.abs(num) >= 10000) return `${(num / 10000).toFixed(2)}兆`;
+    return `${Math.round(num).toLocaleString()}億`;
+  }
+  const abs = Math.abs(num);
+  const formatted = abs >= 100 ? num.toFixed(0) : num.toFixed(1);
+  return `${formatted}${unit || ''}`;
+}
+
+/**
+ * Chart.js 垂直標記插件工廠（供同業關鍵指標分布與 Checklist #1 市值分布共用）
+ * 支援繪製：產業平均、產業中位數、本企業位置、以及門檻線（如 200億 / 50%），並自動錯層防碰撞標籤。
+ */
+function createDistMarkersPlugin(markers) {
+  return {
+    id: 'distMarkersPlugin',
+    afterDatasetsDraw(chart) {
+      if (!markers || !markers.length) return;
+      const xScale = chart.scales && chart.scales.x;
+      const area = chart.chartArea;
+      if (!xScale || !area) return;
+
+      const ctx = chart.ctx;
+      const drawable = [];
+      for (const m of markers) {
+        if (m == null || m.binIndex == null || isNaN(m.binIndex)) continue;
+        let px = xScale.getPixelForValue(m.binIndex);
+        if (!Number.isFinite(px)) continue;
+        px = Math.max(area.left + 4, Math.min(area.right - 4, px));
+        drawable.push({ ...m, px });
+      }
+      if (!drawable.length) return;
+
+      drawable.sort((a, b) => a.px - b.px);
+
+      // 錯開彼此過近的標籤 Y 層級
+      const rowRightEdges = [-Infinity, -Infinity, -Infinity];
+      ctx.save();
+      ctx.font = "700 10px 'JetBrains Mono', 'Noto Sans TC', monospace";
+
+      for (const m of drawable) {
+        // 畫垂直基準線
+        ctx.save();
+        ctx.beginPath();
+        ctx.strokeStyle = m.color || '#f4f4f5';
+        ctx.lineWidth = m.lineWidth || 1.6;
+        if (m.dash && m.dash.length) ctx.setLineDash(m.dash);
+        ctx.moveTo(m.px, area.top);
+        ctx.lineTo(m.px, area.bottom);
+        ctx.stroke();
+
+        // 若為目標企業位置，補畫醒目頂端圓點
+        if (m.isPin) {
+          ctx.setLineDash([]);
+          ctx.fillStyle = m.color || '#f97316';
+          ctx.beginPath();
+          ctx.arc(m.px, area.top + 4, 4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#09090b';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        }
+        ctx.restore();
+
+        if (!m.label) continue;
+        const tw = ctx.measureText(m.label).width;
+        const boxW = tw + 8;
+        const boxH = 15;
+        let labelX = m.px - boxW / 2;
+        labelX = Math.max(area.left + 1, Math.min(area.right - boxW - 1, labelX));
+
+        let rowIdx = 0;
+        for (let r = 0; r < rowRightEdges.length; r++) {
+          if (labelX >= rowRightEdges[r] + 4) {
+            rowIdx = r;
+            break;
+          }
+          if (r === rowRightEdges.length - 1) rowIdx = r;
+        }
+        rowRightEdges[rowIdx] = Math.max(rowRightEdges[rowIdx], labelX + boxW);
+
+        const labelY = Math.max(1, area.top - 16 - rowIdx * 16);
+
+        ctx.save();
+        ctx.fillStyle = 'rgba(9, 9, 11, 0.92)';
+        ctx.strokeStyle = m.color || '#f4f4f5';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        if (typeof ctx.roundRect === 'function') {
+          ctx.roundRect(labelX, labelY, boxW, boxH, 3);
+        } else {
+          ctx.rect(labelX, labelY, boxW, boxH);
+        }
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = m.color || '#f4f4f5';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(m.label, labelX + boxW / 2, labelY + boxH / 2 + 0.5);
+        ctx.restore();
+      }
+      ctx.restore();
+    },
+  };
+}
+window.createDistMarkersPlugin = createDistMarkersPlugin;
+
+function switchIndustryDistMetric(metricKey) {
+  activeDistMetric = metricKey || 'net_margin';
+  document.querySelectorAll('#dist-metric-tabs .dist-tab').forEach((btn) => {
+    if (btn.dataset.metric === activeDistMetric) btn.classList.add('active');
+    else btn.classList.remove('active');
+  });
+  if (currentValuationData) {
+    if (typeof Chart !== 'undefined') {
+      renderIndustryDistributionChart(currentValuationData, activeDistMetric);
+    } else {
+      drawCanvasIndustryCompare(currentValuationData);
+    }
+  }
+}
+window.switchIndustryDistMetric = switchIndustryDistMetric;
+
+function renderIndustryDistributionChart(d, metricKey) {
+  const key = metricKey || activeDistMetric || 'net_margin';
+  const ind = d.financial_evaluation?.industry_comparison || {};
+  const dists = ind.distributions || {};
+  const dist = dists[key];
+
+  document.querySelectorAll('#dist-metric-tabs .dist-tab').forEach((btn) => {
+    if (btn.dataset.metric === key) btn.classList.add('active');
+    else btn.classList.remove('active');
+  });
+
+  const titleEl = document.getElementById('chart-dist-title');
+  const compEl = document.getElementById('dist-stat-company');
+  const meanEl = document.getElementById('dist-stat-mean');
+  const medEl = document.getElementById('dist-stat-median');
+  const rankEl = document.getElementById('dist-stat-rank');
+  const sparseEl = document.getElementById('dist-sparse-note');
+
+  if (!dist || !dist.bins || !dist.bins.length) {
+    if (titleEl) titleEl.textContent = `${ind.industry_name || '同業'} · 指標分布`;
+    if (compEl) compEl.textContent = '—';
+    if (meanEl) meanEl.textContent = '—';
+    if (medEl) medEl.textContent = '—';
+    if (rankEl) rankEl.textContent = '—';
+    if (sparseEl) sparseEl.classList.add('hidden');
+    return;
+  }
+
+  const indName = ind.industry_name || '同產業';
+  if (titleEl) titleEl.textContent = `${indName} · ${dist.label}分布`;
+
+  const isSuperior =
+    dist.company_value != null
+      ? dist.higher_is_better
+        ? dist.company_value >= dist.median
+        : dist.company_value <= dist.median
+      : null;
+
+  if (compEl) {
+    compEl.textContent =
+      dist.company_value != null
+        ? `${d.stock_id || '本企業'} ${formatDistMetricVal(dist.company_value, key, dist.unit)}`
+        : '—';
+    compEl.style.color =
+      isSuperior === true ? 'var(--emerald)' : isSuperior === false ? 'var(--rose)' : 'var(--orange-lite)';
+  }
+  if (meanEl) meanEl.textContent = formatDistMetricVal(dist.mean, key, dist.unit);
+  if (medEl) medEl.textContent = formatDistMetricVal(dist.median, key, dist.unit);
+  if (rankEl) {
+    rankEl.textContent =
+      dist.company_rank != null
+        ? `${dist.company_rank}/${dist.sample_count}名 · PR${dist.company_percentile}`
+        : `${dist.sample_count} 檔`;
+  }
+
+  if (sparseEl) {
+    if (dist.is_sparse) {
+      sparseEl.textContent = `註：目前僅 ${dist.sample_count} / ${dist.total_peers} 檔同業完成 MOPS 季報同步，執行全市場同步後將補齊完整同業分布。`;
+      sparseEl.classList.remove('hidden');
+    } else {
+      sparseEl.textContent = '';
+      sparseEl.classList.add('hidden');
+    }
+  }
+
+  if (chartIndCompare) {
+    try {
+      chartIndCompare.destroy();
+    } catch (e) {}
+  }
+
+  const canvas = document.getElementById('chart-industry-compare');
+  if (!canvas) return;
+  const ctxInd = canvas.getContext('2d');
+
+  const bins = dist.bins;
+  const labels = bins.map((b) => b.label);
+  const counts = bins.map((b) => b.count);
+  const bgColors = bins.map((b) => {
+    if (b.has_company) {
+      return isSuperior === false ? 'rgba(239, 68, 68, 0.84)' : 'rgba(249, 115, 22, 0.9)';
+    }
+    return 'rgba(249, 115, 22, 0.24)';
+  });
+  const borderColors = bins.map((b) => {
+    if (b.has_company) {
+      return isSuperior === false ? '#ef4444' : '#fb923c';
+    }
+    return 'rgba(249, 115, 22, 0.52)';
+  });
+
+  const markers = [];
+  if (dist.threshold_bin_index != null) {
+    markers.push({
+      binIndex: dist.threshold_bin_index,
+      label: dist.threshold_label || '門檻',
+      color: '#a1a1aa',
+      dash: [3, 3],
+      lineWidth: 1.2,
+    });
+  }
+  if (dist.mean_bin_index != null) {
+    markers.push({
+      binIndex: dist.mean_bin_index,
+      label: `均 ${formatDistMetricVal(dist.mean, key, dist.unit)}`,
+      color: '#38bdf8',
+      dash: [4, 3],
+      lineWidth: 1.6,
+    });
+  }
+  if (dist.median_bin_index != null) {
+    markers.push({
+      binIndex: dist.median_bin_index,
+      label: `中位 ${formatDistMetricVal(dist.median, key, dist.unit)}`,
+      color: '#f4f4f5',
+      dash: [2, 2],
+      lineWidth: 1.6,
+    });
+  }
+  if (dist.company_marker_index != null && dist.company_value != null) {
+    markers.push({
+      binIndex: dist.company_marker_index,
+      label: `${d.stock_id || '本企業'} ${formatDistMetricVal(dist.company_value, key, dist.unit)}`,
+      color: isSuperior === false ? '#f87171' : '#22c55e',
+      dash: [],
+      lineWidth: 2,
+      isPin: true,
+    });
+  }
+
+  chartIndCompare = new Chart(ctxInd, {
+    type: 'bar',
+    data: {
+      labels,
+      datasets: [
+        {
+          label: `${indName} 家數分布`,
+          data: counts,
+          backgroundColor: bgColors,
+          borderColor: borderColors,
+          borderWidth: 1.5,
+          borderRadius: 5,
+        },
+      ],
+    },
+    plugins: [createDistMarkersPlugin(markers)],
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      layout: { padding: { top: 38, right: 8, left: 4, bottom: 0 } },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            title: (items) => {
+              const idx = items[0]?.dataIndex ?? 0;
+              const b = bins[idx];
+              return `${dist.label}區間：${b?.label || ''} ${dist.unit}${b?.has_company ? ' ★ 含本企業' : ''}`;
+            },
+            label: (ctx) => {
+              const b = bins[ctx.dataIndex];
+              if (!b) return '';
+              const lines = [`家數：${b.count} 檔 (佔 ${b.pct}%)`];
+              if (b.peers_sample && b.peers_sample.length) {
+                const topStr = b.peers_sample
+                  .slice(0, 4)
+                  .map((p) => `${p.stock_id}${p.name ? p.name.slice(0, 4) : ''} ${formatDistMetricVal(p.value, key, dist.unit)}`)
+                  .join('、');
+                lines.push(`代表：${topStr}`);
+              }
+              return lines;
+            },
+          },
+        },
+      },
+      scales: {
+        y: {
+          beginAtZero: true,
+          grid: { color: 'rgba(255,255,255,0.05)' },
+          title: { display: true, text: '同業家數', color: '#a1a1aa', font: { size: 11 } },
+          ticks: {
+            color: '#a1a1aa',
+            precision: 0,
+            callback: (v) => (Number.isInteger(v) ? `${v} 家` : ''),
+          },
+        },
+        x: {
+          grid: { display: false },
+          ticks: { color: '#a1a1aa', font: { size: 10 }, maxRotation: 25, minRotation: 0 },
+        },
+      },
+    },
+  });
+}
+
 function renderWithChartJS(d) {
   Chart.defaults.color = '#a1a1aa';
   Chart.defaults.font.family = "'Plus Jakarta Sans', 'Noto Sans TC', sans-serif";
@@ -635,19 +980,29 @@ function renderWithChartJS(d) {
     },
   });
 
-  const mTrend = d.monthly_trend || [];
-  const mLabels = mTrend
-    .slice()
-    .reverse()
-    .map((r) => String(r.data_ym || '').slice(-2) + '月');
-  const rawRevs = mTrend
-    .slice()
-    .reverse()
-    .map((r) => parseFloat(r.rev_month) || 0);
-  const mYoYs = mTrend
-    .slice()
-    .reverse()
-    .map((r) => parseFloat(r.rev_yoy_pct) || 0);
+  // 近 N 個月營收（真實排序 oldest -> newest 與 YY/MM 標籤）
+  const mTrend = (d.monthly_trend || []).slice().sort((a, b) => {
+    const ya = Number(a.year || String(a.data_ym || '').slice(0, 4)) || 0;
+    const yb = Number(b.year || String(b.data_ym || '').slice(0, 4)) || 0;
+    if (ya !== yb) return ya - yb;
+    const ma = Number(a.month || String(a.data_ym || '').slice(-2)) || 0;
+    const mb = Number(b.month || String(b.data_ym || '').slice(-2)) || 0;
+    return ma - mb;
+  });
+  const mLabels = mTrend.map(formatYearMonthLabel);
+  const rawRevs = mTrend.map((r) => parseFloat(r.rev_month) || 0);
+  const mYoYs = mTrend.map((r) => parseFloat(r.rev_yoy_pct) || 0);
+
+  const mRevTitleEl = document.getElementById('chart-monthly-rev-title');
+  if (mRevTitleEl) {
+    if (mTrend.length >= 2) {
+      mRevTitleEl.textContent = `近 ${mTrend.length} 月營收與年增率 (${mLabels[0]}–${mLabels[mLabels.length - 1]})`;
+    } else if (mTrend.length === 1) {
+      mRevTitleEl.textContent = `近 1 月營收與年增率 (${mLabels[0]})`;
+    } else {
+      mRevTitleEl.textContent = '月營收與年增率';
+    }
+  }
 
   const maxRawRev = Math.max(...rawRevs, 0);
   let revScale = 1000;
@@ -671,14 +1026,14 @@ function renderWithChartJS(d) {
   chartMonthlyRev = new Chart(ctxM, {
     type: 'bar',
     data: {
-      labels: mLabels.length ? mLabels : ['當月'],
+      labels: mLabels.length ? mLabels : ['無資料'],
       datasets: [
         {
           type: 'bar',
           label: `當月營收 (${revUnitLabel})`,
           data: mRevs.length ? mRevs : [0],
           backgroundColor: 'rgba(249,115,22,0.72)',
-          borderRadius: 6,
+          borderRadius: 4,
           yAxisID: 'y',
         },
         {
@@ -688,6 +1043,7 @@ function renderWithChartJS(d) {
           borderColor: '#22c55e',
           backgroundColor: '#22c55e',
           borderWidth: 2,
+          pointRadius: 2.5,
           tension: 0.3,
           yAxisID: 'y1',
         },
@@ -725,20 +1081,38 @@ function renderWithChartJS(d) {
           title: { display: true, text: '年增率 (%)', color: '#a1a1aa' },
           ticks: { color: '#a1a1aa', callback: (v) => `${v >= 0 ? '+' : ''}${numFmt(v, 1)}%` },
         },
-        x: { grid: { display: false }, ticks: { color: '#a1a1aa' } },
+        x: {
+          grid: { display: false },
+          ticks: { color: '#a1a1aa', font: { size: 10.5 }, maxRotation: 0 },
+        },
       },
     },
   });
 
-  const epsYears = peTable.map((r) => String(r.year));
-  const epsVals = peTable.map((r) => r.eps || 0);
-  if (d.eps_this_year) {
-    epsYears.push('今年 (預估)');
-    epsVals.push(d.eps_this_year);
+  // EPS 歷史與預估（排除與「今年預估」重複的當年度列；PB 模式亦僅取真實 EPS，不以淨值充當 EPS）
+  const currentYear = new Date().getFullYear();
+  const epsSourceRows = isPbMode && d.pb_table ? d.pb_table : (d.pe_table || []);
+  const peRawForEps = epsSourceRows.filter(
+    (r) => Number(r.year) < currentYear && r.eps != null && Number.isFinite(Number(r.eps))
+  );
+  const epsYears = peRawForEps.map((r) => String(r.year));
+  const epsVals = peRawForEps.map((r) => Number(r.eps));
+  if (d.eps_this_year != null && Number.isFinite(Number(d.eps_this_year))) {
+    epsYears.push(`${currentYear} (預估)`);
+    epsVals.push(Number(d.eps_this_year));
   }
-  if (d.eps_next_year) {
-    epsYears.push('明年 (預估)');
-    epsVals.push(d.eps_next_year);
+  if (d.eps_next_year != null && Number.isFinite(Number(d.eps_next_year))) {
+    epsYears.push(`${currentYear + 1} (預估)`);
+    epsVals.push(Number(d.eps_next_year));
+  }
+
+  const epsTitleEl = document.getElementById('chart-eps-title');
+  if (epsTitleEl) {
+    if (peRawForEps.length) {
+      epsTitleEl.textContent = `EPS 歷史與預估 (${peRawForEps[0].year}–${currentYear + 1})`;
+    } else {
+      epsTitleEl.textContent = `EPS 預估 (${currentYear}–${currentYear + 1})`;
+    }
   }
 
   if (chartEPSTrend) {
@@ -750,7 +1124,7 @@ function renderWithChartJS(d) {
   chartEPSTrend = new Chart(ctxEPS, {
     type: 'bar',
     data: {
-      labels: epsYears.length ? epsYears : ['歷史年度', '預估年度'],
+      labels: epsYears.length ? epsYears : ['今年 (預估)', '明年 (預估)'],
       datasets: [
         {
           label: '每股盈餘 EPS (元/股)',
@@ -758,7 +1132,7 @@ function renderWithChartJS(d) {
           backgroundColor: epsYears.map((y) =>
             String(y).includes('預') ? 'rgba(249,115,22,0.88)' : 'rgba(161,161,170,0.65)'
           ),
-          borderRadius: 8,
+          borderRadius: 6,
         },
       ],
     },
@@ -787,76 +1161,8 @@ function renderWithChartJS(d) {
     },
   });
 
-  const ind = d.financial_evaluation?.industry_comparison || {};
-  const cMargin = ind.company_net_margin || 0,
-    iMargin = ind.industry_net_margin || 0;
-  const cRoe = ind.company_roe || 0,
-    iRoe = ind.industry_roe || 0;
-  const cCfo = ind.company_cfo_ratio || 0,
-    iCfo = ind.industry_cfo_ratio || 0;
-
-  const isMarginSup = cMargin >= iMargin;
-  const isRoeSup = cRoe >= iRoe;
-  const isCfoSup = cCfo >= iCfo;
-
-  if (chartIndCompare) {
-    try {
-      chartIndCompare.destroy();
-    } catch (e) {}
-  }
-  const ctxInd = document.getElementById('chart-industry-compare').getContext('2d');
-  chartIndCompare = new Chart(ctxInd, {
-    type: 'bar',
-    data: {
-      labels: ['稅後淨利率 (%)', 'ROE (%)', 'CFO / 淨利比 (%)'],
-      datasets: [
-        {
-          label: `${d.stock_id || '目標'} (本企業)`,
-          data: [cMargin, cRoe, cCfo],
-          backgroundColor: [
-            isMarginSup ? 'rgba(34,197,94,0.82)' : 'rgba(239,68,68,0.82)',
-            isRoeSup ? 'rgba(34,197,94,0.82)' : 'rgba(239,68,68,0.82)',
-            isCfoSup ? 'rgba(34,197,94,0.82)' : 'rgba(239,68,68,0.82)',
-          ],
-          borderRadius: 6,
-        },
-        {
-          label: `${ind.industry_name || '同產業'}平均`,
-          data: [iMargin, iRoe, iCfo],
-          backgroundColor: 'rgba(249,115,22,0.7)',
-          borderRadius: 6,
-        },
-      ],
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      plugins: {
-        legend: { position: 'top', labels: { boxWidth: 12, color: '#f4f4f5' } },
-        tooltip: {
-          callbacks: {
-            label: (ctx) => {
-              const valStr = numFmt(ctx.raw, 1);
-              if (ctx.datasetIndex === 0) {
-                const indVal = ctx.chart.data.datasets[1].data[ctx.dataIndex] || 0;
-                const status = ctx.raw >= indVal ? '優於同業' : '低於同業';
-                return `${d.stock_id || '本企業'}: ${valStr}% (${status})`;
-              }
-              return `${ind.industry_name || '同業'}平均: ${valStr}%`;
-            },
-          },
-        },
-      },
-      scales: {
-        y: {
-          grid: { color: 'rgba(255,255,255,0.05)' },
-          title: { display: true, text: '百分比 (%)', color: '#a1a1aa' },
-          ticks: { color: '#a1a1aa', callback: (v) => `${numFmt(v, 0)}%` },
-        },
-        x: { grid: { display: false }, ticks: { color: '#a1a1aa' } },
-      },
-    },
-  });
+  // 同業關鍵指標完整分布直方圖
+  renderIndustryDistributionChart(d, activeDistMetric);
 }
 
 function drawCanvasPERiver(d) {
@@ -867,7 +1173,7 @@ function drawCanvasPERiver(d) {
   cvs.height = 200;
   ctx.clearRect(0, 0, cvs.width, cvs.height);
 
-  const peTable = d.pe_table || [];
+  const peTable = (d.valuation_mode === 'PB' && d.pb_table ? d.pb_table : d.pe_table) || [];
   const highs = peTable.map((r) => r.price_high || d.price_current * 1.2);
   const lows = peTable.map((r) => r.price_low || d.price_current * 0.8);
   const cur = d.price_current || 100;
@@ -923,7 +1229,7 @@ function drawCanvasMonthlyRev(d) {
   cvs.height = 200;
   ctx.clearRect(0, 0, cvs.width, cvs.height);
 
-  const mTrend = d.monthly_trend || [];
+  const mTrend = (d.monthly_trend || []).slice().reverse();
   const revs = mTrend.map((r) => Math.round((parseFloat(r.rev_month) || 0) / 1000));
   if (!revs.length) return;
 
@@ -931,17 +1237,17 @@ function drawCanvasMonthlyRev(d) {
     h = cvs.height,
     padding = 40;
   const maxR = Math.max(...revs, 100) * 1.2;
-  const barW = (w - 2 * padding) / revs.length - 10;
+  const barW = Math.max(8, (w - 2 * padding) / revs.length - 6);
 
   revs.forEach((v, i) => {
     const barH = (v / maxR) * (h - 2 * padding);
-    const x = padding + i * (barW + 10);
+    const x = padding + i * (barW + 6);
     const y = h - padding - barH;
     ctx.fillStyle = 'rgba(249,115,22,0.72)';
     ctx.fillRect(x, y, barW, barH);
     ctx.fillStyle = '#a1a1aa';
     ctx.font = '10px Plus Jakarta Sans, sans-serif';
-    ctx.fillText(`${v}`, x, y - 4);
+    ctx.fillText(formatYearMonthLabel(mTrend[i]), x, h - padding + 14);
   });
 }
 
@@ -953,7 +1259,8 @@ function drawCanvasEPSTrend(d) {
   cvs.height = 200;
   ctx.clearRect(0, 0, cvs.width, cvs.height);
 
-  const labels = ['今年(預)', '明年(預)'];
+  const curY = new Date().getFullYear();
+  const labels = [`${curY}(預)`, `${curY + 1}(預)`];
   const vals = [d.eps_this_year || 0, d.eps_next_year || 0];
   const w = cvs.width,
     h = cvs.height,
@@ -979,50 +1286,96 @@ function drawCanvasIndustryCompare(d) {
   if (!cvs) return;
   const ctx = cvs.getContext('2d');
   cvs.width = cvs.parentElement.clientWidth || 400;
-  cvs.height = 200;
+  cvs.height = 220;
   ctx.clearRect(0, 0, cvs.width, cvs.height);
 
-  const ind = d.financial_evaluation?.industry_comparison || {};
-  const cMargin = ind.company_net_margin || 0,
-    iMargin = ind.industry_net_margin || 0;
+  const key = activeDistMetric || 'net_margin';
+  const dist = d.financial_evaluation?.industry_comparison?.distributions?.[key];
+  if (!dist || !dist.bins || !dist.bins.length) return;
 
-  ctx.fillStyle = cMargin >= iMargin ? '#22c55e' : '#ef4444';
-  ctx.fillRect(40, 50, cMargin * 4, 24);
-  ctx.fillStyle = '#f97316';
-  ctx.fillRect(40, 80, iMargin * 4, 24);
-
-  ctx.fillStyle = '#f4f4f5';
-  ctx.font = '12px Plus Jakarta Sans, sans-serif';
-  ctx.fillText(`公司淨利率: ${cMargin.toFixed(1)}%`, 45, 67);
-  ctx.fillText(`產業平均: ${iMargin.toFixed(1)}%`, 45, 97);
+  const bins = dist.bins;
+  const w = cvs.width,
+    h = cvs.height,
+    pad = 36;
+  const maxC = Math.max(...bins.map((b) => b.count), 1);
+  const bw = (w - 2 * pad) / bins.length - 4;
+  bins.forEach((b, i) => {
+    const bh = (b.count / maxC) * (h - 2 * pad);
+    const x = pad + i * (bw + 4);
+    const y = h - pad - bh;
+    ctx.fillStyle = b.has_company ? '#f97316' : 'rgba(249,115,22,0.28)';
+    ctx.fillRect(x, y, bw, bh);
+  });
 }
 
-function renderBenchmarkBar(key, compVal, indVal, unit) {
-  const cVal = compVal || 0;
-  const iVal = indVal || 0;
-  const isSuperior = cVal >= iVal;
-  const maxVal = Math.max(cVal, iVal, 1) * 1.25;
-  const cPct = Math.min(100, Math.max(8, (cVal / maxVal) * 100));
-  const iPct = Math.min(96, Math.max(4, (iVal / maxVal) * 100));
+function renderDistributionBenchmarkTrack(key, dist, compFallback, meanFallback, medianFallback, unit, higherIsBetter = true) {
+  const numsEl = document.getElementById(`bm-nums-${key}`);
+  const trackEl = document.getElementById(`bm-track-${key}`);
+  if (!trackEl) return;
 
-  const barEl = document.getElementById(`bm-bar-${key}`);
-  if (barEl) {
-    barEl.style.width = `${cPct}%`;
-    barEl.style.background = isSuperior
-      ? 'linear-gradient(90deg, #22c55e, #16a34a)'
-      : 'linear-gradient(90deg, #ef4444, #dc2626)';
+  const cVal = dist?.company_value ?? compFallback ?? 0;
+  const meanVal = dist?.mean ?? meanFallback ?? 0;
+  const medVal = dist?.median ?? medianFallback ?? 0;
+  const q1 = dist?.q1 ?? Math.min(meanVal, medVal);
+  const q3 = dist?.q3 ?? Math.max(meanVal, medVal);
+  const minVal = dist?.min ?? Math.min(cVal, meanVal, medVal, q1);
+  const maxVal = dist?.max ?? Math.max(cVal, meanVal, medVal, q3);
+
+  const isSuperior = higherIsBetter ? cVal >= medVal : cVal <= medVal;
+
+  if (numsEl) {
+    const rankStr =
+      dist?.company_rank != null
+        ? ` · 第 ${dist.company_rank}/${dist.sample_count} 名 <span class="dist-pr-pill ${isSuperior ? 'superior' : 'inferior'}">PR ${dist.company_percentile}</span>`
+        : '';
+    numsEl.innerHTML = `<span style="color:${isSuperior ? 'var(--emerald)' : 'var(--rose)'};font-weight:700;">本企業 ${Number(cVal).toFixed(1)}${unit}</span> · 均 ${Number(meanVal).toFixed(1)}${unit} · 中位 ${Number(medVal).toFixed(1)}${unit}${rankStr}`;
   }
 
-  const cValEl = document.getElementById(`bm-company-val-${key}`);
-  if (cValEl) {
-    cValEl.textContent = `公司 ${cVal.toFixed(1)}${unit} (${isSuperior ? '優於同業' : '低於同業'})`;
+  // 建立兼顧中位數區間與極端值的可視刻度
+  const iqr = Math.max(2, q3 - q1);
+  let loBound = Math.max(minVal, q1 - 1.8 * iqr);
+  let hiBound = Math.min(maxVal, q3 + 1.8 * iqr);
+  loBound = Math.min(loBound, q1, meanVal, medVal, cVal);
+  hiBound = Math.max(hiBound, q3, meanVal, medVal, cVal);
+  if (Math.abs(hiBound - loBound) < 1) {
+    loBound -= 5;
+    hiBound += 5;
+  }
+  const pad = (hiBound - loBound) * 0.08;
+  loBound -= pad;
+  hiBound += pad;
+  const span = hiBound - loBound || 1;
+  const toPct = (v) => Math.max(2, Math.min(98, ((v - loBound) / span) * 100));
+
+  const q1Pct = toPct(q1);
+  const q3Pct = toPct(q3);
+  const meanPct = toPct(meanVal);
+  const medPct = toPct(medVal);
+  const cPct = toPct(cVal);
+
+  // 同業樣本點位置（依據 bins 內代表樣本與 bin 分布）
+  const peerTicks = [];
+  if (dist?.bins) {
+    dist.bins.forEach((b) => {
+      if (b.peers_sample && b.peers_sample.length) {
+        b.peers_sample.forEach((p) => {
+          peerTicks.push({ pct: toPct(p.value), title: `${p.stock_id} ${p.name}: ${p.value}${unit}` });
+        });
+      }
+    });
   }
 
-  const indEl = document.getElementById(`bm-ind-${key}`);
-  if (indEl) indEl.style.left = `${iPct}%`;
-
-  const iValEl = document.getElementById(`bm-ind-val-${key}`);
-  if (iValEl) iValEl.textContent = `產業 ${iVal.toFixed(1)}${unit}`;
+  trackEl.innerHTML = `
+    <div class="dist-iqr-band" style="left:${q1Pct.toFixed(1)}%;width:${Math.max(2, q3Pct - q1Pct).toFixed(1)}%;" title="同業 P25~P75: ${q1.toFixed(1)}~${q3.toFixed(1)}${unit}"></div>
+    ${peerTicks.map((pt) => `<span class="dist-peer-dot" style="left:${pt.pct.toFixed(1)}%;" title="${escapeHtml(pt.title)}"></span>`).join('')}
+    <div class="dist-ref-line mean" style="left:${meanPct.toFixed(1)}%;" title="產業平均: ${Number(meanVal).toFixed(1)}${unit}">
+      <span class="dist-ref-tag mean">均 ${Number(meanVal).toFixed(1)}</span>
+    </div>
+    <div class="dist-ref-line median" style="left:${medPct.toFixed(1)}%;" title="產業中位數: ${Number(medVal).toFixed(1)}${unit}">
+      <span class="dist-ref-tag median">中位 ${Number(medVal).toFixed(1)}</span>
+    </div>
+    <div class="dist-company-pin ${isSuperior ? 'superior' : 'inferior'}" style="left:${cPct.toFixed(1)}%;" title="本企業: ${Number(cVal).toFixed(1)}${unit}"></div>
+  `;
 }
 
 function renderPriceBar(key, lo, hi, cur) {
@@ -1279,7 +1632,7 @@ function renderValuationStages(d) {
       <div class="stage-title">預估明年營收成長率</div>
       <div class="formula-box">g = min( ∏(1 + g_j)^(1/m) - 1, g_latest )</div>
       <div class="var-grid">
-        <div class="var-row"><span class="var-name"><span class="var-symbol">m</span>採計月數</span><span class="var-val">近 ${mTrend.length || 6} 個月</span></div>
+        <div class="var-row"><span class="var-name"><span class="var-symbol">m</span>採計月數</span><span class="var-val">近 ${d.growth_months_used || Math.min(6, mTrend.length) || 6} 個月</span></div>
         <div class="var-row"><span class="var-name"><span class="var-symbol">g_geo</span>幾何平均年增率</span><span class="var-val">${pct(growthRate)}</span></div>
         <div class="var-row"><span class="var-name"><span class="var-symbol">g_latest</span>最新單月 YoY</span><span class="var-val">${latestYoY ? (latestYoY > 0 ? '+' : '') + latestYoY.toFixed(2) + '%' : '—'}</span></div>
         <div class="var-row"><span class="var-name"><span class="var-symbol">g</span>保守成長率</span><span class="var-val highlight">${pct(growthRate)}</span></div>

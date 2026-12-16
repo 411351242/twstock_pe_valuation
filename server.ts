@@ -21,6 +21,7 @@ import {
   syncTwseData,
 } from './src/store.js';
 import { peValuation } from './src/valuationEngine.js';
+import { ensureMonthlyRevenueHistory } from './src/revenueFetcher.js';
 import {
   ScanFilterOptions,
   ScanSortBy,
@@ -236,9 +237,10 @@ export function createApp(): Express {
     return ok(res, c);
   });
 
-  app.get('/api/revenue/:stock_id', (req: Request, res: Response) => {
+  app.get('/api/revenue/:stock_id', async (req: Request, res: Response) => {
     const sid = validateStockParam(req, res);
     if (!sid) return;
+    await ensureMonthlyRevenueHistory(sid);
     const rows = getMonthlyRevenue(sid);
     if (!rows.length) return err(res, `找不到 ${sid} 月營收資料`, 404);
     return ok(res, rows);
@@ -318,13 +320,14 @@ export function createApp(): Express {
     return ok(res, rows);
   });
 
-  app.get('/api/valuation/:stock_id', (req: Request, res: Response) => {
+  app.get('/api/valuation/:stock_id', async (req: Request, res: Response) => {
     const sid = validateStockParam(req, res);
     if (!sid) return;
+    await ensureMonthlyRevenueHistory(sid);
     return ok(res, peValuation({ stock_id: sid }));
   });
 
-  app.post('/api/valuation', (req: Request, res: Response) => {
+  app.post('/api/valuation', async (req: Request, res: Response) => {
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
       return err(res, '請求格式錯誤，需為 JSON 物件', 400);
     }
@@ -399,6 +402,7 @@ export function createApp(): Express {
         ? body.industry_code.trim().slice(0, 16)
         : 'ci';
 
+    await ensureMonthlyRevenueHistory(sid);
     const result = peValuation({
       stock_id: sid,
       eps_by_year: epsByYear,

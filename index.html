@@ -170,7 +170,7 @@
           </div>
 
           <div class="card">
-            <div class="card-title">近 12 月營收與年增率</div>
+            <div class="card-title" id="chart-monthly-rev-title">近 12 月營收與年增率</div>
             <div class="chart-box"><canvas id="chart-monthly-rev"></canvas></div>
           </div>
         </div>
@@ -178,13 +178,41 @@
         <!-- 趨勢圖表 2 -->
         <div class="two-col">
           <div class="card">
-            <div class="card-title">EPS 歷史與預估</div>
+            <div class="card-title" id="chart-eps-title">EPS 歷史與預估</div>
             <div class="chart-box"><canvas id="chart-eps-trend"></canvas></div>
           </div>
 
           <div class="card">
-            <div class="card-title">同業關鍵指標對比</div>
-            <div class="chart-box"><canvas id="chart-industry-compare"></canvas></div>
+            <div class="card-title card-title-between">
+              <span id="chart-dist-title">同業關鍵指標分布</span>
+              <div class="dist-metric-tabs" id="dist-metric-tabs" role="tablist" aria-label="同業分布指標切換">
+                <button type="button" class="dist-tab active" data-metric="net_margin" onclick="switchIndustryDistMetric('net_margin')">淨利率</button>
+                <button type="button" class="dist-tab" data-metric="roe" onclick="switchIndustryDistMetric('roe')">ROE</button>
+                <button type="button" class="dist-tab" data-metric="cfo_ratio" onclick="switchIndustryDistMetric('cfo_ratio')">CFO比</button>
+                <button type="button" class="dist-tab" data-metric="market_cap" onclick="switchIndustryDistMetric('market_cap')">總市值</button>
+                <button type="button" class="dist-tab" data-metric="ccc" onclick="switchIndustryDistMetric('ccc')">CCC</button>
+              </div>
+            </div>
+            <div class="dist-stat-strip" id="dist-stat-strip">
+              <div class="dist-stat-cell">
+                <span class="dist-stat-lbl">本企業</span>
+                <span class="dist-stat-val hi" id="dist-stat-company">—</span>
+              </div>
+              <div class="dist-stat-cell">
+                <span class="dist-stat-lbl">產業平均</span>
+                <span class="dist-stat-val" id="dist-stat-mean">—</span>
+              </div>
+              <div class="dist-stat-cell">
+                <span class="dist-stat-lbl">產業中位數</span>
+                <span class="dist-stat-val" id="dist-stat-median">—</span>
+              </div>
+              <div class="dist-stat-cell">
+                <span class="dist-stat-lbl">位階 / 樣本</span>
+                <span class="dist-stat-val" id="dist-stat-rank">—</span>
+              </div>
+            </div>
+            <div class="chart-box chart-box-dist"><canvas id="chart-industry-compare"></canvas></div>
+            <div id="dist-sparse-note" class="dist-sparse-note hidden"></div>
           </div>
         </div>
 
@@ -192,50 +220,40 @@
         <div class="two-col">
           <div class="card">
             <div class="card-title card-title-between">
-              <span>同業基準對照</span>
+              <span>同業基準對照（分布區間與位階）</span>
               <span id="benchmark-source-badge" class="card-meta"></span>
             </div>
 
-            <div class="benchmark-row">
-              <div class="benchmark-label"><span>稅後淨利率</span></div>
-              <div class="benchmark-bar-wrap">
-                <div class="benchmark-bar-company" id="bm-bar-net-margin" style="width:0%;">
-                  <span class="bar-val-inside" id="bm-company-val-net-margin">—</span>
-                </div>
-                <div class="benchmark-bar-industry" id="bm-ind-net-margin" style="left:0%;">
-                  <span class="ind-pin-pill" id="bm-ind-val-net-margin">—</span>
-                </div>
+            <div class="benchmark-dist-row" id="bm-dist-net_margin">
+              <div class="benchmark-dist-head">
+                <span class="benchmark-dist-name">稅後淨利率</span>
+                <span class="benchmark-dist-nums" id="bm-nums-net_margin">—</span>
               </div>
+              <div class="dist-track" id="bm-track-net_margin"></div>
             </div>
 
-            <div class="benchmark-row">
-              <div class="benchmark-label"><span>ROE</span></div>
-              <div class="benchmark-bar-wrap">
-                <div class="benchmark-bar-company" id="bm-bar-roe" style="width:0%;">
-                  <span class="bar-val-inside" id="bm-company-val-roe">—</span>
-                </div>
-                <div class="benchmark-bar-industry" id="bm-ind-roe" style="left:0%;">
-                  <span class="ind-pin-pill" id="bm-ind-val-roe">—</span>
-                </div>
+            <div class="benchmark-dist-row" id="bm-dist-roe">
+              <div class="benchmark-dist-head">
+                <span class="benchmark-dist-name">ROE</span>
+                <span class="benchmark-dist-nums" id="bm-nums-roe">—</span>
               </div>
+              <div class="dist-track" id="bm-track-roe"></div>
             </div>
 
-            <div class="benchmark-row">
-              <div class="benchmark-label"><span>CFO / 淨利比</span></div>
-              <div class="benchmark-bar-wrap">
-                <div class="benchmark-bar-company" id="bm-bar-cfo" style="width:0%;">
-                  <span class="bar-val-inside" id="bm-company-val-cfo">—</span>
-                </div>
-                <div class="benchmark-bar-industry" id="bm-ind-cfo" style="left:0%;">
-                  <span class="ind-pin-pill" id="bm-ind-val-cfo">—</span>
-                </div>
+            <div class="benchmark-dist-row" id="bm-dist-cfo_ratio">
+              <div class="benchmark-dist-head">
+                <span class="benchmark-dist-name">CFO / 淨利比</span>
+                <span class="benchmark-dist-nums" id="bm-nums-cfo_ratio">—</span>
               </div>
+              <div class="dist-track" id="bm-track-cfo_ratio"></div>
             </div>
 
             <div class="chart-guide-badge">
-              <span><span class="dot-legend green"></span>優於同業</span>
-              <span><span class="dot-legend red"></span>低於同業</span>
-              <span><span class="dot-legend orange"></span>產業基準線</span>
+              <span><span class="marker-legend-box iqr"></span>同業 P25~P75</span>
+              <span><span class="marker-legend-line mean"></span>產業平均</span>
+              <span><span class="marker-legend-line median"></span>產業中位數</span>
+              <span><span class="dot-legend orange"></span>本企業位置</span>
+              <span><span class="dot-legend neutral"></span>同業個股</span>
             </div>
           </div>
 
@@ -438,7 +456,7 @@
             <div class="metric-sub" id="sh-m-retail-sub">12W: —</div>
           </div>
           <div class="metric-card">
-            <div class="metric-label">52 週籌碼位階</div>
+            <div class="metric-label" id="sh-m-range-label">籌碼區間位階</div>
             <div class="metric-value neu" id="sh-m-range-val">—</div>
             <div class="metric-sub" id="sh-m-range-sub">高: — · 低: —</div>
             <div class="range-bar-track">
@@ -481,7 +499,7 @@
             <div class="chart-box chart-box-md"><canvas id="chartMultiPeriodDeltaCanvas"></canvas></div>
           </div>
           <div class="card">
-            <div class="card-title">近一季族群淨增減</div>
+            <div class="card-title" id="sh-grouped-delta-title">近一季族群淨增減</div>
             <div class="chart-box chart-box-md"><canvas id="chartGroupedDeltaCanvas"></canvas></div>
           </div>
         </div>
@@ -494,8 +512,8 @@
               <span id="sh-detail-table-title">集保分級明細</span>
               <div class="timescale-tab-bar">
                 <button type="button" class="ts-tab" data-ts="month" onclick="switchTimeScale('month', this)">月</button>
-                <button type="button" class="ts-tab" data-ts="week" onclick="switchTimeScale('week', this)">週</button>
-                <button type="button" class="ts-tab active" data-ts="50w" onclick="switchTimeScale('50w', this)">近 50 週</button>
+                <button type="button" class="ts-tab" data-ts="week" onclick="switchTimeScale('week', this)">全部週</button>
+                <button type="button" class="ts-tab active" data-ts="50w" onclick="switchTimeScale('50w', this)">近 50 週上限</button>
               </div>
             </div>
             <div class="card-actions-inline">

@@ -70,10 +70,14 @@ function renderShareholdingUI(d) {
     return `<span style="color:${color}; font-weight:700;">${sign}${v.toFixed(2)}%</span>`;
   };
 
+  const pc = d.prior_comparison || {};
+  const totalW = Number(pc.total_weeks_available || (d.weekly_records ? d.weekly_records.length : 0));
+  const w1yLabel = (pc.vs_1y && pc.vs_1y.actual_weeks) ? `${pc.vs_1y.actual_weeks}W` : (totalW > 0 && totalW < 52 ? `${Math.max(0, totalW - 1)}W` : '52W');
+
   document.getElementById('sh-m-400-pct').textContent = fmtPct(rec.major_400_pct);
   document.getElementById('sh-m-400-sub').innerHTML = d.is_error
     ? '<span style="color:var(--orange-lite);">尚無數據，請點選更新籌碼</span>'
-    : `4W: ${fmtDelta(analytics.delta_4w)} · 12W: ${fmtDelta(analytics.delta_12w)} · 52W: ${fmtDelta(analytics.delta_52w)}`;
+    : `4W: ${fmtDelta(analytics.delta_4w)} · 12W: ${fmtDelta(analytics.delta_12w)} · ${w1yLabel}: ${fmtDelta(analytics.delta_52w)}`;
 
   const el1000 = document.getElementById('sh-m-1000-pct');
   const el1000Sub = document.getElementById('sh-m-1000-sub');
@@ -81,11 +85,16 @@ function renderShareholdingUI(d) {
   if (el1000Sub) {
     el1000Sub.innerHTML = d.is_error
       ? '—'
-      : `4W: ${fmtDelta(analytics.delta_m1000_4w)} · 12W: ${fmtDelta(analytics.delta_m1000_12w)} · 52W: ${fmtDelta(analytics.delta_m1000_52w)}`;
+      : `4W: ${fmtDelta(analytics.delta_m1000_4w)} · 12W: ${fmtDelta(analytics.delta_m1000_12w)} · ${w1yLabel}: ${fmtDelta(analytics.delta_m1000_52w)}`;
   }
 
   document.getElementById('sh-m-retail-pct').textContent = fmtPct(rec.retail_pct);
   document.getElementById('sh-m-retail-sub').innerHTML = d.is_error ? '—' : `12W: ${fmtDelta(analytics.delta_retail_12w)}`;
+
+  const rangeLabelEl = document.getElementById('sh-m-range-label');
+  if (rangeLabelEl) {
+    rangeLabelEl.textContent = totalW >= 52 ? '52 週籌碼位階' : (totalW > 0 ? `近 ${totalW} 週籌碼位階` : '籌碼區間位階');
+  }
 
   const has400 = rec.major_400_pct != null && !isNaN(rec.major_400_pct);
   const h52 = analytics.high_52w ?? (has400 ? rec.major_400_pct : null);
@@ -93,7 +102,7 @@ function renderShareholdingUI(d) {
   document.getElementById('sh-m-range-val').textContent = fmtPct(rec.major_400_pct);
   document.getElementById('sh-m-range-sub').textContent = (h52 != null && l52 != null)
     ? `高 ${Number(h52).toFixed(2)}% · 低 ${Number(l52).toFixed(2)}%`
-    : '無 52 週區間資料';
+    : '無區間資料';
 
   const rangeFill = document.getElementById('sh-range-bar-fill');
   if (rangeFill) {
@@ -148,7 +157,11 @@ function filterShareholdingTable(query) {
   const titleEl = document.getElementById('sh-detail-table-title');
   if (!tbody) return;
 
-  const scaleLabel = currentScale === 'month' ? '月' : (currentScale === 'week' ? '週' : '近 50 週');
+  const scaleLabel = currentScale === 'month'
+    ? `月度 (${allTableRecords.length} 月)`
+    : (currentScale === 'week'
+      ? `全部 (${allTableRecords.length} 週)`
+      : `近 ${allTableRecords.length} 週`);
   if (titleEl) titleEl.textContent = `分級明細 · ${scaleLabel}`;
 
   const q = String(query || '').trim().toLowerCase();
@@ -201,11 +214,12 @@ function renderCompareView(d) {
     const vs1q = pc.vs_1q || {};
     const vs1y = pc.vs_1y || {};
 
+    const w1y = vs1y.actual_weeks;
     const labels = [
-      `上期 (${vs1w.date ? vs1w.date.slice(5) : '1W'})`,
-      `上月 (${vs1m.date ? vs1m.date.slice(5) : '4W'})`,
-      `上季 (${vs1q.date ? vs1q.date.slice(5) : '12W'})`,
-      `上年 (${vs1y.date ? vs1y.date.slice(5) : '52W'})`
+      `上期 (${vs1w.actual_weeks || 1}W · ${vs1w.date ? vs1w.date.slice(5) : '—'})`,
+      `上月 (${vs1m.actual_weeks || 4}W · ${vs1m.date ? vs1m.date.slice(5) : '—'})`,
+      `上季 (${vs1q.actual_weeks || 12}W · ${vs1q.date ? vs1q.date.slice(5) : '—'})`,
+      `${w1y >= 50 ? '上年' : '最早'} (${w1y != null ? `${w1y}W` : '52W'} · ${vs1y.date ? vs1y.date.slice(5) : '—'})`
     ];
     
     const major400Data = [
@@ -514,7 +528,13 @@ function renderGroupedDeltaChart(d) {
 
   const pc = d.prior_comparison || {};
   const vs1q = pc.vs_1q || {};
+  const qWeeks = vs1q.actual_weeks || 12;
   const diffs = vs1q.tier_diffs || new Array(15).fill(0);
+
+  const deltaTitleEl = document.getElementById('sh-grouped-delta-title');
+  if (deltaTitleEl) {
+    deltaTitleEl.textContent = qWeeks >= 12 ? `近一季 (${qWeeks} 週) 族群淨增減` : `近 ${qWeeks} 週族群淨增減`;
+  }
 
   const retailDiff = diffs.slice(0,3).reduce((a,b)=>a+b,0);
   const midDiff = diffs.slice(3,11).reduce((a,b)=>a+b,0);
@@ -529,7 +549,7 @@ function renderGroupedDeltaChart(d) {
     data: {
       labels: deltaLabels,
       datasets: [{
-        label: '近一季 (12週) 四大族群淨增減 %',
+        label: `近 ${qWeeks} 週四大族群淨增減 %`,
         data: deltaData,
         backgroundColor: deltaData.map(v => v >= 0 ? 'rgba(34, 197, 94, 0.78)' : 'rgba(239, 68, 68, 0.78)'),
         borderColor: deltaData.map(v => v >= 0 ? '#22c55e' : '#ef4444'),

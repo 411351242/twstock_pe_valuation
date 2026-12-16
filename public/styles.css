@@ -600,6 +600,253 @@ a:focus-visible {
 .dot-legend.orange, .dot-legend.yellow, .dot-legend.amber { background: var(--orange); }
 .dot-legend.neutral { background: var(--text-soft); }
 
+.chart-box-dist {
+  height: 196px;
+}
+
+.dist-metric-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+
+.dist-tab {
+  padding: 4px 9px;
+  background: transparent;
+  border: none;
+  border-radius: 5px;
+  color: var(--text-soft);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--transition), color var(--transition);
+}
+
+.dist-tab:hover {
+  color: var(--text);
+}
+
+.dist-tab.active {
+  background: var(--orange);
+  color: #09090b;
+  font-weight: 700;
+}
+
+.dist-stat-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.dist-stat-cell {
+  background: var(--bg-inset);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 6px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.dist-stat-lbl {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.dist-stat-val {
+  font-size: 12px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dist-stat-val.hi {
+  color: var(--orange-lite);
+}
+
+.dist-sparse-note {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+  text-align: right;
+}
+
+/* ─── Multi-Metric Peer Distribution Tracks (同業基準對照) ─── */
+.benchmark-dist-row {
+  margin-top: 6px;
+  margin-bottom: 24px;
+}
+
+.benchmark-dist-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 20px;
+  flex-wrap: wrap;
+}
+
+.benchmark-dist-name {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.benchmark-dist-nums {
+  font-size: 11.5px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-soft);
+}
+
+.dist-track {
+  position: relative;
+  height: 28px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  overflow: visible;
+}
+
+.dist-iqr-band {
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  background: rgba(255, 255, 255, 0.09);
+  border-left: 1px solid rgba(255, 255, 255, 0.25);
+  border-right: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 3px;
+}
+
+.dist-peer-dot {
+  position: absolute;
+  top: 50%;
+  width: 4px;
+  height: 10px;
+  border-radius: 2px;
+  background: rgba(161, 161, 170, 0.35);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.dist-ref-line {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  width: 2px;
+  transform: translateX(-50%);
+  z-index: 4;
+}
+
+.dist-ref-line.mean {
+  background: #38bdf8;
+}
+
+.dist-ref-line.median {
+  background: #f4f4f5;
+}
+
+.dist-ref-tag {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 9.5px;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+}
+
+.dist-ref-tag.mean {
+  bottom: 100%;
+  margin-bottom: 3px;
+  color: #38bdf8;
+}
+.dist-ref-tag.median {
+  top: 100%;
+  margin-top: 3px;
+  color: #f4f4f5;
+}
+
+.dist-company-pin {
+  position: absolute;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid #09090b;
+  transform: translate(-50%, -50%);
+  z-index: 8;
+  box-shadow: 0 0 0 2px rgba(249, 115, 22, 0.55);
+}
+
+.dist-company-pin.superior {
+  background: var(--emerald);
+  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.45);
+}
+
+.dist-company-pin.inferior {
+  background: var(--rose);
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.45);
+}
+
+.dist-pr-pill {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  margin-left: 4px;
+}
+
+.dist-pr-pill.superior {
+  background: rgba(34, 197, 94, 0.16);
+  color: #4ade80;
+}
+
+.dist-pr-pill.inferior {
+  background: rgba(239, 68, 68, 0.16);
+  color: #f87171;
+}
+
+.marker-legend-box.iqr {
+  display: inline-block;
+  width: 12px;
+  height: 8px;
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 2px;
+  margin-right: 5px;
+}
+
+.marker-legend-line {
+  display: inline-block;
+  width: 10px;
+  height: 2px;
+  vertical-align: middle;
+  margin-right: 5px;
+}
+
+.marker-legend-line.mean { background: #38bdf8; }
+.marker-legend-line.median { background: #f4f4f5; }
+
 /* ─── Benchmark Bars & Price Range Bars ─── */
 .benchmark-row,
 .price-bar-row {
@@ -1167,28 +1414,140 @@ a:focus-visible {
   line-height: 1.25;
 }
 
-.rr-bar-item {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.rr-bar-labels {
+.rr-prop-header {
   display: flex;
   justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  flex-wrap: wrap;
+}
+
+.rr-prop-side {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 700;
+}
+
+.rr-prop-side.up {
+  color: var(--emerald);
+}
+
+.rr-prop-side.down {
+  color: var(--rose);
+}
+
+.rr-prop-side.safe {
+  color: var(--text-soft);
+}
+
+.rr-prop-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.rr-prop-dot.up { background: var(--emerald); }
+.rr-prop-dot.down { background: var(--rose); }
+.rr-prop-dot.safe { background: var(--emerald); opacity: 0.6; }
+
+.rr-prop-share {
+  font-family: var(--font-mono);
+  font-weight: 800;
   font-size: 11.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.06);
 }
 
-.rr-bar-fill-upside {
-  background: var(--emerald);
-  height: 100%;
-  border-radius: 5px;
+.rr-combined-wrap {
+  position: relative;
+  padding-bottom: 18px;
 }
 
-.rr-bar-fill-downside {
-  background: var(--rose);
+.rr-combined-track {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  height: 22px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.rr-seg-upside,
+.rr-seg-downside {
+  display: flex;
+  align-items: center;
+  justify-content: center;
   height: 100%;
-  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 800;
+  color: #09090b;
+  transition: width 0.25s ease;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.rr-seg-upside {
+  background: linear-gradient(90deg, #16a34a, #22c55e);
+}
+
+.rr-seg-downside {
+  background: linear-gradient(90deg, #ef4444, #f43f5e);
+  color: #fff;
+  border-left: 1.5px solid rgba(9, 9, 11, 0.85);
+}
+
+.rr-seg-empty {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.rr-threshold-marker {
+  position: absolute;
+  top: -2px;
+  bottom: 0;
+  transform: translateX(-50%);
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.rr-threshold-tick {
+  width: 0;
+  height: 26px;
+  border-left: 1.5px dashed rgba(244, 244, 245, 0.9);
+  filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.85));
+}
+
+.rr-threshold-tag {
+  margin-top: 2px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--text-soft);
+  white-space: nowrap;
+}
+
+.rr-ratio-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  background: rgba(249, 115, 22, 0.1);
+  border: 1px solid rgba(249, 115, 22, 0.3);
+  border-radius: 6px;
+  padding: 5px 10px;
+  font-size: 11.5px;
 }
 
 /* ─── Valuation Stages Cards ─── */

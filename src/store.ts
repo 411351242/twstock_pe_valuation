@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { MarketDatabase } from './db.js';
 import { fetchWithRetry, getHttpClientStats } from './httpClient.js';
+import type { PeerSample } from './industryDistribution.js';
 
 export interface CompanyRow {
   stock_id: string;
@@ -1006,11 +1007,24 @@ export interface DynamicBenchmarkResult extends IndustryBenchmark {
   margin_samples: number;
   roe_samples: number;
   cfo_samples: number;
+  ccc_samples: number;
   pb_samples: number;
+  mean_net_margin: number;
+  mean_roe: number;
+  mean_cfo_ratio: number;
+  mean_market_cap: number;
+  mean_ccc: number;
   avg_pb: number;
   avg_pe: number;
   avg_div_yield: number;
   benchmark_source: 'dynamic_market' | 'hybrid_market' | 'static_fallback';
+  peer_samples: {
+    net_margin: PeerSample[];
+    roe: PeerSample[];
+    cfo_ratio: PeerSample[];
+    market_cap: PeerSample[];
+    ccc: PeerSample[];
+  };
 }
 
 function medianValue(nums: number[]): number | null {
@@ -1018,6 +1032,11 @@ function medianValue(nums: number[]): number | null {
   const sorted = [...nums].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
   return sorted.length % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+function meanValue(nums: number[]): number | null {
+  if (!nums.length) return null;
+  return nums.reduce((a, b) => a + b, 0) / nums.length;
 }
 
 let cachedBenchmarkVersion = -1;
@@ -1038,18 +1057,19 @@ export function getDynamicIndustryBenchmark(industryCodeInput: string): DynamicB
     (c) => String(c.industry_code || c.ind_code || '').trim().padStart(2, '0') === code
   );
 
-  const netMargins: number[] = [];
+  const netMarginSamples: PeerSample[] = [];
+  const roeSamples: PeerSample[] = [];
+  const cfoSamples: PeerSample[] = [];
+  const marketCapSamples: PeerSample[] = [];
+  const cccSamples: PeerSample[] = [];
   const opMargins: number[] = [];
-  const roes: number[] = [];
-  const cfoRatios: number[] = [];
-  const marketCaps: number[] = [];
-  const cccs: number[] = [];
   const pbs: number[] = [];
   const pes: number[] = [];
   const divYields: number[] = [];
 
   for (const peer of peers) {
     const sid = peer.stock_id;
+    const pname = peer.short_name || peer.company_name || sid;
     const bw = store.dailyBwibbu.get(sid);
     const cp = safeNumeric(bw?.close_price);
     const pb = safeNumeric(bw?.pb_ratio);
@@ -1057,28 +1077,34 @@ export function getDynamicIndustryBenchmark(industryCodeInput: string): DynamicB
     const dy = safeNumeric(bw?.div_yield);
 
     if (Number.isFinite(cp) && cp > 0 && peer.shares_outstanding > 0) {
-      marketCaps.push((cp * peer.shares_outstanding) / 1e8);
+      marketCapSamples.push({
+        stock_id: sid,
+        name: pname,
+        value: (cp * peer.shares_outstanding) / 1e8,
+      });
     }
     if (Number.isFinite(pb) && pb > 0 && pb < 30) pbs.push(pb);
     if (Number.isFinite(pe) && pe > 0 && pe < 150) pes.push(pe);
     if (Number.isFinite(dy) && dy >= 0 && dy < 30) divYields.push(dy);
 
     const mopsNorm = getNormalizedMopsQuarters(sid);
-    const incRows = mopsNorm.length
-      ? mopsNorm
-      : sanitizeIncomeStatementRows(sid, store.incomeStatements.get(sid) ?? []);
+    const rawTwseInc = sanitizeIncomeStatementRows(sid, store.incomeStatements.get(sid) ?? []);
 
     if (mopsNorm.length > 0) {
       const latestM = mopsNorm[mopsNorm.length - 1];
       if (latestM.standalone_revenue > 0) {
         const nm = (latestM.standalone_net_income / latestM.standalone_revenue) * 100;
         const om = (latestM.standalone_operating_profit / latestM.standalone_revenue) * 100;
-        if (nm >= -80 && nm <= 85) netMargins.push(nm);
+        if (nm >= -80 && nm <= 85) {
+          netMarginSamples.push({ stock_id: sid, name: pname, value: nm });
+        }
         if (om >= -80 && om <= 85) opMargins.push(om);
       }
       if (latestM.standalone_net_income > 0 && Number.isFinite(latestM.standalone_cfo)) {
         const cfoR = (latestM.standalone_cfo / latestM.standalone_net_income) * 100;
-        if (cfoR >= -200 && cfoR <= 400) cfoRatios.push(cfoR);
+        if (cfoR >= -200 && cfoR <= 400) {
+          cfoSamples.push({ stock_id: sid, name: pname, value: cfoR });
+        }
       }
       const gp = latestM.standalone_gross_profit;
       const cogs = Math.max(1, latestM.standalone_revenue - gp);
@@ -1087,48 +1113,75 @@ export function getDynamicIndustryBenchmark(industryCodeInput: string): DynamicB
       const ap = Number(latestM.accounts_payable ?? 0);
       if (latestM.standalone_revenue > 0 && (inv > 0 || ar > 0 || ap > 0)) {
         const ccc = inv / (cogs / 90) + ar / (latestM.standalone_revenue / 90) - ap / (cogs / 90);
-        if (Number.isFinite(ccc) && ccc >= -180 && ccc <= 400) cccs.push(ccc);
+        if (Number.isFinite(ccc) && ccc >= -180 && ccc <= 400) {
+          cccSamples.push({ stock_id: sid, name: pname, value: ccc });
+        }
       }
-    } else if (incRows.length > 0) {
-      const latestI = incRows[0] as IncomeStatementRow;
+    } else if (rawTwseInc.length > 0) {
+      const latestI = rawTwseInc[0];
       if (latestI.revenue > 0) {
         const nm = (latestI.net_income / latestI.revenue) * 100;
         const om = (latestI.operating_profit / latestI.revenue) * 100;
-        if (nm >= -80 && nm <= 85) netMargins.push(nm);
+        if (nm >= -80 && nm <= 85) {
+          netMarginSamples.push({ stock_id: sid, name: pname, value: nm });
+        }
         if (om >= -80 && om <= 85) opMargins.push(om);
       }
     }
 
     const latestBs = store.balanceSheets.get(sid)?.[0];
     const eq = Number(latestMopsEquity(mopsNorm) ?? latestBs?.total_equity ?? 0);
-    const latestNi = mopsNorm.length
-      ? mopsNorm[mopsNorm.length - 1].standalone_net_income
-      : (store.incomeStatements.get(sid)?.[0]?.net_income ?? 0);
-    if (eq > 0 && Number.isFinite(latestNi)) {
-      const roe = ((latestNi * 4) / eq) * 100;
-      if (roe >= -50 && roe <= 100) roes.push(roe);
+    let annualizedNi = 0;
+    if (mopsNorm.length > 0) {
+      annualizedNi = mopsNorm[mopsNorm.length - 1].standalone_net_income * 4;
+    } else if (rawTwseInc.length > 0) {
+      const latestI = rawTwseInc[0];
+      const sameYearQ3 = rawTwseInc.find((x) => x.year === latestI.year && x.quarter === 3);
+      const isFullYearQ4 =
+        latestI.quarter === 4 && sameYearQ3 && sameYearQ3.revenue > 0 && latestI.revenue >= sameYearQ3.revenue * 2.2;
+      annualizedNi = isFullYearQ4 ? latestI.net_income : latestI.net_income * 4;
+    }
+
+    if (eq > 0 && Number.isFinite(annualizedNi)) {
+      const roe = (annualizedNi / eq) * 100;
+      if (roe >= -50 && roe <= 100) {
+        roeSamples.push({ stock_id: sid, name: pname, value: roe });
+      }
     } else if (Number.isFinite(pe) && pe > 0 && Number.isFinite(pb) && pb > 0) {
       const impliedRoe = (pb / pe) * 100;
-      if (impliedRoe >= -50 && impliedRoe <= 100) roes.push(impliedRoe);
+      if (impliedRoe >= -50 && impliedRoe <= 100) {
+        roeSamples.push({ stock_id: sid, name: pname, value: impliedRoe });
+      }
     }
   }
 
   const r1 = (v: number) => Math.round(v * 10) / 10;
   const r2 = (v: number) => Math.round(v * 100) / 100;
 
-  const dynMargin = netMargins.length >= 3 ? medianValue(netMargins) : null;
-  const dynOpMargin = opMargins.length >= 3 ? medianValue(opMargins) : null;
-  const dynRoe = roes.length >= 3 ? medianValue(roes) : null;
-  const dynCfo = cfoRatios.length >= 3 ? medianValue(cfoRatios) : null;
-  const dynCap = marketCaps.length >= 3 ? medianValue(marketCaps) : null;
-  const dynCcc = cccs.length >= 3 ? medianValue(cccs) : null;
-  const dynPb = pbs.length >= 3 ? medianValue(pbs) : null;
-  const dynPe = pes.length >= 3 ? medianValue(pes) : null;
-  const dynDiv = divYields.length >= 3 ? medianValue(divYields) : null;
+  const netMargins = netMarginSamples.map((s) => s.value);
+  const roes = roeSamples.map((s) => s.value);
+  const cfoRatios = cfoSamples.map((s) => s.value);
+  const marketCaps = marketCapSamples.map((s) => s.value);
+  const cccs = cccSamples.map((s) => s.value);
 
-  const dynamicMetricsCount = [dynMargin, dynRoe, dynCap, dynPb].filter((x) => x !== null).length;
+  const medMargin = netMargins.length >= 3 ? medianValue(netMargins) : null;
+  const meanMarginVal = netMargins.length >= 3 ? meanValue(netMargins) : null;
+  const medOpMargin = opMargins.length >= 3 ? medianValue(opMargins) : null;
+  const medRoe = roes.length >= 3 ? medianValue(roes) : null;
+  const meanRoeVal = roes.length >= 3 ? meanValue(roes) : null;
+  const medCfo = cfoRatios.length >= 3 ? medianValue(cfoRatios) : null;
+  const meanCfoVal = cfoRatios.length >= 3 ? meanValue(cfoRatios) : null;
+  const medCap = marketCaps.length >= 3 ? medianValue(marketCaps) : null;
+  const meanCapVal = marketCaps.length >= 3 ? meanValue(marketCaps) : null;
+  const medCcc = cccs.length >= 3 ? medianValue(cccs) : null;
+  const meanCccVal = cccs.length >= 3 ? meanValue(cccs) : null;
+  const medPb = pbs.length >= 3 ? medianValue(pbs) : null;
+  const medPe = pes.length >= 3 ? medianValue(pes) : null;
+  const medDiv = divYields.length >= 3 ? medianValue(divYields) : null;
+
+  const dynamicMetricsCount = [medMargin, medRoe, medCap, medPb].filter((x) => x !== null).length;
   const source: 'dynamic_market' | 'hybrid_market' | 'static_fallback' =
-    dynamicMetricsCount >= 3 && dynCfo !== null
+    dynamicMetricsCount >= 3 && medCfo !== null
       ? 'dynamic_market'
       : dynamicMetricsCount >= 2
       ? 'hybrid_market'
@@ -1138,22 +1191,35 @@ export function getDynamicIndustryBenchmark(industryCodeInput: string): DynamicB
     industry_code: code,
     name: staticBench.name || INDUSTRY_CODE_MAP[code] || DEFAULT_BENCHMARK.name,
     gross_margin: staticBench.gross_margin,
-    op_margin: dynOpMargin !== null ? r1(dynOpMargin) : staticBench.op_margin,
-    net_margin: dynMargin !== null ? r1(dynMargin) : staticBench.net_margin,
-    roe: dynRoe !== null ? r1(dynRoe) : staticBench.roe,
-    cfo_ratio: dynCfo !== null ? r1(dynCfo) : staticBench.cfo_ratio,
-    avg_market_cap: dynCap !== null ? r1(dynCap) : staticBench.avg_market_cap,
-    avg_ccc: dynCcc !== null ? r1(dynCcc) : staticBench.avg_ccc,
-    avg_pb: dynPb !== null ? r2(dynPb) : 1.5,
-    avg_pe: dynPe !== null ? r1(dynPe) : 15.0,
-    avg_div_yield: dynDiv !== null ? r2(dynDiv) : 3.5,
+    op_margin: medOpMargin !== null ? r1(medOpMargin) : staticBench.op_margin,
+    net_margin: medMargin !== null ? r1(medMargin) : staticBench.net_margin,
+    roe: medRoe !== null ? r1(medRoe) : staticBench.roe,
+    cfo_ratio: medCfo !== null ? r1(medCfo) : staticBench.cfo_ratio,
+    avg_market_cap: medCap !== null ? r1(medCap) : staticBench.avg_market_cap,
+    avg_ccc: medCcc !== null ? r1(medCcc) : staticBench.avg_ccc,
+    mean_net_margin: meanMarginVal !== null ? r1(meanMarginVal) : staticBench.net_margin,
+    mean_roe: meanRoeVal !== null ? r1(meanRoeVal) : staticBench.roe,
+    mean_cfo_ratio: meanCfoVal !== null ? r1(meanCfoVal) : staticBench.cfo_ratio,
+    mean_market_cap: meanCapVal !== null ? r1(meanCapVal) : staticBench.avg_market_cap,
+    mean_ccc: meanCccVal !== null ? r1(meanCccVal) : staticBench.avg_ccc,
+    avg_pb: medPb !== null ? r2(medPb) : 1.5,
+    avg_pe: medPe !== null ? r1(medPe) : 15.0,
+    avg_div_yield: medDiv !== null ? r2(medDiv) : 3.5,
     peer_count: peers.length,
     market_cap_samples: marketCaps.length,
     margin_samples: netMargins.length,
     roe_samples: roes.length,
     cfo_samples: cfoRatios.length,
+    ccc_samples: cccs.length,
     pb_samples: pbs.length,
     benchmark_source: source,
+    peer_samples: {
+      net_margin: netMarginSamples,
+      roe: roeSamples,
+      cfo_ratio: cfoSamples,
+      market_cap: marketCapSamples,
+      ccc: cccSamples,
+    },
   };
 
   dynamicBenchmarkCache.set(code, result);

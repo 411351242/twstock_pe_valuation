@@ -65,18 +65,20 @@ function aggregateMonthlyRecords(weeklyRecords: any[]): any[] {
 
 function calculatePriorPeriodComparison(weeklyRecords: any[]): Record<string, unknown> {
   if (!weeklyRecords.length) return {};
+  const n = weeklyRecords.length;
   const cur = weeklyRecords[0];
-  const rec1w = weeklyRecords[Math.min(1, weeklyRecords.length - 1)];
-  const rec1m = weeklyRecords[Math.min(4, weeklyRecords.length - 1)];
-  const rec1q = weeklyRecords[Math.min(12, weeklyRecords.length - 1)];
-  const rec1y = weeklyRecords[Math.min(52, weeklyRecords.length - 1)];
+  const idx1w = Math.min(1, n - 1);
+  const idx1m = Math.min(4, n - 1);
+  const idx1q = Math.min(12, n - 1);
+  const idx1y = Math.min(52, n - 1);
 
-  const calcDiff = (past: any) => {
+  const calcDiff = (past: any, actualWeeks: number) => {
     const diffTiers = Array.from({ length: 15 }, (_, i) =>
       round2(Number(cur.tiers?.[i] ?? 0) - Number(past.tiers?.[i] ?? 0))
     );
     return {
       date: past.formatted_date || past.date || '',
+      actual_weeks: actualWeeks,
       major_400_diff: round2((cur.major_400_pct ?? 0) - (past.major_400_pct ?? 0)),
       major_1000_diff: round2((cur.major_1000_pct ?? 0) - (past.major_1000_pct ?? 0)),
       retail_diff: round2((cur.retail_pct ?? 0) - (past.retail_pct ?? 0)),
@@ -86,10 +88,11 @@ function calculatePriorPeriodComparison(weeklyRecords: any[]): Record<string, un
 
   return {
     current_date: cur.formatted_date || cur.date || '',
-    vs_1w: calcDiff(rec1w),
-    vs_1m: calcDiff(rec1m),
-    vs_1q: calcDiff(rec1q),
-    vs_1y: calcDiff(rec1y),
+    total_weeks_available: n,
+    vs_1w: calcDiff(weeklyRecords[idx1w], idx1w),
+    vs_1m: calcDiff(weeklyRecords[idx1m], idx1m),
+    vs_1q: calcDiff(weeklyRecords[idx1q], idx1q),
+    vs_1y: calcDiff(weeklyRecords[idx1y], idx1y),
     current_tiers: cur.tiers ?? [],
     tier_labels: TIER_LABELS,
   };

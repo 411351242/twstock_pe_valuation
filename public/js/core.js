@@ -16,6 +16,7 @@ let chartPERiver = null;
 let chartMonthlyRev = null;
 let chartEPSTrend = null;
 let chartIndCompare = null;
+let activeDistMetric = 'net_margin';
 let scanProgressTimer = null;
 let allCompanies = [];
 let currentValuationData = null;

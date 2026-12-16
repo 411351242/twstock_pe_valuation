@@ -665,22 +665,27 @@ function runPbValuationModel(opts: {
   result.nav_source = navSource;
   result.pb_current = roundTo(pbCurrent, 2);
 
+  const sortedMonthly = [...monthlyRows].sort((a, b) =>
+    b.year !== a.year ? b.year - a.year : b.month - a.month
+  );
   // Estimate revenue & EPS (gracefully if monthly revenue / IS is sparse for financial holdings)
   let revEst: RevenueEstimateResult | null = null;
-  if (monthlyRows.length > 0) {
+  if (sortedMonthly.length > 0) {
     try {
-      revEst = step1EstimateFullYearRevenue(monthlyRows);
+      revEst = step1EstimateFullYearRevenue(sortedMonthly);
     } catch {
       revEst = null;
     }
   }
   result.est_annual_revenue = revEst?.est_annual_revenue ?? 0;
-  result.revenue_latest_ym = revEst?.latest_ym ?? (monthlyRows[0]?.data_ym || '');
-  result.revenue_latest_month = revEst?.latest_month ?? (monthlyRows[0]?.month || 0);
+  result.revenue_latest_ym = revEst?.latest_ym ?? (sortedMonthly[0]?.data_ym || '');
+  result.revenue_latest_month = revEst?.latest_month ?? (sortedMonthly[0]?.month || 0);
   result.revenue_ytd = revEst?.ytd_revenue ?? 0;
   result.revenue_est_method = revEst?.method ?? 'linear_run_rate';
   result.seasonal_ytd_share = revEst?.seasonal_ytd_share ?? null;
-  result.monthly_trend = monthlyRows.slice(0, 12).map((r) => ({
+  result.monthly_trend = sortedMonthly.slice(0, 12).map((r) => ({
+    year: r.year,
+    month: r.month,
     data_ym: r.data_ym,
     rev_month: r.rev_month ?? 0,
     rev_yoy_pct: r.rev_yoy_pct ?? 0,
@@ -805,10 +810,11 @@ function runPbValuationModel(opts: {
   }
 
   result.pb_table = pbRows;
-  // Provide pe_table alias with nav_per_share for shared chart helpers when needed
+  // Provide pe_table alias keeping true EPS (never substitute NAV as EPS)
   result.pe_table = pbRows.map((r) => ({
     year: r.year,
-    eps: r.eps ?? r.nav_per_share,
+    eps: r.eps,
+    nav_per_share: r.nav_per_share,
     price_high: r.price_high,
     price_low: r.price_low,
     pe_high: r.pb_high,
@@ -973,8 +979,12 @@ export function peValuation(opts: PeValuationOptions): Record<string, unknown> {
     result.company_history = buildCompanyHistory(stockId, sharesOutstanding);
     if (bwibbu?.pb_ratio) result.pb_current = roundTo(bwibbu.pb_ratio, 2);
 
+    const sortedMonthly = [...monthlyRows].sort((a, b) =>
+      b.year !== a.year ? b.year - a.year : b.month - a.month
+    );
+
     // Step 1 (Stock-specific latest month + Seasonality-adjusted annual revenue)
-    const revEst = step1EstimateFullYearRevenue(monthlyRows);
+    const revEst = step1EstimateFullYearRevenue(sortedMonthly);
     const estRev = revEst.est_annual_revenue;
     result.est_annual_revenue = estRev;
     result.revenue_latest_ym = revEst.latest_ym;
@@ -982,7 +992,9 @@ export function peValuation(opts: PeValuationOptions): Record<string, unknown> {
     result.revenue_ytd = revEst.ytd_revenue;
     result.revenue_est_method = revEst.method;
     result.seasonal_ytd_share = revEst.seasonal_ytd_share;
-    result.monthly_trend = monthlyRows.slice(0, 12).map((r) => ({
+    result.monthly_trend = sortedMonthly.slice(0, 12).map((r) => ({
+      year: r.year,
+      month: r.month,
       data_ym: r.data_ym,
       rev_month: r.rev_month ?? 0,
       rev_yoy_pct: r.rev_yoy_pct ?? 0,
@@ -1052,8 +1064,9 @@ export function peValuation(opts: PeValuationOptions): Record<string, unknown> {
       opts.growth_rate_override !== null &&
       Number.isFinite(opts.growth_rate_override)
         ? Math.max(-0.5, Math.min(1.5, opts.growth_rate_override))
-        : step4EstimateRevenueGrowth(monthlyRows, nMonths);
+        : step4EstimateRevenueGrowth(sortedMonthly, nMonths);
     result.revenue_growth_rate = growth;
+    result.growth_months_used = sortedMonthly.slice(0, nMonths).filter((r) => Number.isFinite(r.rev_yoy_pct)).length;
 
     const ny = step5EstimateEpsNextYear(estAnnualNiForNy, sharesOutstanding, growth);
     result.eps_next_year = ny.est_next_eps;
