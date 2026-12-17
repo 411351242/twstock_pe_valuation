@@ -16,7 +16,9 @@ data/*.db
 *.log
 npm-debug.log*
 
-# Playwright / OS / Editor artifacts
+# Playwright / OS / Editor / AI Studio artifacts
+.aistudio/
+public/assets/aistudio/
 .playwright-cli/
 .DS_Store
 Thumbs.db

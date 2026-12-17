@@ -12,7 +12,8 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test tests/*.test.ts"
+    "test": "tsx --test tests/*.test.ts",
+    "snapshot": "tsx scripts/generate-snapshot.ts"
   },
   "dependencies": {
     "cors": "^2.8.5",

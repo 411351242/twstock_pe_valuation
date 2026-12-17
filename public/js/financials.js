@@ -444,6 +444,18 @@ async function openMopsReportModal() {
   if (modal) modal.classList.remove('hidden');
 
   try {
+    if (typeof isOfflineSnapshotMode === 'function' && isOfflineSnapshotMode()) {
+      const snap = await getSnapshotData();
+      const rows = snap.mops_reports?.[sid];
+      if (!rows || !rows.length) {
+        const mopsIds = (snap.meta?.mops_ids || ['2330', '2317', '2454']).slice(0, 6).join('、');
+        throw new Error(`離線快照未收錄 ${sid} 季報明細（目前精選收錄：${mopsIds} 等，設定自架後端可查全部標的）`);
+      }
+      currentMopsReports = rows;
+      renderMopsStatementsTable(currentMopsTab);
+      return;
+    }
+
     const resp = await fetch(`${API}/mops/report/${sid}`);
     const json = await resp.json();
     if (!resp.ok || !json.data || !json.data.length) {
@@ -453,12 +465,13 @@ async function openMopsReportModal() {
     renderMopsStatementsTable(currentMopsTab);
   } catch (e) {
     if (container) {
+      const syncBtnHtml = (typeof isOfflineSnapshotMode === 'function' && isOfflineSnapshotMode())
+        ? `<button type="button" class="btn-secondary btn-compact" onclick="closeMopsReportModal(); openMasterSyncModal();" style="margin-top:12px;">設定自架後端連線</button>`
+        : `<button type="button" class="btn-primary btn-compact" onclick="syncMopsForActiveStock()" style="margin-top:12px;">立即同步 MOPS 財報</button>`;
       container.innerHTML = `
         <div class="empty-cell" style="color:var(--rose);">
           載入失敗：${escapeHtml(e.message)}<br>
-          <button type="button" class="btn-primary btn-compact" onclick="syncMopsForActiveStock()" style="margin-top:12px;">
-            立即同步 MOPS 財報
-          </button>
+          ${syncBtnHtml}
         </div>
       `;
     }

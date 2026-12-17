@@ -513,6 +513,19 @@ async function applyScenarioToServer() {
   }
 
   const c = scenarioState.current;
+  if (typeof isOfflineSnapshotMode === 'function' && isOfflineSnapshotMode()) {
+    const outcome =
+      scenarioState.mode === 'PB'
+        ? calcScenarioOutcome(scenarioState, c.roePct, c.payoutPct)
+        : calcScenarioOutcome(scenarioState, c.growthPct, c.marginPct);
+    if (verifyBox) {
+      verifyBox.innerHTML = `離線快照試算：保守區間 <strong>$${Number(outcome.priceLower || 0).toFixed(1)} ~ $${Number(
+        outcome.priceUpper || 0
+      ).toFixed(1)}</strong> · 盈虧比 <strong>${Number(outcome.riskReward || 0).toFixed(2)}x</strong>（連線自架後端可執行完整重算複驗）`;
+    }
+    return;
+  }
+
   const payload =
     scenarioState.mode === 'PB'
       ? {

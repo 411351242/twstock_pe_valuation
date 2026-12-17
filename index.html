@@ -17,7 +17,7 @@
       document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"><\/script>');
     }
   </script>
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="./public/styles.css" />
 </head>
 
 <body>
@@ -843,6 +843,18 @@
         <button type="button" class="modal-close-btn" aria-label="關閉" onclick="closeMasterSyncModal()">&times;</button>
       </div>
       <div class="modal-body">
+        <div id="api-connection-panel" class="scheduler-banner api-conn-panel">
+          <div class="api-conn-meta">
+            <div class="scheduler-title">資料來源與後端連線</div>
+            <div id="api-conn-status-line" class="card-meta">偵測連線模式中...</div>
+          </div>
+          <div class="api-conn-controls">
+            <input id="input-api-base-url" type="url" class="api-url-input" placeholder="https://your-backend.example.com" aria-label="自架後端 API 網址" />
+            <button type="button" class="btn-secondary btn-compact" onclick="saveCustomApiBase()">套用連線</button>
+            <button type="button" class="btn-ghost btn-compact" onclick="resetCustomApiBase()">使用快照</button>
+          </div>
+        </div>
+
         <div id="scheduler-panel" class="scheduler-banner">
           <div>
             <div class="scheduler-title">盤後自動排程</div>
@@ -925,13 +937,13 @@
     資料來源：<a href="https://openapi.twse.com.tw" target="_blank" rel="noopener noreferrer">TWSE OpenAPI</a> · MOPS · TDCC
   </footer>
 
-  <script src="/js/core.js"></script>
-  <script src="/js/shareholding.js"></script>
-  <script src="/js/financials.js"></script>
-  <script src="/js/specAnalysis.js"></script>
-  <script src="/js/valuation.js"></script>
-  <script src="/js/scanner.js"></script>
-  <script src="/js/watchlist.js"></script>
+  <script src="./public/js/core.js"></script>
+  <script src="./public/js/shareholding.js"></script>
+  <script src="./public/js/financials.js"></script>
+  <script src="./public/js/specAnalysis.js"></script>
+  <script src="./public/js/valuation.js"></script>
+  <script src="./public/js/scanner.js"></script>
+  <script src="./public/js/watchlist.js"></script>
 </body>
 
 </html>

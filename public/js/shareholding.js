@@ -26,6 +26,43 @@ async function loadShareholdingData(forceRefresh = false) {
   if (refreshBtn) refreshBtn.textContent = '更新中...';
 
   try {
+    if (typeof isOfflineSnapshotMode === 'function' && isOfflineSnapshotMode()) {
+      if (forceRefresh) {
+        showAlert('離線快照模式無法即時抓取集保資料，請於「資料同步」設定自架後端網址', 'warning');
+      }
+      const snap = await getSnapshotData();
+      const cached = snap.shareholding?.[stockId];
+      if (cached) {
+        renderShareholdingUI(cached);
+        return;
+      }
+      const comp = (snap.companies || []).find((c) => c.stock_id === stockId);
+      const indName = comp?.industry_name || '半導體業';
+      const peers = (snap.companies || [])
+        .filter((c) => c.industry_name === indName)
+        .slice(0, 25)
+        .map((c) => ({ Code: c.stock_id, Name: c.company_name, Industry: c.industry_name }));
+      const shIds = (snap.meta?.shareholding_ids || ['2330', '2317', '2454', '2302']).join('、');
+      renderShareholdingUI({
+        stock_id: stockId,
+        company_name: comp?.company_name || '',
+        tier_labels: [],
+        latest_date: '',
+        latest_record: null,
+        weekly_records: [],
+        monthly_records: [],
+        recent_50w_records: [],
+        prior_comparison: {},
+        longterm_analytics: {},
+        industry_name: indName,
+        peer_companies: peers,
+        source: `離線快照僅收錄代表股（${shIds}），設定自架後端可查全市場`,
+        is_error: true,
+        from_cache: true,
+      });
+      return;
+    }
+
     const url = `${API}/shareholding/${stockId}${forceRefresh ? '?refresh=1' : ''}`;
     const resp = await fetch(url);
     const json = await resp.json();

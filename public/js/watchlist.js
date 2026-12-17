@@ -27,6 +27,13 @@ function updateWatchlistButtonState() {
 
 async function loadWatchlist() {
   try {
+    if (typeof isOfflineSnapshotMode === 'function' && isOfflineSnapshotMode()) {
+      const snap = await getSnapshotData();
+      watchlistItems = buildSnapshotEnrichedWatchlist(snap);
+      updateWatchlistButtonState();
+      renderWatchlistTable();
+      return;
+    }
     const resp = await fetch(`${API}/watchlist`);
     const json = await resp.json();
     if (resp.ok && Array.isArray(json.data)) {
@@ -62,6 +69,24 @@ async function saveWatchlistStock(stockId, note = '', targetBuyPrice = null) {
   const sid = String(stockId || '').trim();
   if (!sid) return;
   try {
+    if (typeof isOfflineSnapshotMode === 'function' && isOfflineSnapshotMode()) {
+      const items = getLocalWatchlistRaw();
+      const idx = items.findIndex((x) => x.stock_id === sid);
+      const cleanTarget = targetBuyPrice != null && Number.isFinite(Number(targetBuyPrice)) && Number(targetBuyPrice) > 0
+        ? Math.round(Number(targetBuyPrice) * 100) / 100
+        : null;
+      const entry = { stock_id: sid, note: String(note || '').trim().slice(0, 200), target_buy_price: cleanTarget };
+      if (idx >= 0) items[idx] = entry;
+      else items.unshift(entry);
+      saveLocalWatchlistRaw(items);
+      const snap = await getSnapshotData();
+      watchlistItems = buildSnapshotEnrichedWatchlist(snap);
+      updateWatchlistButtonState();
+      renderWatchlistTable();
+      showAlert(`已將 ${sid} 儲存至瀏覽器自選清單`, 'success');
+      return;
+    }
+
     const resp = await fetch(`${API}/watchlist`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -115,6 +140,17 @@ async function removeWatchlistStock(stockId) {
   const sid = String(stockId || '').trim();
   if (!sid) return;
   try {
+    if (typeof isOfflineSnapshotMode === 'function' && isOfflineSnapshotMode()) {
+      const items = getLocalWatchlistRaw().filter((x) => x.stock_id !== sid);
+      saveLocalWatchlistRaw(items);
+      const snap = await getSnapshotData();
+      watchlistItems = buildSnapshotEnrichedWatchlist(snap);
+      updateWatchlistButtonState();
+      renderWatchlistTable();
+      showAlert(`已將 ${sid} 從瀏覽器自選清單移除`, 'info');
+      return;
+    }
+
     const resp = await fetch(`${API}/watchlist/${encodeURIComponent(sid)}`, {
       method: 'DELETE',
     });

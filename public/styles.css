@@ -2082,6 +2082,42 @@ td.neg { color: var(--rose); }
   gap: 10px;
 }
 
+.api-conn-panel {
+  align-items: center;
+}
+
+.api-conn-meta {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.api-conn-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex: 1 1 320px;
+  justify-content: flex-end;
+}
+
+.api-url-input {
+  flex: 1 1 200px;
+  min-width: 180px;
+  height: 32px;
+  padding: 0 10px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  color: var(--text);
+  font-size: 12.5px;
+  font-family: var(--font-mono);
+}
+
+.api-url-input:focus {
+  outline: none;
+  border-color: var(--orange);
+}
+
 .scheduler-title {
   font-size: 13px;
   font-weight: 700;

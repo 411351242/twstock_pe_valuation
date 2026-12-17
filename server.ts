@@ -192,6 +192,7 @@ export function createApp(): Express {
   const app = express();
   app.use(cors());
   app.use(express.json({ limit: '256kb' }));
+  app.use('/public', express.static(resolveRootPath('public')));
   app.use(express.static(resolveRootPath('public')));
 
   const validateStockParam = (req: Request, res: Response): string | null => {
