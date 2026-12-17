@@ -16,7 +16,18 @@ export interface DistributionBin {
   peers_sample: PeerSample[];
 }
 
-export type DistributionMetricKey = 'net_margin' | 'roe' | 'cfo_ratio' | 'market_cap' | 'ccc';
+export type DistributionMetricKey =
+  | 'net_margin'
+  | 'roe'
+  | 'cfo_ratio'
+  | 'market_cap'
+  | 'ccc'
+  | 'gross_margin'
+  | 'op_expense_ratio'
+  | 'rd_ratio'
+  | 'op_conversion_rate'
+  | 'dso'
+  | 'dol';
 
 export interface MetricDistribution {
   metric_key: DistributionMetricKey;

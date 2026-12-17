@@ -145,6 +145,9 @@ function buildSummaryRow(r: Record<string, unknown>, industryCode: string): Reco
 
   const rrCon = Number(rrc.risk_reward ?? 0);
   const rrSta = Number(rrs.risk_reward ?? 0);
+  const winScenario =
+    r.winning_scenario === 'static_pe' || rrSta > rrCon ? 'static_pe' : 'conservative';
+  const rrWin = (r.rr_winning as Record<string, number>) ?? (winScenario === 'static_pe' ? rrs : rrc);
   const bestRr = Math.max(rrCon, rrSta);
 
   const epsCy = Number(r.eps_this_year ?? 0);
@@ -157,6 +160,8 @@ function buildSummaryRow(r: Record<string, unknown>, industryCode: string): Reco
   const valMode = r.valuation_mode === 'PB' ? 'PB' : 'PE';
   const clsTier = Number(cls.tier ?? 0);
   const clsLabel = String(cls.label ?? '');
+  const qualityWarnings = Array.isArray(r.quality_warnings) ? r.quality_warnings : [];
+  const warningsCount = Number(r.warnings_count ?? 0);
 
   return {
     stock_id: r.stock_id,
@@ -166,6 +171,8 @@ function buildSummaryRow(r: Record<string, unknown>, industryCode: string): Reco
     valuation_mode: valMode,
     benchmark_source: r.benchmark_source ?? 'static_fallback',
     revenue_est_method: r.revenue_est_method ?? 'linear_run_rate',
+    growth_window_type: r.growth_window_type ?? 'prior_year_6m',
+    dividend_status: r.dividend_status ?? 'none',
     price_current: r.price_current ?? 0,
     pb_current: r.pb_current ?? null,
     cash_div: r.cash_div ?? 0,
@@ -180,8 +187,15 @@ function buildSummaryRow(r: Record<string, unknown>, industryCode: string): Reco
     risk_reward_con: roundTo(rrCon, 2),
     risk_reward_sta: roundTo(rrSta, 2),
     best_risk_reward: roundTo(bestRr, 2),
+    winning_scenario: winScenario,
     upside_con: roundTo(Number(rrc.upside ?? 0) * 100, 2),
     downside_con: roundTo(Number(rrc.downside ?? 0) * 100, 2),
+    upside_sta: roundTo(Number(rrs.upside ?? 0) * 100, 2),
+    downside_sta: roundTo(Number(rrs.downside ?? 0) * 100, 2),
+    upside_best: roundTo(Number(rrWin.upside ?? 0) * 100, 2),
+    downside_best: roundTo(Number(rrWin.downside ?? 0) * 100, 2),
+    warnings_count: warningsCount,
+    quality_warnings: qualityWarnings,
     tier: clsTier,
     classification: cls,
 

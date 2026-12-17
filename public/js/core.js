@@ -680,6 +680,11 @@ async function runAutoValuation() {
     }
 
     if (data.status === '跳過' || data.status === '錯誤') {
+      const qwBanner = document.getElementById('quality-warnings-banner');
+      if (qwBanner) {
+        qwBanner.innerHTML = '';
+        qwBanner.className = 'quality-warnings-banner hidden';
+      }
       showAlert(`估值無法完成：${data.reason}`, 'error');
       return;
     }

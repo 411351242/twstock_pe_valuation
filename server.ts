@@ -158,6 +158,7 @@ function buildEnrichedWatchlist() {
       best_risk_reward: val.best_risk_reward ?? null,
       classification_label: cls.label ?? (val.reason || '—'),
       classification_tier: cls.tier ?? 0,
+      warnings_count: Number(val.warnings_count ?? 0),
     };
   });
 }
@@ -384,7 +385,7 @@ export function createApp(): Express {
     const payoutCheck = parseOptionalBoundedNumber(body.payout_override, '配發率覆寫', 0, 1);
     if (!payoutCheck.ok) return err(res, payoutCheck.error, 400);
 
-    let knownQuarterlyEps: number[] = [];
+    let knownQuarterlyEps: number[] | undefined = undefined;
     if (body.known_quarterly_eps !== undefined && body.known_quarterly_eps !== null) {
       if (!Array.isArray(body.known_quarterly_eps) || body.known_quarterly_eps.length > 4) {
         return err(res, 'known_quarterly_eps 必須為最多 4 筆數字之陣列', 400);

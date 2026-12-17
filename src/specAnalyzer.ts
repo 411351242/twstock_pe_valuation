@@ -1300,8 +1300,8 @@ export function evaluateNormativeSpec(params: EvaluateSpecParams): SpecEvaluatio
           status: isUpsideSellTriggered ? 'triggered_sell' : 'safe',
           current_value_label: `${upsidePct >= 0 ? '+' : ''}${upsidePct.toFixed(1)}%`,
           detail: isUpsideSellTriggered
-            ? `保守模型向上空間僅 ${upsidePct.toFixed(1)}%（<= 5%），潛在報酬空間有限，建議賣出`
-            : `保守模型向上空間為 +${upsidePct.toFixed(1)}%（> 5%），尚未觸發獲利了結門檻`,
+            ? `採用估值模型向上空間僅 ${upsidePct.toFixed(1)}%（<= 5%），潛在報酬空間有限，建議賣出`
+            : `採用估值模型向上空間為 +${upsidePct.toFixed(1)}%（> 5%），尚未觸發獲利了結門檻`,
           metrics: {
             upside_pct: upsidePct,
           },

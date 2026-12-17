@@ -531,6 +531,142 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
     target_bins: 8,
   });
 
+  // 取得近 4 季 / 8 季正規化 MOPS 數據以對齊規範四之同業分布指標
+  const normDesc = [...getNormalizedMopsQuarters(stockId)].sort((a, b) =>
+    b.year !== a.year ? b.year - a.year : b.quarter - a.quarter
+  );
+  const ttmQ = normDesc.slice(0, Math.min(4, normDesc.length));
+  let ttmGrossMarginVal: number | null = Number.isFinite(estGrossMargin) ? roundTo(estGrossMargin, 1) : null;
+  let ttmOpExRatioVal: number | null = Number.isFinite(estGrossMargin - estOpMargin)
+    ? roundTo(Math.max(0, estGrossMargin - estOpMargin), 1)
+    : null;
+  let ttmRdRatioVal: number | null = null;
+  let ttmOpConvRateVal: number | null =
+    estGrossMargin > 0 ? roundTo((estOpMargin / estGrossMargin) * 100, 1) : null;
+  let ttmDsoVal: number | null = Number.isFinite(dsoDays) ? roundTo(dsoDays, 1) : null;
+  let ttmDolVal: number | null = null;
+
+  if (ttmQ.length > 0) {
+    const scale = ttmQ.length < 4 ? 4 / ttmQ.length : 1;
+    const revTtm = ttmQ.reduce((s, q) => s + q.standalone_revenue, 0) * scale;
+    const gpTtm = ttmQ.reduce((s, q) => s + q.standalone_gross_profit, 0) * scale;
+    const opTtm = ttmQ.reduce((s, q) => s + q.standalone_operating_profit, 0) * scale;
+    const opexTtm = ttmQ.reduce((s, q) => s + q.standalone_operating_expenses, 0) * scale;
+    if (revTtm > 0) {
+      ttmGrossMarginVal = roundTo((gpTtm / revTtm) * 100, 1);
+      ttmOpExRatioVal = roundTo((opexTtm / revTtm) * 100, 1);
+      if (ttmQ.every((q) => q.standalone_rd_expenses !== null)) {
+        const rdTtm = ttmQ.reduce((s, q) => s + (q.standalone_rd_expenses ?? 0), 0) * scale;
+        ttmRdRatioVal = roundTo((rdTtm / revTtm) * 100, 2);
+      }
+      if (gpTtm > 0) {
+        ttmOpConvRateVal = roundTo((opTtm / gpTtm) * 100, 1);
+      }
+      const arEnd = Number(normDesc[0].accounts_receivable ?? 0);
+      ttmDsoVal = roundTo((arEnd / revTtm) * 365, 1);
+    }
+    if (normDesc.length >= 8) {
+      const b0 = normDesc.slice(0, 4);
+      const b1 = normDesc.slice(4, 8);
+      const rev0 = b0.reduce((s, q) => s + q.standalone_revenue, 0);
+      const rev1 = b1.reduce((s, q) => s + q.standalone_revenue, 0);
+      const ebit0 = b0.reduce((s, q) => s + q.standalone_operating_profit, 0);
+      const ebit1 = b1.reduce((s, q) => s + q.standalone_operating_profit, 0);
+      const dRev = rev0 - rev1;
+      const dEbit = ebit0 - ebit1;
+      if (rev1 > 0 && ebit1 > 0 && dRev !== 0) {
+        const dolCalc = (dEbit * rev1) / (dRev * ebit1);
+        if (Number.isFinite(dolCalc) && Math.abs(dolCalc) <= 50) {
+          ttmDolVal = roundTo(dolCalc, 2);
+        }
+      }
+    }
+  }
+
+  const grossMarginDist = buildMetricDistribution(indBench.peer_samples.gross_margin ?? [], {
+    metric_key: 'gross_margin',
+    label: '毛利率',
+    unit: '%',
+    higher_is_better: true,
+    total_peers: indBench.peer_count,
+    company_stock_id: stockId,
+    company_name: compDisplayName,
+    company_value: ttmGrossMarginVal,
+    decimals: 1,
+    threshold_value: 10,
+    threshold_label: '10% 及格線',
+    target_bins: 9,
+  });
+
+  const opExpenseRatioDist = buildMetricDistribution(indBench.peer_samples.op_expense_ratio ?? [], {
+    metric_key: 'op_expense_ratio',
+    label: '營業費用率',
+    unit: '%',
+    higher_is_better: false,
+    total_peers: indBench.peer_count,
+    company_stock_id: stockId,
+    company_name: compDisplayName,
+    company_value: ttmOpExRatioVal,
+    decimals: 1,
+    threshold_value: 20,
+    threshold_label: '20% 上限',
+    target_bins: 9,
+  });
+
+  const rdRatioDist = buildMetricDistribution(indBench.peer_samples.rd_ratio ?? [], {
+    metric_key: 'rd_ratio',
+    label: '研發費用率',
+    unit: '%',
+    higher_is_better: true,
+    total_peers: indBench.peer_count,
+    company_stock_id: stockId,
+    company_name: compDisplayName,
+    company_value: ttmRdRatioVal,
+    decimals: 2,
+    target_bins: 8,
+  });
+
+  const opConvRateDist = buildMetricDistribution(indBench.peer_samples.op_conversion_rate ?? [], {
+    metric_key: 'op_conversion_rate',
+    label: '營業淨利轉化率',
+    unit: '%',
+    higher_is_better: true,
+    total_peers: indBench.peer_count,
+    company_stock_id: stockId,
+    company_name: compDisplayName,
+    company_value: ttmOpConvRateVal,
+    decimals: 1,
+    threshold_value: 60,
+    threshold_label: '60% 及格線',
+    target_bins: 9,
+  });
+
+  const dsoDist = buildMetricDistribution(indBench.peer_samples.dso ?? [], {
+    metric_key: 'dso',
+    label: '應收帳款天數 (DSO)',
+    unit: '天',
+    higher_is_better: false,
+    total_peers: indBench.peer_count,
+    company_stock_id: stockId,
+    company_name: compDisplayName,
+    company_value: ttmDsoVal,
+    decimals: 1,
+    target_bins: 8,
+  });
+
+  const dolDist = buildMetricDistribution(indBench.peer_samples.dol ?? [], {
+    metric_key: 'dol',
+    label: '營運槓桿 (DOL)',
+    unit: 'x',
+    higher_is_better: true,
+    total_peers: indBench.peer_count,
+    company_stock_id: stockId,
+    company_name: compDisplayName,
+    company_value: ttmDolVal,
+    decimals: 2,
+    target_bins: 8,
+  });
+
   const marginVsInd = estNetMargin - indBench.net_margin;
   const roeVsInd = estRoe - indBench.roe;
   const cfoVsInd = cfoRatio - indBench.cfo_ratio;
@@ -555,8 +691,8 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
   const checklist = [
     {
       id: 1,
-      title: '公司規模門檻與市值分布',
-      desc: '市值是否大於 200 億元，並於同產業市值分布中定位',
+      title: '公司規模、生命週期與估值基準',
+      desc: '市值是否 ≥ 200 億元，並依上市資歷對照 P/E 與 P/S 估值基準',
       passed: isLargeCap,
       detail: `目前市值 ${marketCapBillion.toFixed(1)} 億 (${isLargeCap ? '≥ 200 億' : '未達 200 億'}) · 同業均 ${marketCapDist.mean.toFixed(0)} 億 · 中位 ${marketCapDist.median.toFixed(0)} 億 (${marketCapDist.company_rank ? `第 ${marketCapDist.company_rank}/${marketCapDist.sample_count} 名 · PR ${marketCapDist.company_percentile}` : ''})`,
       chart_type: 'market_cap_distribution',
@@ -572,8 +708,8 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
     },
     {
       id: 2,
-      title: '獲利成長與營業利益爆發力',
-      desc: '當季毛利率/淨利率優於去年同期，且營業利益年增率 > 50%',
+      title: '獲利成長、增量品質與費用控管',
+      desc: '營收與營業利益成長動能，搭配 3 年滾動 5 項營運增量與毛利/費用控管',
       passed: revenueGrowthRate > 0 || latestOpYoy > 0,
       detail: `預估營收年增 ${(revenueGrowthRate * 100).toFixed(1)}% | 最新單季營益年增 ${latestOpYoy.toFixed(1)}% (${opGrowthStrong ? '成長爆發' : '穩健'})`,
       chart_type: 'revenue_growth_combo',
@@ -602,10 +738,10 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
     },
     {
       id: 4,
-      title: '現金流比率與含金量法則',
-      desc: 'CFO / NI >= 50% (達 100% 以上更佳) 且 FCF / NI >= 30%',
+      title: '現金流含金量與財務結構',
+      desc: 'CFO / NI 含金量分級、現金部位佔比 (10%~25%) 與負債比率 (< 60%)',
       passed: cfoRatio >= 50.0 && fcfRatio >= 30.0,
-      detail: `CFO / NI 為 ${cfoRatio.toFixed(0)}% (標準 ≥ 50%) | FCF / NI 為 ${fcfRatio.toFixed(0)}% (標準 ≥ 30%)`,
+      detail: `CFO / NI 為 ${cfoRatio.toFixed(0)}% (≥ 50% 合格 / > 100% 優秀) | FCF / NI 為 ${fcfRatio.toFixed(0)}%`,
       chart_type: 'cfo_ratio_line',
       chart_data: {
         labels: qLabels,
@@ -634,8 +770,8 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
     },
     {
       id: 6,
-      title: '盈餘品質 GAP 與會計警示防衛',
-      desc: 'GAP (NI - CFO) <= 0 且未持續擴大 (防範虛盈實虧與非現金操弄)',
+      title: '盈餘品質 GAP 與槓桿程度',
+      desc: 'GAP (NI - CFO) ≤ 0 控管，搭配營運 / 財務 / 總槓桿 (DOL / DFL / DTL) 與同業對照',
       passed: gapValue <= 0,
       detail: `GAP 最新數值 ${gapValue.toFixed(2)} 億 (${gapValue <= 0 ? '含金量高 (CFO ≥ NI)' : '注意 (淨利高於現金流)'})`,
       chart_type: 'gap_diff_bar',
@@ -649,8 +785,8 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
     },
     {
       id: 7,
-      title: '營運效率與現金轉換循環 (CCC)',
-      desc: 'CCC (DIO + DSO - DPO) 未持續惡化走高，營運資金回收順暢',
+      title: '商業模式 DSO 與營運週轉 (CCC)',
+      desc: '依 B2B (≤ 60~90天) / B2C (< 14天) 檢視應收天數，並追蹤 CCC 與週轉率',
       passed: cccDays <= (indBench.avg_ccc ?? 65.0) + 15.0,
       detail: `CCC ${cccDays.toFixed(1)} 天 (存貨 ${dioDays.toFixed(0)} + 應收 ${dsoDays.toFixed(0)} - 應付 ${dpoDays.toFixed(0)}) · 同業中位 ${(indBench.avg_ccc ?? 55.0).toFixed(0)} 天 / 均 ${(indBench.mean_ccc ?? 55.0).toFixed(0)} 天`,
       chart_type: 'ccc_timeline_line',
@@ -669,8 +805,8 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
     },
     {
       id: 8,
-      title: '公司治理與審計意見查核',
-      desc: '會計師查核意見為【無保留意見】，無修正式意見或重大財務隱憂',
+      title: '公司治理、審計意見與大股東籌碼',
+      desc: '會計師查核【無保留意見】搭配 TDCC >400 張大股東與散戶 12 週籌碼變化',
       passed: isUnqualified,
       detail: `會計師查核意見: 【${auditorOpinion}】(${isUnqualified ? '查核通過' : '有保留/地雷警訊'})`,
       chart_type: 'governance_radar',
@@ -685,11 +821,11 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
     },
     {
       id: 9,
-      title: valuationMode === 'PB' ? '評價安全邊際與盈虧比 (PB 淨值倍數)' : '評價安全邊際與盈虧比 (R/R Ratio)',
+      title: valuationMode === 'PB' ? '評價安全邊際與出場風控 (P/B)' : '評價安全邊際與出場風控 (R/R)',
       desc:
         valuationMode === 'PB'
-          ? '股價淨值比倍數法向上目標空間優於向下風險，且目前 P/B 處於合理區間'
-          : '本益比倍數法向上目標空間 ≥ 70%，向下風險空間 5%~10%，盈虧比優異',
+          ? 'P/B 淨值倍數上下檔比例，整合高點回撤 20% 停損、大股東出貨與向上空間 ≤ 5% 風控'
+          : 'P/E 倍數上下檔空間與盈虧比，整合高點回撤 20% 停損、大股東出貨與向上空間 ≤ 5% 風控',
       passed: bestRiskReward >= 1.5,
       detail: `盈虧比 ${bestRiskReward.toFixed(2)} | 上檔空間 ${upside >= 0 ? '+' : ''}${(upside * 100).toFixed(1)}% vs ${downside > 0 ? `下檔風險 -${(downside * 100).toFixed(1)}%` : `低於下限 +${(Math.abs(downside) * 100).toFixed(1)}% 安全墊`}`,
       chart_type: 'risk_reward_bar',
@@ -769,12 +905,36 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
       industry_market_cap_mean: indBench.mean_market_cap,
       industry_market_cap_median: indBench.avg_market_cap,
       cap_diff: roundTo(capVsInd, 1),
+      company_gross_margin: ttmGrossMarginVal,
+      industry_gross_margin_mean: indBench.spec_metrics.gross_margin.mean,
+      industry_gross_margin_median: indBench.spec_metrics.gross_margin.median,
+      company_op_expense_ratio: ttmOpExRatioVal,
+      industry_op_expense_ratio_mean: indBench.spec_metrics.op_expense_ratio.mean,
+      industry_op_expense_ratio_median: indBench.spec_metrics.op_expense_ratio.median,
+      company_rd_ratio: ttmRdRatioVal,
+      industry_rd_ratio_mean: indBench.spec_metrics.rd_ratio.mean,
+      industry_rd_ratio_median: indBench.spec_metrics.rd_ratio.median,
+      company_op_conversion_rate: ttmOpConvRateVal,
+      industry_op_conversion_rate_mean: indBench.spec_metrics.op_conversion_rate.mean,
+      industry_op_conversion_rate_median: indBench.spec_metrics.op_conversion_rate.median,
+      company_dso: ttmDsoVal,
+      industry_dso_mean: indBench.spec_metrics.dso.mean,
+      industry_dso_median: indBench.spec_metrics.dso.median,
+      company_dol: ttmDolVal,
+      industry_dol_mean: indBench.spec_metrics.dol.mean,
+      industry_dol_median: indBench.spec_metrics.dol.median,
       distributions: {
         net_margin: netMarginDist,
+        gross_margin: grossMarginDist,
+        op_expense_ratio: opExpenseRatioDist,
+        rd_ratio: rdRatioDist,
+        op_conversion_rate: opConvRateDist,
         roe: roeDist,
         cfo_ratio: cfoRatioDist,
         market_cap: marketCapDist,
         ccc: cccDist,
+        dso: dsoDist,
+        dol: dolDist,
       },
     },
     historical_series: histSeries,

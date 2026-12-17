@@ -2,6 +2,7 @@ import { evaluateFinancialCriteria } from './financialEvaluator.js';
 import { evaluateNormativeSpec } from './specAnalyzer.js';
 import {
   AnnualPriceRow,
+  CashDividendInfo,
   IncomeStatementRow,
   MonthlyRevenueRow,
   getAnnualPriceRange,
@@ -9,7 +10,7 @@ import {
   getEpsData,
   getImpliedEpsFromPe,
   getIncomeStatement,
-  getLatestCashDividend,
+  getLatestCashDividendInfo,
   getLatestRevenueMonth,
   getMonthlyRevenue,
   getNormalizedMopsQuarters,
@@ -21,11 +22,20 @@ import {
 } from './store.js';
 
 // 雙軌估值引擎常數：
-// - RR_THRESHOLD (2.0)：classifyStock 分類 Tier 1–3 的基準；全市場掃描預設篩選與 9 項檢核指標 #9 門檻為 1.5
+// - RR_THRESHOLD (1.5)：與 9 項財務檢核指標 #9 及市場掃描預設篩選門檻統一
 export const EPS_MIN_THRESHOLD = 0.1;
 export const PE_UPPER_LIMIT = 150;
 export const PB_UPPER_LIMIT = 12;
-export const RR_THRESHOLD = 2.0;
+export const RR_THRESHOLD = 1.5;
+export const MIN_DOWNSIDE_DENOM = 0.02;
+
+export interface QualityWarning {
+  code: string;
+  severity: 'danger' | 'warning' | 'info';
+  stage: string;
+  title: string;
+  detail: string;
+}
 
 class ValuationSkipError extends Error {}
 
@@ -226,6 +236,9 @@ function step2EstimateAnnualNetIncome(
   }
 
   const avgMargin = mean(validMargins);
+  if (!Number.isFinite(avgMargin) || avgMargin <= 0) {
+    throw new ValuationSkipError('平均稅後淨利率 <= 0，稅後淨利不可為負，本益比法不適用');
+  }
   const estNi = estAnnualRev * avgMargin;
   const estQNi = estNi / 4;
 
@@ -247,14 +260,14 @@ function step3EstimateEpsThisYear(
   if (sharesOutstanding <= 0) {
     throw new ValuationSkipError('股數異常（<= 0）');
   }
-  const kq = knownQuarterlyEps.length;
-  const uq = 4 - kq;
+  const kq = Math.min(4, Math.max(0, knownQuarterlyEps.length));
+  const uq = Math.max(0, 4 - kq);
 
   let eps: number;
   if (kq === 0) {
     eps = (estAnnualNi * 1000) / sharesOutstanding;
   } else {
-    const knownSum = knownQuarterlyEps.reduce((a, b) => a + b, 0);
+    const knownSum = knownQuarterlyEps.slice(0, 4).reduce((a, b) => a + b, 0);
     const estUnknown = ((estQuarterlyNi * 1000) / sharesOutstanding) * uq;
     eps = knownSum + estUnknown;
   }
@@ -265,24 +278,82 @@ function step3EstimateEpsThisYear(
   return eps;
 }
 
-function step4EstimateRevenueGrowth(monthlyRows: MonthlyRevenueRow[], nMonths = 6): number {
+export interface RevenueGrowthDetails {
+  growth_rate: number;
+  geo_mean_growth: number;
+  latest_month_yoy: number;
+  window_type: 'prior_year_6m' | 'recent_fallback';
+  window_label: string;
+  months_used: number;
+}
+
+function formatYmIdx(idx: number): string {
+  const y = Math.floor(idx / 12);
+  const m = (idx % 12) + 1;
+  return `${y}/${String(m).padStart(2, '0')}`;
+}
+
+function step4EstimateRevenueGrowthDetails(
+  monthlyRows: MonthlyRevenueRow[],
+  nMonths = 6
+): RevenueGrowthDetails {
   if (!monthlyRows.length) {
     throw new ValuationSkipError('無月營收年增率資料');
   }
-  const yoySeries = monthlyRows
-    .slice(0, nMonths)
-    .map((r) => r.rev_yoy_pct)
-    .filter((v) => Number.isFinite(v));
+  const sorted = [...monthlyRows].sort((a, b) =>
+    b.year !== a.year ? b.year - a.year : b.month - a.month
+  );
 
-  if (!yoySeries.length) {
+  const latest = sorted[0];
+  const latestYear = Number(latest.year);
+  const latestMonth = Math.min(12, Math.max(1, Number(latest.month)));
+  const latestYoyRaw = safeNumeric(latest.rev_yoy_pct, NaN);
+
+  const latestIdx = latestYear * 12 + (latestMonth - 1);
+  const priorEndIdx = latestIdx - 12;
+  const priorStartIdx = priorEndIdx - (nMonths - 1);
+
+  const priorWindowRows = sorted.filter((r) => {
+    const idx = Number(r.year) * 12 + (Number(r.month) - 1);
+    return idx >= priorStartIdx && idx <= priorEndIdx && Number.isFinite(r.rev_yoy_pct);
+  });
+
+  const minRequiredPrior = Math.min(3, nMonths);
+  let windowRows: MonthlyRevenueRow[];
+  let windowType: 'prior_year_6m' | 'recent_fallback';
+  let windowLabel: string;
+
+  if (priorWindowRows.length >= minRequiredPrior) {
+    windowRows = priorWindowRows;
+    windowType = 'prior_year_6m';
+    windowLabel = `去年同期 ${formatYmIdx(priorStartIdx)}–${formatYmIdx(priorEndIdx)}（${priorWindowRows.length} 個月）`;
+  } else {
+    windowRows = sorted.filter((r) => Number.isFinite(r.rev_yoy_pct)).slice(0, nMonths);
+    windowType = 'recent_fallback';
+    windowLabel = `近 ${windowRows.length} 個月營收（去年同期資料不足，改採近月）`;
+  }
+
+  if (!windowRows.length) {
     throw new ValuationSkipError('年增率資料不足');
   }
 
-  const yoyDecimal = yoySeries.map((v) => Math.max(-0.95, v / 100.0));
+  const yoyDecimal = windowRows.map((r) => Math.max(-0.95, Number(r.rev_yoy_pct) / 100.0));
   const product = yoyDecimal.reduce((acc, v) => acc * (1 + v), 1);
-  const geoMean = product >= 0 ? product ** (1 / yoyDecimal.length) - 1 : -1;
-  const latestYoy = yoyDecimal[0];
-  return Math.min(Number.isFinite(geoMean) ? geoMean : latestYoy, latestYoy);
+  const geoMeanRaw = product >= 0 ? product ** (1 / yoyDecimal.length) - 1 : -1;
+  const latestYoy = Number.isFinite(latestYoyRaw)
+    ? Math.max(-0.95, latestYoyRaw / 100.0)
+    : yoyDecimal[0];
+  const geoMean = Number.isFinite(geoMeanRaw) ? geoMeanRaw : latestYoy;
+  const growthRate = Math.min(geoMean, latestYoy);
+
+  return {
+    growth_rate: growthRate,
+    geo_mean_growth: geoMean,
+    latest_month_yoy: latestYoy,
+    window_type: windowType,
+    window_label: windowLabel,
+    months_used: windowRows.length,
+  };
 }
 
 function step5EstimateEpsNextYear(
@@ -433,10 +504,12 @@ function step8CalculateRiskReward(
   const downside = 1 - priceLower / ref;
 
   let rr: number;
-  if (downside > 0.001) {
-    rr = upside > 0 ? upside / downside : 0.0;
+  if (upside <= 0) {
+    rr = 0.0;
+  } else if (downside <= 0) {
+    rr = Math.abs(upside / Math.max(MIN_DOWNSIDE_DENOM, Math.abs(downside)));
   } else {
-    rr = upside > 0 ? Math.max(1.0, upside * 15.0) : 0.0;
+    rr = upside / downside;
   }
 
   return {
@@ -448,14 +521,13 @@ function step8CalculateRiskReward(
 }
 
 /**
- * 依據最佳盈虧比與財務評分產出 Tier 0–3 分級（與前端掃描篩選器一致）：
- * - Tier 0: 盈虧比 < RR_THRESHOLD (2.0)
+ * 依據最佳盈虧比與財務評分產出 Tier 0–3 分級（與 9 項檢核及掃描篩選器統一採用 1.5x）：
+ * - Tier 0: 盈虧比 < RR_THRESHOLD (1.5)
  * - Tier 1: ratio < 0.4（多項不符）
  * - Tier 2: ratio < 0.75（部分符合）
  * - Tier 3: ratio >= 0.75（幾乎符合）
- * 預設分母 totalCriteria = 7，對應 autoCalculateFinancialScore 的 7 項量化指標。
  */
-function classifyStock(riskReward: number, financialScore = 0, totalCriteria = 7) {
+function classifyStock(riskReward: number, financialScore = 0, totalCriteria = 9) {
   const ratio = totalCriteria > 0 ? financialScore / totalCriteria : 0;
   if (riskReward < RR_THRESHOLD) {
     return {
@@ -562,31 +634,188 @@ function buildCompanyHistory(
 function buildHistoricalEpsByYear(
   stockId: string,
   fallbackEps: number,
-  bwibbu: { implied_ttm_eps?: number } | null
+  bwibbu: { implied_ttm_eps?: number } | null,
+  currentTargetYear = new Date().getFullYear()
 ): Record<number, number> {
   const epsRows = getEpsData(stockId);
-  const yearSums = new Map<number, number>();
+  const yearBuckets = new Map<
+    number,
+    { sum: number; quarters: Set<number>; hasFullYearRow: boolean; fullYearEps: number }
+  >();
   for (const r of epsRows) {
     const wy = toWesternYear(r.year);
-    if (Number.isFinite(r.eps_basic)) {
-      if (r.is_full_year) {
-        yearSums.set(wy, r.eps_basic);
-      } else {
-        yearSums.set(wy, (yearSums.get(wy) ?? 0) + r.eps_basic);
-      }
+    if (!Number.isFinite(r.eps_basic)) continue;
+    const entry = yearBuckets.get(wy) ?? {
+      sum: 0,
+      quarters: new Set<number>(),
+      hasFullYearRow: false,
+      fullYearEps: 0,
+    };
+    if (r.is_full_year) {
+      entry.hasFullYearRow = true;
+      entry.fullYearEps = r.eps_basic;
+    } else if (!entry.quarters.has(r.quarter)) {
+      entry.quarters.add(r.quarter);
+      entry.sum += r.eps_basic;
     }
+    yearBuckets.set(wy, entry);
   }
   const epsByYear: Record<number, number> = {};
-  for (const [wy, total] of yearSums.entries()) {
+  for (const [wy, entry] of yearBuckets.entries()) {
+    if (wy === currentTargetYear) continue;
+    const isCompletePastYear = entry.hasFullYearRow || entry.quarters.size === 4;
+    if (!isCompletePastYear) continue;
+    const total = entry.hasFullYearRow ? entry.fullYearEps : entry.sum;
     if (total > 0) epsByYear[wy] = roundTo(total, 2);
   }
   if (Object.keys(epsByYear).length === 0) {
     const ttm = bwibbu?.implied_ttm_eps ?? fallbackEps;
     if (Number.isFinite(ttm) && ttm > 0) {
-      epsByYear[new Date().getFullYear() - 1] = roundTo(ttm * 0.9, 2);
+      epsByYear[currentTargetYear - 1] = roundTo(ttm * 0.9, 2);
     }
   }
   return epsByYear;
+}
+
+function evaluateStep61GrowthDiagnostics(
+  peGrowth: number | undefined,
+  epsGrowth: number | undefined
+): { status: 'normal' | 'warning' | 'insufficient'; note: string; warning?: QualityWarning } {
+  if (peGrowth === undefined || epsGrowth === undefined || !Number.isFinite(peGrowth) || !Number.isFinite(epsGrowth)) {
+    return { status: 'insufficient', note: '歷史年度不足兩年，無法比對 P/E 與 EPS 成長合理性' };
+  }
+  const pePct = (peGrowth * 100).toFixed(1);
+  const epsPct = (epsGrowth * 100).toFixed(1);
+  if (peGrowth > 0.5 && epsGrowth <= 0.05) {
+    return {
+      status: 'warning',
+      note: `P/E 擴張 ${pePct}% 明顯高於 EPS 成長 ${epsPct}%，須留意估值推升過快風險`,
+      warning: {
+        code: 'PE_EXPANSION_DIVERGENCE',
+        severity: 'warning',
+        stage: 'Step 6.1',
+        title: '本益比擴張與 EPS 成長背離',
+        detail: `今年 P/E 上緣年變動 ${pePct}%，但同期 EPS 成長僅 ${epsPct}%，股價空間可能受本益比膨脹驅動`,
+      },
+    };
+  }
+  if (Math.abs(peGrowth) > 0.8 || Math.abs(epsGrowth) > 1.5) {
+    return {
+      status: 'warning',
+      note: `單年 P/E 變動 ${pePct}% 或 EPS 變動 ${epsPct}% 振幅劇烈，請複核一次性損益影響`,
+      warning: {
+        code: 'PE_EXTREME_JUMP',
+        severity: 'warning',
+        stage: 'Step 6.1',
+        title: '本益比／EPS 單年變動劇烈',
+        detail: `最近年度 P/E 變動 ${pePct}%、EPS 變動 ${epsPct}%，數值跳動幅度較大`,
+      },
+    };
+  }
+  return {
+    status: 'normal',
+    note: `P/E 年變動 ${pePct}% vs. EPS 成長 ${epsPct}%（動能對稱性正常）`,
+  };
+}
+
+function collectQualityWarnings(params: {
+  company: ReturnType<typeof store.companies.get>;
+  sharesOutstanding: number;
+  mopsDesc: ReturnType<typeof getNormalizedMopsQuarters>;
+  divInfo: CashDividendInfo | null;
+  cashDivUsed: number;
+  growthWindowType?: 'prior_year_6m' | 'recent_fallback';
+  growthWindowLabel?: string;
+  step61Warning?: QualityWarning;
+}): QualityWarning[] {
+  const warnings: QualityWarning[] = [];
+  const { company, sharesOutstanding, mopsDesc, divInfo, cashDivUsed, growthWindowType, growthWindowLabel, step61Warning } =
+    params;
+
+  const prefShares = Number(company?.preferred_shares ?? 0);
+  if (prefShares > 0) {
+    const ratioPct = sharesOutstanding > 0 ? ((prefShares / sharesOutstanding) * 100).toFixed(2) : '—';
+    warnings.push({
+      code: 'PREFERRED_SHARES',
+      severity: 'warning',
+      stage: 'Step 3',
+      title: '存在特別股股本稀釋考量',
+      detail: `該公司流通在外含特別股 ${(prefShares / 1e4).toLocaleString()} 萬股（約佔普通股 ${ratioPct}%），計算普通股可分配盈餘時須額外留意特別股股息扣除`,
+    });
+  }
+
+  const realMops = mopsDesc.find((r) => !r.is_estimated);
+  if (realMops) {
+    const ni = Number(realMops.standalone_net_income ?? 0);
+    const cfo = Number(realMops.standalone_cfo ?? 0);
+    if (ni > 0 && cfo < 0) {
+      warnings.push({
+        code: 'NEGATIVE_CFO',
+        severity: 'danger',
+        stage: '盈餘品質',
+        title: '營業現金流為負數（CFO < 0）',
+        detail: `${realMops.year}Q${realMops.quarter} 單季稅後淨利為正但營業現金流為負，帳面獲利缺乏現金流支撐`,
+      });
+    } else if (ni > 0 && cfo / ni < 0.8) {
+      const pct = ((cfo / ni) * 100).toFixed(0);
+      warnings.push({
+        code: 'LOW_CFO_RATIO',
+        severity: 'warning',
+        stage: '盈餘品質',
+        title: `盈餘含金量偏低（CFO / 淨利 = ${pct}%）`,
+        detail: `${realMops.year}Q${realMops.quarter} 營業現金流對稅後淨利比率低於 80%，應檢視應收帳款或存貨變動`,
+      });
+    }
+    if (Number(realMops.is_unqualified_opinion ?? 1) === 0) {
+      warnings.push({
+        code: 'QUALIFIED_AUDIT_OPINION',
+        severity: 'danger',
+        stage: '公司治理',
+        title: `會計師查核意見：${realMops.auditor_opinion || '非無保留意見'}`,
+        detail: `${realMops.year}Q${realMops.quarter} 財報非無保留意見，財報可信度具重大警示`,
+      });
+    }
+  }
+
+  if (step61Warning) {
+    warnings.push(step61Warning);
+  }
+
+  if (divInfo) {
+    if (divInfo.is_already_ex_div && cashDivUsed === 0) {
+      warnings.push({
+        code: 'ALREADY_EX_DIVIDEND',
+        severity: 'info',
+        stage: 'Step 8',
+        title: '已除息年度免重複扣息',
+        detail: divInfo.dividend_status_label,
+      });
+    } else if (
+      divInfo.bwibbu_implied_div !== null &&
+      divInfo.raw_cash_div > 0 &&
+      divInfo.bwibbu_implied_div > divInfo.raw_cash_div * 1.4
+    ) {
+      warnings.push({
+        code: 'PARTIAL_DIVIDEND_SNAPSHOT',
+        severity: 'info',
+        stage: 'Step 8',
+        title: '單期股利可能低於全年實發水準',
+        detail: `現金股利快取彙總為 ${divInfo.raw_cash_div.toFixed(2)} 元（${divInfo.period_count} 期），但依收盤殖利率反推年股利約 ${divInfo.bwibbu_implied_div.toFixed(2)} 元，若屬季配／半年配請留意各期資料完整性`,
+      });
+    }
+  }
+
+  if (growthWindowType === 'recent_fallback' && growthWindowLabel) {
+    warnings.push({
+      code: 'REVENUE_WINDOW_FALLBACK',
+      severity: 'info',
+      stage: 'Step 4',
+      title: '去年同期 6 個月營收不足',
+      detail: growthWindowLabel,
+    });
+  }
+
+  return warnings;
 }
 
 function runPbValuationModel(opts: {
@@ -594,6 +823,7 @@ function runPbValuationModel(opts: {
   coInd: string;
   priceNow: number;
   cashDiv: number;
+  divInfo: CashDividendInfo | null;
   sharesOutstanding: number;
   monthlyRows: MonthlyRevenueRow[];
   incomeRows: IncomeStatementRow[];
@@ -615,6 +845,7 @@ function runPbValuationModel(opts: {
     coInd,
     priceNow,
     cashDiv,
+    divInfo,
     sharesOutstanding,
     monthlyRows,
     incomeRows,
@@ -626,6 +857,7 @@ function runPbValuationModel(opts: {
     multiplierScaleOverride,
   } = opts;
 
+  const company = store.companies.get(stockId);
   const result: Record<string, unknown> = {
     stock_id: stockId,
     status: '完成',
@@ -633,6 +865,14 @@ function runPbValuationModel(opts: {
     valuation_mode_label: '股價淨值比 (P/B) 估值模式',
     shares_outstanding: sharesOutstanding,
     cash_div: cashDiv,
+    raw_cash_div: divInfo?.raw_cash_div ?? cashDiv,
+    dividend_year: divInfo?.dividend_year ?? '',
+    dividend_period_count: divInfo?.period_count ?? 0,
+    ex_div_date: divInfo?.ex_div_date ?? '',
+    actual_ex_div_date: divInfo?.actual_ex_div_date ?? '',
+    is_already_ex_div: divInfo?.is_already_ex_div ?? false,
+    dividend_status: divInfo?.dividend_status ?? (cashDiv > 0 ? 'active' : 'none'),
+    dividend_status_label: divInfo?.dividend_status_label ?? '',
     price_current: priceNow,
     company_history: buildCompanyHistory(stockId, sharesOutstanding),
   };
@@ -679,7 +919,9 @@ function runPbValuationModel(opts: {
       revEst = null;
     }
   }
+  const targetYear = revEst?.latest_year ?? (sortedMonthly[0]?.year || new Date().getFullYear());
   result.est_annual_revenue = revEst?.est_annual_revenue ?? 0;
+  result.revenue_latest_year = targetYear;
   result.revenue_latest_ym = revEst?.latest_ym ?? (sortedMonthly[0]?.data_ym || '');
   result.revenue_latest_month = revEst?.latest_month ?? (sortedMonthly[0]?.month || 0);
   result.revenue_ytd = revEst?.ytd_revenue ?? 0;
@@ -712,9 +954,11 @@ function runPbValuationModel(opts: {
   if (!Number.isFinite(epsCy)) epsCy = 0;
 
   let growthRate = 0;
-  if (monthlyRows.length > 0) {
+  let growthDetails: RevenueGrowthDetails | null = null;
+  if (sortedMonthly.length > 0) {
     try {
-      growthRate = step4EstimateRevenueGrowth(monthlyRows, 6);
+      growthDetails = step4EstimateRevenueGrowthDetails(sortedMonthly, 6);
+      growthRate = growthDetails.growth_rate;
     } catch {
       growthRate = 0;
     }
@@ -742,17 +986,24 @@ function runPbValuationModel(opts: {
   result.eps_this_year = roundTo(epsCy, 2);
   result.eps_next_year = roundTo(epsCy * (1 + Math.max(-0.2, Math.min(0.25, growthRate || bvpsGrowth))), 2);
   result.revenue_growth_rate = growthRate;
+  result.geo_mean_growth = growthDetails?.geo_mean_growth ?? growthRate;
+  result.latest_month_yoy = growthDetails?.latest_month_yoy ?? growthRate;
+  result.growth_window_type = growthDetails?.window_type ?? 'recent_fallback';
+  result.growth_window_label = growthDetails?.window_label ?? '無月營收資料';
+  result.growth_months_used = growthDetails?.months_used ?? 0;
   result.avg_net_margin = null;
   result.est_annual_net_income = (epsCy * sharesOutstanding) / 1000;
+  result.est_annual_net_income_adjusted = result.est_annual_net_income;
   result.est_next_net_income = (Number(result.eps_next_year) * sharesOutstanding) / 1000;
   result.quarters_used = incomeRows.length;
   result.margin_source = 'pb_valuation_mode';
   result.known_quarters = incomeRows.length;
+  result.known_quarters_source = 'none';
   result.nav_next_year = roundTo(navNextYear, 2);
   result.bvps_growth_rate = roundTo(bvpsGrowth, 4);
 
   // Historical PB range using annual prices + balance sheet / equity-implied BPS
-  const epsByYear = buildHistoricalEpsByYear(stockId, epsCy, bwibbu);
+  const epsByYear = buildHistoricalEpsByYear(stockId, epsCy, bwibbu, targetYear);
   const currentYear = new Date().getFullYear();
   const bsList = store.balanceSheets.get(stockId) ?? [];
   const sortedPrices = [...priceRows]
@@ -801,7 +1052,7 @@ function runPbValuationModel(opts: {
     const indBench = getDynamicIndustryBenchmark(coInd);
     const refPb = Math.max(0.6, indBench.avg_pb || pbCurrent || 1.3);
     pbRows.push({
-      year: currentYear,
+      year: targetYear,
       nav_per_share: roundTo(navCurrent, 2),
       eps: epsCy > 0 ? roundTo(epsCy, 2) : null,
       price_high: roundTo(navCurrent * Math.max(pbCurrent * 1.15, refPb * 1.25), 2),
@@ -867,17 +1118,16 @@ function runPbValuationModel(opts: {
   result.rr_conservative = rrCon;
   result.rr_static_pe = rrSta;
 
+  const winningScenario: 'conservative' | 'static_pe' =
+    rrSta.risk_reward > rrCon.risk_reward ? 'static_pe' : 'conservative';
+  const winRr = winningScenario === 'static_pe' ? rrSta : rrCon;
   const bestRr = Math.max(rrCon.risk_reward, rrSta.risk_reward);
   result.best_risk_reward = bestRr;
+  result.winning_scenario = winningScenario;
+  result.rr_winning = winRr;
 
-  const finScore =
-    financialScoreOverride !== undefined && financialScoreOverride !== null
-      ? financialScoreOverride
-      : autoCalculateFinancialScore(monthlyRows, bwibbu, epsCy, growthRate, cashDiv);
-  result.financial_score = finScore;
-  result.classification = classifyStock(bestRr, finScore);
-
-  result.financial_evaluation = evaluateFinancialCriteria({
+  const autoFinScore = autoCalculateFinancialScore(sortedMonthly, bwibbu, epsCy, growthRate, cashDiv);
+  const fe = evaluateFinancialCriteria({
     stockId,
     industryCode: coInd,
     priceCurrent: priceNow,
@@ -885,30 +1135,52 @@ function runPbValuationModel(opts: {
     epsThisYear: epsCy,
     revenueGrowthRate: growthRate,
     bestRiskReward: bestRr,
-    upside: rrCon.upside,
-    downside: rrCon.downside,
+    upside: winRr.upside,
+    downside: winRr.downside,
     bwibbu: bwibbu ?? {},
     avgNetMargin: null,
     valuationMode: 'PB',
   });
+  result.financial_evaluation = fe;
+
+  const hasOverrideScore = financialScoreOverride !== undefined && financialScoreOverride !== null;
+  const fePassed = typeof fe.passed_checklist_count === 'number' ? fe.passed_checklist_count : autoFinScore;
+  const feTotal =
+    typeof fe.total_checklist_count === 'number' && fe.total_checklist_count > 0 ? fe.total_checklist_count : 9;
+  const finScore = hasOverrideScore ? financialScoreOverride! : fePassed;
+  result.financial_score = finScore;
+  result.financial_total_criteria = feTotal;
+  result.classification = classifyStock(bestRr, finScore, feTotal);
 
   const mopsDescPb = [...getNormalizedMopsQuarters(stockId)].sort((a, b) =>
     b.year !== a.year ? b.year - a.year : b.quarter - a.quarter
   );
   result.spec_evaluation = evaluateNormativeSpec({
     stockId,
-    company: store.companies.get(stockId) ?? null,
+    company: company ?? null,
     mopsQuartersDesc: mopsDescPb,
     priceCurrent: priceNow,
     sharesOutstanding,
     annualPrices: priceRows,
     bwibbu: bwibbu ?? null,
     estAnnualRevenueK: typeof result.est_annual_revenue === 'number' ? result.est_annual_revenue : null,
-    upsideDecimal: rrCon.upside,
+    upsideDecimal: winRr.upside,
     shareholding: store.shareholding.get(stockId) ?? null,
     indBench: getDynamicIndustryBenchmark(coInd),
     valuationMode: 'PB',
   });
+
+  const qualityWarnings = collectQualityWarnings({
+    company,
+    sharesOutstanding,
+    mopsDesc: mopsDescPb,
+    divInfo,
+    cashDivUsed: cashDiv,
+    growthWindowType: growthDetails?.window_type,
+    growthWindowLabel: growthDetails?.window_label,
+  });
+  result.quality_warnings = qualityWarnings;
+  result.warnings_count = qualityWarnings.filter((w) => w.severity !== 'info').length;
 
   return result;
 }
@@ -933,7 +1205,6 @@ export interface PeValuationOptions {
 
 export function peValuation(opts: PeValuationOptions): Record<string, unknown> {
   const stockId = String(opts.stock_id || '').trim();
-  const knownQuarterlyEps = opts.known_quarterly_eps ?? [];
   const nQuarters = opts.n_quarters ?? 4;
   const nMonths = opts.n_months ?? 6;
   const allowPbMode = opts.allow_pb_mode !== false;
@@ -960,11 +1231,24 @@ export function peValuation(opts: PeValuationOptions): Record<string, unknown> {
     }
     result.shares_outstanding = sharesOutstanding;
 
-    const cashDiv =
-      opts.cash_div !== undefined && opts.cash_div !== null
-        ? opts.cash_div
-        : getLatestCashDividend(stockId);
+    const divInfo = getLatestCashDividendInfo(stockId);
+    const hasManualCashDiv = opts.cash_div !== undefined && opts.cash_div !== null;
+    const cashDiv = hasManualCashDiv ? opts.cash_div! : divInfo.cash_div;
     result.cash_div = cashDiv;
+    result.raw_cash_div = hasManualCashDiv ? cashDiv : divInfo.raw_cash_div;
+    result.dividend_year = divInfo.dividend_year;
+    result.dividend_period_count = divInfo.period_count;
+    result.ex_div_date = divInfo.ex_div_date;
+    result.actual_ex_div_date = divInfo.actual_ex_div_date;
+    result.is_already_ex_div = hasManualCashDiv ? false : divInfo.is_already_ex_div;
+    result.dividend_status = hasManualCashDiv
+      ? cashDiv > 0
+        ? 'active'
+        : 'none'
+      : divInfo.dividend_status;
+    result.dividend_status_label = hasManualCashDiv
+      ? `手動指定股利 ${cashDiv.toFixed(2)} 元`
+      : divInfo.dividend_status_label;
 
     const peRow = getPeRatio(stockId);
     const priceNow = Number(peRow?.close_price ?? bwibbu?.close_price ?? 0);
@@ -984,6 +1268,7 @@ export function peValuation(opts: PeValuationOptions): Record<string, unknown> {
         coInd,
         priceNow,
         cashDiv,
+        divInfo: hasManualCashDiv ? null : divInfo,
         sharesOutstanding,
         monthlyRows,
         incomeRows,
@@ -1003,10 +1288,12 @@ export function peValuation(opts: PeValuationOptions): Record<string, unknown> {
       b.year !== a.year ? b.year - a.year : b.month - a.month
     );
 
-    // Step 1 (Stock-specific latest month + Seasonality-adjusted annual revenue)
+    // Step 1 (Stock-specific latest year/month + Seasonality-adjusted annual revenue)
     const revEst = step1EstimateFullYearRevenue(sortedMonthly);
     const estRev = revEst.est_annual_revenue;
+    const targetYear = revEst.latest_year;
     result.est_annual_revenue = estRev;
+    result.revenue_latest_year = targetYear;
     result.revenue_latest_ym = revEst.latest_ym;
     result.revenue_latest_month = revEst.latest_month;
     result.revenue_ytd = revEst.ytd_revenue;
@@ -1021,7 +1308,29 @@ export function peValuation(opts: PeValuationOptions): Record<string, unknown> {
       rev_mom_pct: r.rev_mom_pct ?? 0,
     }));
 
-    // Step 2 & 3
+    // Step 3 known quarters: auto-extract targetYear quarters when omitted
+    let knownQuarterlyEps: number[];
+    let knownQuartersSource: 'manual' | 'auto_income' | 'none';
+    if (Array.isArray(opts.known_quarterly_eps)) {
+      knownQuarterlyEps = opts.known_quarterly_eps.filter((v) => Number.isFinite(v)).slice(0, 4);
+      knownQuartersSource = knownQuarterlyEps.length > 0 ? 'manual' : 'none';
+    } else {
+      const byQ = new Map<number, number>();
+      const sameYearRows = incomeRows
+        .filter((r) => toWesternYear(r.year) === targetYear && Number.isFinite(r.eps_basic))
+        .sort((a, b) => a.quarter - b.quarter);
+      for (const r of sameYearRows) {
+        if (r.quarter >= 1 && r.quarter <= 4 && !byQ.has(r.quarter)) {
+          byQ.set(r.quarter, r.eps_basic);
+        }
+      }
+      knownQuarterlyEps = Array.from(byQ.entries())
+        .sort((a, b) => a[0] - b[0])
+        .map(([, eps]) => eps);
+      knownQuartersSource = knownQuarterlyEps.length > 0 ? 'auto_income' : 'none';
+    }
+
+    // Step 2 & 3 (Strict loss guard: never let BWIBBU fallback rescue negative income statements)
     let epsCy: number;
     let estAnnualNiForNy: number;
     const marginOverride =
@@ -1032,40 +1341,36 @@ export function peValuation(opts: PeValuationOptions): Record<string, unknown> {
         : null;
 
     if (marginOverride !== null && estRev > 0) {
-      estAnnualNiForNy = estRev * marginOverride;
-      const estQuarterlyNi = estAnnualNiForNy / 4;
+      const estAnnualNiBase = estRev * marginOverride;
+      const estQuarterlyNi = estAnnualNiBase / 4;
       result.avg_net_margin = marginOverride;
-      result.est_annual_net_income = estAnnualNiForNy;
+      result.est_annual_net_income = estAnnualNiBase;
       result.quarters_used = incomeRows.length || 4;
       result.margin_source = 'scenario_override';
       epsCy = step3EstimateEpsThisYear(
-        estAnnualNiForNy,
+        estAnnualNiBase,
         sharesOutstanding,
         knownQuarterlyEps,
         estQuarterlyNi
       );
+      estAnnualNiForNy =
+        knownQuarterlyEps.length > 0 ? (epsCy * sharesOutstanding) / 1000 : estAnnualNiBase;
     } else if (incomeRows.length > 0) {
-      try {
-        const niEst = step2EstimateAnnualNetIncome(incomeRows, estRev, nQuarters);
-        result.avg_net_margin = niEst.avg_net_margin;
-        result.est_annual_net_income = niEst.est_annual_net_income;
-        result.quarters_used = niEst.quarters_used;
-        result.margin_source = 'income_statement';
-        epsCy = step3EstimateEpsThisYear(
-          niEst.est_annual_net_income,
-          sharesOutstanding,
-          knownQuarterlyEps,
-          niEst.est_quarterly_net_income
-        );
-        estAnnualNiForNy = niEst.est_annual_net_income;
-      } catch {
-        epsCy = epsFallback(knownQuarterlyEps, bwibbu);
-        estAnnualNiForNy = (epsCy * sharesOutstanding) / 1000;
-        result.avg_net_margin = null;
-        result.est_annual_net_income = estAnnualNiForNy;
-        result.quarters_used = 0;
-        result.margin_source = 'bwibbu_fallback';
-      }
+      const niEst = step2EstimateAnnualNetIncome(incomeRows, estRev, nQuarters);
+      result.avg_net_margin = niEst.avg_net_margin;
+      result.est_annual_net_income = niEst.est_annual_net_income;
+      result.quarters_used = niEst.quarters_used;
+      result.margin_source = 'income_statement';
+      epsCy = step3EstimateEpsThisYear(
+        niEst.est_annual_net_income,
+        sharesOutstanding,
+        knownQuarterlyEps,
+        niEst.est_quarterly_net_income
+      );
+      estAnnualNiForNy =
+        knownQuarterlyEps.length > 0
+          ? (epsCy * sharesOutstanding) / 1000
+          : niEst.est_annual_net_income;
     } else {
       epsCy = epsFallback(knownQuarterlyEps, bwibbu);
       estAnnualNiForNy = (epsCy * sharesOutstanding) / 1000;
@@ -1075,40 +1380,54 @@ export function peValuation(opts: PeValuationOptions): Record<string, unknown> {
       result.margin_source = 'bwibbu_fallback';
     }
 
+    result.est_annual_net_income_adjusted = estAnnualNiForNy;
     result.eps_this_year = epsCy;
     result.known_quarters = knownQuarterlyEps.length;
+    result.known_quarters_eps = knownQuarterlyEps;
+    result.known_quarters_source = knownQuartersSource;
 
     // Step 4 & 5
-    const growth =
+    const growthDetails = step4EstimateRevenueGrowthDetails(sortedMonthly, nMonths);
+    const hasGrowthOverride =
       opts.growth_rate_override !== undefined &&
       opts.growth_rate_override !== null &&
-      Number.isFinite(opts.growth_rate_override)
-        ? Math.max(-0.5, Math.min(1.5, opts.growth_rate_override))
-        : step4EstimateRevenueGrowth(sortedMonthly, nMonths);
+      Number.isFinite(opts.growth_rate_override);
+    const growth = hasGrowthOverride
+      ? Math.max(-0.5, Math.min(1.5, opts.growth_rate_override!))
+      : growthDetails.growth_rate;
     result.revenue_growth_rate = growth;
-    result.growth_months_used = sortedMonthly.slice(0, nMonths).filter((r) => Number.isFinite(r.rev_yoy_pct)).length;
+    result.geo_mean_growth = growthDetails.geo_mean_growth;
+    result.latest_month_yoy = growthDetails.latest_month_yoy;
+    result.growth_window_type = growthDetails.window_type;
+    result.growth_window_label = growthDetails.window_label;
+    result.growth_months_used = growthDetails.months_used;
 
     const ny = step5EstimateEpsNextYear(estAnnualNiForNy, sharesOutstanding, growth);
     result.eps_next_year = ny.est_next_eps;
     result.est_next_net_income = ny.est_next_net_income;
 
-    // Historical EPS
-    const epsByYear: Record<number, number> = opts.eps_by_year
-      ? { ...opts.eps_by_year }
-      : buildHistoricalEpsByYear(stockId, epsCy, bwibbu);
+    // Historical EPS (past years require complete 4Q or full-year flag; ROC keys normalized)
+    let epsByYear: Record<number, number>;
+    if (opts.eps_by_year) {
+      epsByYear = {};
+      for (const [k, v] of Object.entries(opts.eps_by_year)) {
+        const wy = toWesternYear(k);
+        const num = Number(v);
+        if (Number.isFinite(num) && num > 0) epsByYear[wy] = num;
+      }
+    } else {
+      epsByYear = buildHistoricalEpsByYear(stockId, epsCy, bwibbu, targetYear);
+    }
 
-    const finScore =
-      opts.financial_score !== undefined && opts.financial_score !== null
-        ? opts.financial_score
-        : autoCalculateFinancialScore(monthlyRows, bwibbu, epsCy, growth, cashDiv);
-    result.financial_score = finScore;
-
-    // Step 6
-    const epsFull = { ...epsByYear, [new Date().getFullYear()]: epsCy };
+    // Step 6 (retain current estimated year targetYear per confirmed rule)
+    const epsFull = { ...epsByYear, [targetYear]: epsCy };
     const peBuilt = step6BuildPeRange(priceRows, epsFull, priceNow);
     result.pe_table = peBuilt.rows;
     if (peBuilt.peGrowth !== undefined) result.pe_growth = peBuilt.peGrowth;
     if (peBuilt.epsGrowth !== undefined) result.eps_growth = peBuilt.epsGrowth;
+    const step61 = evaluateStep61GrowthDiagnostics(peBuilt.peGrowth, peBuilt.epsGrowth);
+    result.pe_eps_growth_status = step61.status;
+    result.pe_eps_growth_note = step61.note;
 
     // Step 7
     const multScale =
@@ -1156,12 +1475,16 @@ export function peValuation(opts: PeValuationOptions): Record<string, unknown> {
     result.rr_conservative = rrCon;
     result.rr_static_pe = rrSta;
 
+    const winningScenario: 'conservative' | 'static_pe' =
+      rrSta.risk_reward > rrCon.risk_reward ? 'static_pe' : 'conservative';
+    const winRr = winningScenario === 'static_pe' ? rrSta : rrCon;
     const bestRr = Math.max(rrCon.risk_reward, rrSta.risk_reward);
     result.best_risk_reward = bestRr;
+    result.winning_scenario = winningScenario;
+    result.rr_winning = winRr;
 
-    result.classification = classifyStock(bestRr, finScore);
-
-    result.financial_evaluation = evaluateFinancialCriteria({
+    const autoFinScore = autoCalculateFinancialScore(sortedMonthly, bwibbu, epsCy, growth, cashDiv);
+    const fe = evaluateFinancialCriteria({
       stockId,
       industryCode: coInd,
       priceCurrent: priceNow,
@@ -1169,12 +1492,22 @@ export function peValuation(opts: PeValuationOptions): Record<string, unknown> {
       epsThisYear: epsCy,
       revenueGrowthRate: growth,
       bestRiskReward: bestRr,
-      upside: rrCon.upside,
-      downside: rrCon.downside,
+      upside: winRr.upside,
+      downside: winRr.downside,
       bwibbu: bwibbu ?? {},
       avgNetMargin: typeof result.avg_net_margin === 'number' ? result.avg_net_margin : null,
       valuationMode: 'PE',
     });
+    result.financial_evaluation = fe;
+
+    const hasOverrideScore = opts.financial_score !== undefined && opts.financial_score !== null;
+    const fePassed = typeof fe.passed_checklist_count === 'number' ? fe.passed_checklist_count : autoFinScore;
+    const feTotal =
+      typeof fe.total_checklist_count === 'number' && fe.total_checklist_count > 0 ? fe.total_checklist_count : 9;
+    const finScore = hasOverrideScore ? opts.financial_score! : fePassed;
+    result.financial_score = finScore;
+    result.financial_total_criteria = feTotal;
+    result.classification = classifyStock(bestRr, finScore, feTotal);
 
     const mopsDescPe = [...getNormalizedMopsQuarters(stockId)].sort((a, b) =>
       b.year !== a.year ? b.year - a.year : b.quarter - a.quarter
@@ -1188,11 +1521,24 @@ export function peValuation(opts: PeValuationOptions): Record<string, unknown> {
       annualPrices: priceRows,
       bwibbu: bwibbu ?? null,
       estAnnualRevenueK: typeof result.est_annual_revenue === 'number' ? result.est_annual_revenue : null,
-      upsideDecimal: rrCon.upside,
+      upsideDecimal: winRr.upside,
       shareholding: store.shareholding.get(stockId) ?? null,
       indBench: getDynamicIndustryBenchmark(coInd),
       valuationMode: 'PE',
     });
+
+    const qualityWarnings = collectQualityWarnings({
+      company,
+      sharesOutstanding,
+      mopsDesc: mopsDescPe,
+      divInfo: hasManualCashDiv ? null : divInfo,
+      cashDivUsed: cashDiv,
+      growthWindowType: growthDetails.window_type,
+      growthWindowLabel: growthDetails.window_label,
+      step61Warning: step61.warning,
+    });
+    result.quality_warnings = qualityWarnings;
+    result.warnings_count = qualityWarnings.filter((w) => w.severity !== 'info').length;
   } catch (err) {
     if (err instanceof ValuationSkipError) {
       result.status = '跳過';

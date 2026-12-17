@@ -79,9 +79,28 @@ test('evaluateFinancialCriteria builds 9 criteria, DuPont identity, and dynamic 
   assert.ok(dupont.asset_turnover > 0);
   assert.ok(dupont.equity_multiplier >= 1);
 
-  const indComp = fe.industry_comparison as { industry_code: string; peer_count: number };
+  const indComp = fe.industry_comparison as {
+    industry_code: string;
+    peer_count: number;
+    distributions: Record<string, unknown>;
+  };
   assert.equal(indComp.industry_code, '24');
   assert.ok(indComp.peer_count > 0);
+  for (const key of [
+    'net_margin',
+    'gross_margin',
+    'op_expense_ratio',
+    'rd_ratio',
+    'op_conversion_rate',
+    'roe',
+    'cfo_ratio',
+    'market_cap',
+    'ccc',
+    'dso',
+    'dol',
+  ]) {
+    assert.ok(indComp.distributions[key], `distribution ${key} should exist`);
+  }
 });
 
 test('parseMopsIxbmlHtml parses Q2 single-quarter IS and YTD cash flows accurately', () => {

@@ -107,7 +107,21 @@ export interface DividendRow {
   stock_div_earnings: number;
   net_income: number;
   ex_div_date: string;
+  actual_ex_div_date?: string;
   updated_at?: string;
+}
+
+export interface CashDividendInfo {
+  cash_div: number;
+  raw_cash_div: number;
+  dividend_year: string;
+  period_count: number;
+  ex_div_date: string;
+  actual_ex_div_date: string;
+  is_already_ex_div: boolean;
+  dividend_status: 'active' | 'already_ex_div' | 'none';
+  dividend_status_label: string;
+  bwibbu_implied_div: number | null;
 }
 
 export interface MopsReportRow {
@@ -663,7 +677,7 @@ class MemoryStore {
         this.dividends.set(sid, list);
       }
       for (const list of this.dividends.values()) {
-        list.sort((a, b) => String(b.dividend_year).localeCompare(String(a.dividend_year)));
+        list.sort(compareDividendRowsDesc);
       }
 
       for (const r of raw.mops_financial_reports) {
@@ -1057,7 +1071,7 @@ export function getIncomeStatement(stockId: string): IncomeStatementRow[] {
   const normalizedMops = getNormalizedMopsQuarters(sid);
   if (normalizedMops.length > 0) {
     const desc = [...normalizedMops].sort((a, b) => (b.year !== a.year ? b.year - a.year : b.quarter - a.quarter));
-    return desc.slice(0, 8).map((r) => ({
+    return desc.slice(0, 16).map((r) => ({
       stock_id: r.stock_id,
       year: r.year,
       quarter: r.quarter,
@@ -1079,7 +1093,7 @@ export function getEpsData(stockId: string): { stock_id: string; year: number; q
     const fullYearQ4Years = new Set(normalizedMops.filter((r) => r.is_full_year_q4).map((r) => r.year));
     const desc = [...normalizedMops].sort((a, b) => (b.year !== a.year ? b.year - a.year : b.quarter - a.quarter));
     const out: { stock_id: string; year: number; quarter: number; eps_basic: number; year_western: number; is_full_year?: boolean }[] = [];
-    for (const r of desc.slice(0, 12)) {
+    for (const r of desc.slice(0, 24)) {
       if (fullYearQ4Years.has(r.year)) {
         if (r.is_full_year_q4) {
           out.push({
@@ -1169,6 +1183,12 @@ export interface DynamicBenchmarkResult extends IndustryBenchmark {
     cfo_ratio: PeerSample[];
     market_cap: PeerSample[];
     ccc: PeerSample[];
+    gross_margin: PeerSample[];
+    op_expense_ratio: PeerSample[];
+    rd_ratio: PeerSample[];
+    op_conversion_rate: PeerSample[];
+    dso: PeerSample[];
+    dol: PeerSample[];
   };
   spec_metrics: Record<SpecBenchmarkMetricKey, SpecBenchmarkStat>;
 }
@@ -1208,6 +1228,12 @@ export function getDynamicIndustryBenchmark(industryCodeInput: string): DynamicB
   const cfoSamples: PeerSample[] = [];
   const marketCapSamples: PeerSample[] = [];
   const cccSamples: PeerSample[] = [];
+  const grossMarginSamples: PeerSample[] = [];
+  const opExpenseRatioSamples: PeerSample[] = [];
+  const rdRatioSamples: PeerSample[] = [];
+  const opConvRateSamples: PeerSample[] = [];
+  const dsoSamples: PeerSample[] = [];
+  const dolSamples: PeerSample[] = [];
   const opMargins: number[] = [];
   const pbs: number[] = [];
   const pes: number[] = [];
@@ -1288,16 +1314,28 @@ export function getDynamicIndustryBenchmark(industryCodeInput: string): DynamicB
 
       if (ttmRev > 0) {
         const gm = (ttmGp / ttmRev) * 100;
-        if (gm >= -50 && gm <= 95) specCollector.gross_margin.push(gm);
+        if (gm >= -50 && gm <= 95) {
+          specCollector.gross_margin.push(gm);
+          grossMarginSamples.push({ stock_id: sid, name: pname, value: gm });
+        }
         const opexR = (ttmOpex / ttmRev) * 100;
-        if (opexR >= 0 && opexR <= 120) specCollector.op_expense_ratio.push(opexR);
+        if (opexR >= 0 && opexR <= 120) {
+          specCollector.op_expense_ratio.push(opexR);
+          opExpenseRatioSamples.push({ stock_id: sid, name: pname, value: opexR });
+        }
         if (ttmRd !== null && ttmRd >= 0) {
           const rdR = (ttmRd / ttmRev) * 100;
-          if (rdR >= 0 && rdR <= 60) specCollector.rd_ratio.push(rdR);
+          if (rdR >= 0 && rdR <= 60) {
+            specCollector.rd_ratio.push(rdR);
+            rdRatioSamples.push({ stock_id: sid, name: pname, value: rdR });
+          }
         }
         if (ttmGp > 0) {
           const conv = (ttmOp / ttmGp) * 100;
-          if (conv >= -100 && conv <= 150) specCollector.op_conversion_rate.push(conv);
+          if (conv >= -100 && conv <= 150) {
+            specCollector.op_conversion_rate.push(conv);
+            opConvRateSamples.push({ stock_id: sid, name: pname, value: conv });
+          }
         }
         const nonOpR = (ttmNonOp / ttmRev) * 100;
         if (nonOpR >= -80 && nonOpR <= 80) specCollector.non_op_ratio.push(nonOpR);
@@ -1315,7 +1353,10 @@ export function getDynamicIndustryBenchmark(industryCodeInput: string): DynamicB
           const opCyc = dioV + dsoV;
           const cccV = dioV + dsoV - dpoV;
           if (dioV >= 0 && dioV <= 500) specCollector.dio.push(dioV);
-          if (dsoV >= 0 && dsoV <= 400) specCollector.dso.push(dsoV);
+          if (dsoV >= 0 && dsoV <= 400) {
+            specCollector.dso.push(dsoV);
+            dsoSamples.push({ stock_id: sid, name: pname, value: dsoV });
+          }
           if (dpoV >= 0 && dpoV <= 400) specCollector.dpo.push(dpoV);
           if (opCyc >= 0 && opCyc <= 700) specCollector.operating_cycle.push(opCyc);
           if (cccV >= -180 && cccV <= 450) specCollector.ccc.push(cccV);
@@ -1392,6 +1433,7 @@ export function getDynamicIndustryBenchmark(industryCodeInput: string): DynamicB
           if (Number.isFinite(val) && Math.abs(val) <= 25) {
             dolV = val;
             specCollector.dol.push(val);
+            dolSamples.push({ stock_id: sid, name: pname, value: val });
           }
         }
         if (ebitP > 0 && ebtP > 0 && dEbit !== 0) {
@@ -1608,6 +1650,12 @@ export function getDynamicIndustryBenchmark(industryCodeInput: string): DynamicB
       cfo_ratio: cfoSamples,
       market_cap: marketCapSamples,
       ccc: cccSamples,
+      gross_margin: grossMarginSamples,
+      op_expense_ratio: opExpenseRatioSamples,
+      rd_ratio: rdRatioSamples,
+      op_conversion_rate: opConvRateSamples,
+      dso: dsoSamples,
+      dol: dolSamples,
     },
     spec_metrics,
   };
@@ -1657,11 +1705,118 @@ export function getDividends(stockId: string): DividendRow[] {
   return store.dividends.get(stockId.trim()) ?? [];
 }
 
+export function compareDividendRowsDesc(a: DividendRow, b: DividendRow): number {
+  const ya = toWesternYear(a.dividend_year);
+  const yb = toWesternYear(b.dividend_year);
+  if (yb !== ya) return yb - ya;
+  return String(b.period ?? '').localeCompare(String(a.period ?? ''), undefined, { numeric: true });
+}
+
+export function getLatestCashDividendInfo(stockId: string): CashDividendInfo {
+  const sid = stockId.trim();
+  const bw = getPeRatio(sid);
+  const cp = safeNumeric(bw?.close_price);
+  const dy = safeNumeric(bw?.div_yield);
+  const bwImpliedDiv =
+    Number.isFinite(cp) && cp > 0 && Number.isFinite(dy) && dy > 0
+      ? Math.round(cp * (dy / 100) * 100) / 100
+      : null;
+
+  const rawDivs = getDividends(sid);
+  if (!rawDivs.length) {
+    return {
+      cash_div: 0,
+      raw_cash_div: 0,
+      dividend_year: '',
+      period_count: 0,
+      ex_div_date: '',
+      actual_ex_div_date: '',
+      is_already_ex_div: false,
+      dividend_status: 'none',
+      dividend_status_label: '無現金股利紀錄',
+      bwibbu_implied_div: bwImpliedDiv,
+    };
+  }
+
+  const divs = [...rawDivs].sort(compareDividendRowsDesc);
+  const byYear = new Map<number, { westernYear: number; rawYear: string; rows: DividendRow[]; totalCash: number }>();
+  for (const row of divs) {
+    const wy = toWesternYear(row.dividend_year);
+    const val = Number(row.cash_div_total ?? 0);
+    const safeVal = Number.isFinite(val) ? val : 0;
+    const entry = byYear.get(wy) ?? {
+      westernYear: wy,
+      rawYear: String(row.dividend_year ?? ''),
+      rows: [],
+      totalCash: 0,
+    };
+    entry.rows.push(row);
+    entry.totalCash += safeVal;
+    byYear.set(wy, entry);
+  }
+
+  const yearGroups = Array.from(byYear.values()).sort((a, b) => b.westernYear - a.westernYear);
+  let targetGroup = yearGroups[0];
+  if (targetGroup && targetGroup.totalCash <= 0 && yearGroups.length > 1) {
+    const bwYear = bw?.dividend_year ? toWesternYear(bw.dividend_year) : null;
+    const isProvisionalZero = targetGroup.rows.every((r) => !r.net_income || r.net_income === 0);
+    const bwMatched = bwYear ? yearGroups.find((g) => g.westernYear === bwYear && g.totalCash > 0) : undefined;
+    const latestPositive = yearGroups.find((g) => g.totalCash > 0);
+    if (bwMatched) {
+      targetGroup = bwMatched;
+    } else if (isProvisionalZero && latestPositive) {
+      targetGroup = latestPositive;
+    }
+  }
+
+  const rawCashDiv = Math.round(Math.max(0, targetGroup.totalCash) * 10000) / 10000;
+  const periodCount = targetGroup.rows.length;
+  const latestRow = targetGroup.rows[0];
+  const exDivDateRaw = String(latestRow?.ex_div_date ?? '').trim();
+  const exDivDate = normalizeDateDigits(exDivDateRaw) || exDivDateRaw;
+
+  const actualExDates = targetGroup.rows
+    .map((r) => normalizeDateDigits(r.actual_ex_div_date))
+    .filter((d) => d.length === 8)
+    .sort((a, b) => b.localeCompare(a));
+  const actualExDivDate = actualExDates[0] ?? '';
+
+  const quoteDate = normalizeDateDigits(bw?.date) || normalizeDateDigits(store.lastQuoteDate) || '';
+  const isAlreadyExDiv = Boolean(actualExDivDate && quoteDate && quoteDate >= actualExDivDate);
+  const cashDiv = isAlreadyExDiv ? 0 : rawCashDiv;
+
+  let dividendStatus: 'active' | 'already_ex_div' | 'none' = 'active';
+  let dividendStatusLabel = '';
+  if (rawCashDiv <= 0) {
+    dividendStatus = 'none';
+    dividendStatusLabel = '當期無現金股利';
+  } else if (isAlreadyExDiv) {
+    dividendStatus = 'already_ex_div';
+    dividendStatusLabel = `已除息（${actualExDivDate}），參考價不重複扣息`;
+  } else {
+    dividendStatus = 'active';
+    dividendStatusLabel =
+      periodCount > 1
+        ? `${targetGroup.rawYear} 年 ${periodCount} 期合計 ${cashDiv.toFixed(2)} 元`
+        : `${targetGroup.rawYear} 年度股利 ${cashDiv.toFixed(2)} 元`;
+  }
+
+  return {
+    cash_div: cashDiv,
+    raw_cash_div: rawCashDiv,
+    dividend_year: targetGroup.rawYear,
+    period_count: periodCount,
+    ex_div_date: exDivDate,
+    actual_ex_div_date: actualExDivDate,
+    is_already_ex_div: isAlreadyExDiv,
+    dividend_status: dividendStatus,
+    dividend_status_label: dividendStatusLabel,
+    bwibbu_implied_div: bwImpliedDiv,
+  };
+}
+
 export function getLatestCashDividend(stockId: string): number {
-  const divs = getDividends(stockId);
-  if (!divs.length) return 0;
-  const val = Number(divs[0].cash_div_total ?? 0);
-  return Number.isFinite(val) ? val : 0;
+  return getLatestCashDividendInfo(stockId).cash_div;
 }
 
 export function getMopsReports(stockId: string): MopsReportRow[] {
@@ -2347,8 +2502,8 @@ export async function syncTwseData(requestedMode: SyncMode = 'full'): Promise<Re
       const idx = list.findIndex((x) => x.dividend_year === divYear && x.period === period);
       if (idx >= 0) list[idx] = row;
       else list.push(row);
-      list.sort((a, b) => String(b.dividend_year).localeCompare(String(a.dividend_year)));
-      store.dividends.set(sid, list.slice(0, 10));
+      list.sort(compareDividendRowsDesc);
+      store.dividends.set(sid, list.slice(0, 16));
     }
   };
 

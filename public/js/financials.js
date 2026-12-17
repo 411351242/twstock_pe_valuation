@@ -1,6 +1,334 @@
 let checkChartInstances = {};
 
-function renderChecklist(items) {
+function fmtMergedBillion(kVal) {
+  if (kVal == null || isNaN(kVal)) return '—';
+  const b = Number(kVal) / 1e5;
+  return `${b > 0 ? '+' : ''}${b.toFixed(2)} 億`;
+}
+
+function buildCheckMergedPanelHtml(cardId, chartData, fullData) {
+  const spec = fullData?.spec_evaluation;
+  const fe = fullData?.financial_evaluation || {};
+  const s1 = spec?.section1_methodology;
+  const s2 = spec?.section2_thresholds;
+  const s3 = spec?.section3_characteristics;
+  const s4 = spec?.section4_industry_comparison;
+  const s5 = spec?.section5_exit_rules;
+
+  if (cardId === 1) {
+    if (!s3) return '';
+    const yrsTxt = s3.listed_years != null ? `上市 ${Number(s3.listed_years).toFixed(1)} 年` : '未提供上市日';
+    const stageTxt = s3.lifecycle_stage === 'young' ? '成長期 (<5年)' : s3.lifecycle_stage === 'mature' ? '成熟期 (>5年)' : '一般企業';
+    const peTxt = s3.pe_ratio != null ? `${Number(s3.pe_ratio).toFixed(2)}x` : 'N/A';
+    const psTxt = s3.ps_ratio != null ? `${Number(s3.ps_ratio).toFixed(2)}x` : 'N/A';
+    const isPePrimary = s3.primary_multiple === 'PE';
+    const isPsPrimary = s3.primary_multiple === 'PS';
+    return `
+      <div class="check-merged-panel">
+        <div class="cm-head">
+          <span>生命週期與估值基準</span>
+          <span class="cm-meta">${escapeHtml(yrsTxt)} · ${escapeHtml(stageTxt)}</span>
+        </div>
+        <div class="cm-pair-grid">
+          <div class="cm-pair-box ${isPePrimary ? 'primary' : ''}">
+            <div class="cm-pair-top"><span>P/E 本益比</span>${isPePrimary ? '<span class="cm-tag-primary">首選</span>' : ''}</div>
+            <div class="cm-pair-val">${peTxt}</div>
+          </div>
+          <div class="cm-pair-box ${isPsPrimary ? 'primary' : ''}">
+            <div class="cm-pair-top"><span>P/S 營收比</span>${isPsPrimary ? '<span class="cm-tag-primary">首選</span>' : ''}</div>
+            <div class="cm-pair-val">${psTxt}</div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (cardId === 2) {
+    if (!s2) return '';
+    const opChecks = s2.operational_checks || [];
+    const profitRows = s4?.profitability_and_expense || [];
+    const pickKeys = ['gross_margin', 'op_expense_ratio', 'op_conversion_rate', 'non_op_ratio'];
+    const shortName = { gross_margin: '毛利率', op_expense_ratio: '營費率', op_conversion_rate: '營益轉化', non_op_ratio: '業外佔比' };
+    const picked = pickKeys.map(k => profitRows.find(r => r.key === k)).filter(Boolean);
+    const periodTag = s1?.periods_summary
+      ? `${escapeHtml(s1.periods_summary.current_label)} vs 基期`
+      : (spec?.has_3y_baseline ? '3年滾動比較' : `${spec?.quarters_available || 0}季`);
+
+    return `
+      <div class="check-merged-panel">
+        <div class="cm-head">
+          <span>3 年滾動增量品質 (${s2.operational_passed_count ?? 0}/${s2.operational_evaluable_count ?? 0})</span>
+          <span class="cm-meta">${periodTag}</span>
+        </div>
+        <div class="cm-list">
+          ${opChecks.map(r => {
+            const p = r.primary_metric;
+            const sec = r.secondary_metric;
+            let valTxt = '';
+            let chipCls = r.status === 'pass' ? 'pass' : r.status === 'fail' ? 'fail' : 'na';
+            let chipTxt = r.status_label || (r.status === 'pass' ? '通過' : r.status === 'fail' ? '未通過' : 'N/A');
+            if (r.status === 'na') {
+              const diffTxt = sec?.abs_diff != null ? `變動 ${fmtMergedBillion(sec.abs_diff)}` : (r.na_label || '資料不足');
+              valTxt = `${diffTxt}`;
+            } else {
+              const pPct = p?.pct != null ? `${p.pct >= 0 ? '+' : ''}${Number(p.pct).toFixed(1)}%` : '—';
+              const sPct = sec?.pct != null ? `${sec.pct >= 0 ? '+' : ''}${Number(sec.pct).toFixed(1)}%` : '—';
+              valTxt = `${pPct} vs ${sPct}`;
+            }
+            return `
+              <div class="cm-list-row">
+                <span class="cm-row-lbl" title="${escapeHtml(r.condition_text || '')}">${escapeHtml(r.title)}</span>
+                <span class="cm-row-right">
+                  <span class="cm-row-num">${escapeHtml(valTxt)}</span>
+                  <span class="cm-chip ${chipCls}">${escapeHtml(chipTxt)}</span>
+                </span>
+              </div>
+            `;
+          }).join('')}
+        </div>
+        ${picked.length ? `
+          <div class="cm-mini-grid-4">
+            ${picked.map(row => `
+              <div class="cm-mini-cell">
+                <div class="cm-mini-lbl">${shortName[row.key] || escapeHtml(row.label)}</div>
+                <div class="cm-mini-val ${row.status === 'pass' ? 'pos' : row.status === 'fail' ? 'neg' : ''}">${escapeHtml(row.company_display)}</div>
+                <div class="cm-mini-sub">中位 ${Number(row.peer_median).toFixed(1)}%</div>
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }
+
+  if (cardId === 3) {
+    const cfos = chartData.cfo_values || [];
+    const fcfs = chartData.fcf_values || [];
+    const nis = chartData.net_incomes || [];
+    const lastCfo = cfos.length ? Number(cfos[cfos.length - 1]) : null;
+    const lastFcf = fcfs.length ? Number(fcfs[fcfs.length - 1]) : null;
+    const lastNi = nis.length ? Number(nis[nis.length - 1]) : null;
+    return `
+      <div class="check-merged-panel">
+        <div class="cm-head">
+          <span>最新單季現金流體檢</span>
+          <span class="cm-meta">億元</span>
+        </div>
+        <div class="cm-mini-grid-3">
+          <div class="cm-mini-cell">
+            <div class="cm-mini-lbl">營業現金流 CFO</div>
+            <div class="cm-mini-val ${lastCfo != null && lastCfo > 0 ? 'pos' : 'neg'}">${lastCfo != null ? lastCfo.toFixed(2) : '—'}</div>
+          </div>
+          <div class="cm-mini-cell">
+            <div class="cm-mini-lbl">自由現金流 FCF</div>
+            <div class="cm-mini-val ${lastFcf != null && lastFcf > 0 ? 'pos' : 'neg'}">${lastFcf != null ? lastFcf.toFixed(2) : '—'}</div>
+          </div>
+          <div class="cm-mini-cell">
+            <div class="cm-mini-lbl">稅後淨利 NI</div>
+            <div class="cm-mini-val">${lastNi != null ? lastNi.toFixed(2) : '—'}</div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (cardId === 4) {
+    if (!s2) return '';
+    const structs = s2.structure_checks || [];
+    const cfoCheck = structs.find(c => c.id === 'cfo_to_ni');
+    const cashCheck = structs.find(c => c.id === 'cash_ratio');
+    const debtCheck = structs.find(c => c.id === 'debt_ratio');
+
+    const cashVal = cashCheck?.value != null ? Number(cashCheck.value) : null;
+    const cashPinLeft = cashVal != null ? Math.max(2, Math.min(98, (cashVal / 40) * 100)) : null;
+    const debtVal = debtCheck?.value != null ? Number(debtCheck.value) : null;
+    const debtPinLeft = debtVal != null ? Math.max(2, Math.min(98, debtVal)) : null;
+
+    const cfoGradeCls = cfoCheck?.grade === 'excellent' || cfoCheck?.grade === 'qualified' ? 'pass' : cfoCheck?.grade === 'fail' ? 'fail' : 'na';
+    return `
+      <div class="check-merged-panel">
+        <div class="cm-head">
+          <span>含金量分級與資產負債結構</span>
+          ${cfoCheck ? `<span class="cm-chip ${cfoGradeCls}">${escapeHtml(cfoCheck.status_label)}${cfoCheck.value != null ? ' ' + Number(cfoCheck.value).toFixed(0) + '%' : ''}</span>` : ''}
+        </div>
+        ${cashCheck ? `
+          <div class="cm-zone-row">
+            <div class="cm-zone-head">
+              <span>現金部位佔比 (目標 10%~25%)</span>
+              <span class="cm-zone-val ${cashCheck.status === 'pass' ? 'pos' : cashCheck.status === 'fail' ? 'neg' : ''}">${cashVal != null ? cashVal.toFixed(1) + '%' : 'N/A'}</span>
+            </div>
+            <div class="cm-zone-track">
+              <div class="cm-zone-band" style="left:25%;width:37.5%;"></div>
+              ${cashPinLeft != null ? `<div class="cm-zone-pin ${cashCheck.status === 'pass' ? 'pass' : 'fail'}" style="left:${cashPinLeft.toFixed(1)}%;"></div>` : ''}
+            </div>
+          </div>
+        ` : ''}
+        ${debtCheck ? `
+          <div class="cm-zone-row">
+            <div class="cm-zone-head">
+              <span>負債比率 (門檻 &lt; 60%)</span>
+              <span class="cm-zone-val ${debtCheck.status === 'pass' ? 'pos' : debtCheck.status === 'fail' ? 'neg' : ''}">${debtVal != null ? debtVal.toFixed(1) + '%' : 'N/A'}</span>
+            </div>
+            <div class="cm-zone-track">
+              <div class="cm-zone-band" style="left:0%;width:60%;"></div>
+              <div class="cm-zone-limit" style="left:60%;"></div>
+              ${debtPinLeft != null ? `<div class="cm-zone-pin ${debtCheck.status === 'pass' ? 'pass' : 'fail'}" style="left:${debtPinLeft.toFixed(1)}%;"></div>` : ''}
+            </div>
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }
+
+  if (cardId === 5) {
+    const cf = fe.cash_flow_matrix || {};
+    return `
+      <div class="check-merged-panel">
+        <div class="cm-head">
+          <span>現金流品質指標彙整</span>
+          <span class="cm-meta">${escapeHtml(cf.category || '—')}</span>
+        </div>
+        <div class="cm-mini-grid-3">
+          <div class="cm-mini-cell">
+            <div class="cm-mini-lbl">CFO / NI</div>
+            <div class="cm-mini-val ${Number(cf.cfo_ratio) >= 50 ? 'pos' : 'neg'}">${cf.cfo_ratio != null ? Number(cf.cfo_ratio).toFixed(0) + '%' : '—'}</div>
+          </div>
+          <div class="cm-mini-cell">
+            <div class="cm-mini-lbl">FCF / NI</div>
+            <div class="cm-mini-val ${Number(cf.fcf_ratio) >= 30 ? 'pos' : ''}">${cf.fcf_ratio != null ? Number(cf.fcf_ratio).toFixed(0) + '%' : '—'}</div>
+          </div>
+          <div class="cm-mini-cell">
+            <div class="cm-mini-lbl">GAP (NI-CFO)</div>
+            <div class="cm-mini-val ${Number(cf.gap_value) <= 0 ? 'pos' : 'neg'}">${cf.gap_value != null ? Number(cf.gap_value).toFixed(2) + '億' : '—'}</div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (cardId === 6) {
+    const lev = s4?.leverage;
+    if (!lev) return '';
+    const ctx = lev.context_changes || {};
+    const fmtLev = (v, naLbl) => v != null ? `${Number(v).toFixed(2)}x` : `<span class="cm-na-sm" title="${escapeHtml(naLbl || '')}">N/A</span>`;
+    return `
+      <div class="check-merged-panel">
+        <div class="cm-head">
+          <span>槓桿程度 (對照同業)</span>
+          <span class="cm-meta">4Q vs 前4Q</span>
+        </div>
+        <div class="cm-mini-grid-3">
+          <div class="cm-mini-cell">
+            <div class="cm-mini-lbl">DOL 營運</div>
+            <div class="cm-mini-val">${fmtLev(lev.dol, lev.dol_na_label)}</div>
+            <div class="cm-mini-sub">中位 ${Number(lev.dol_peer_median).toFixed(2)}x</div>
+          </div>
+          <div class="cm-mini-cell">
+            <div class="cm-mini-lbl">DFL 財務</div>
+            <div class="cm-mini-val">${fmtLev(lev.dfl, lev.dfl_na_label)}</div>
+            <div class="cm-mini-sub">中位 ${Number(lev.dfl_peer_median).toFixed(2)}x</div>
+          </div>
+          <div class="cm-mini-cell">
+            <div class="cm-mini-lbl">DTL 總槓桿</div>
+            <div class="cm-mini-val">${fmtLev(lev.dtl, lev.dtl_na_label)}</div>
+            <div class="cm-mini-sub">中位 ${Number(lev.dtl_peer_median).toFixed(2)}x</div>
+          </div>
+        </div>
+        <div class="cm-delta-strip">
+          <span>Δ營收 <b>${fmtMergedBillion(ctx.rev_diff)}</b></span>
+          <span>ΔEBIT <b>${fmtMergedBillion(ctx.ebit_diff)}</b></span>
+          <span>ΔEBT <b>${fmtMergedBillion(ctx.ebt_diff)}</b></span>
+        </div>
+      </div>
+    `;
+  }
+
+  if (cardId === 7) {
+    if (!s3 && !s4) return '';
+    const effRows = s4?.efficiency_and_turnover || [];
+    const shortEff = {
+      inventory_revenue_ratio: '存貨/營收',
+      dpo: 'DPO',
+      dio: 'DIO',
+      dso: 'DSO',
+      operating_cycle: '營業循環',
+      ccc: 'CCC',
+      ap_turnover: '應付週轉',
+      inv_turnover: '存貨週轉',
+      ar_turnover: '應收週轉',
+    };
+    const dsoChipCls = s3?.dso_status === 'pass' ? 'pass' : s3?.dso_status === 'warn' ? 'fail' : 'na';
+    const dsoChipTxt = s3?.dso_status === 'pass' ? '達標' : s3?.dso_status === 'warn' ? '偏高' : 'N/A';
+    return `
+      <div class="check-merged-panel">
+        <div class="cm-head">
+          <span>商業模式 ${escapeHtml(s3?.business_model || 'B2B')} (近四季 TTM) · ${escapeHtml(s3?.dso_benchmark_label || '')}</span>
+          <span class="cm-chip ${dsoChipCls}">${s3?.company_dso != null ? Number(s3.company_dso).toFixed(1) + '天 · ' : ''}${dsoChipTxt}</span>
+        </div>
+        ${effRows.length ? `
+          <div class="cm-mini-grid-3">
+            ${effRows.map(r => `
+              <div class="cm-mini-cell">
+                <div class="cm-mini-lbl">${shortEff[r.key] || escapeHtml(r.label)}</div>
+                <div class="cm-mini-val">${escapeHtml(r.company_display)}</div>
+                <div class="cm-mini-sub">中位 ${Number(r.peer_median).toFixed(r.unit === 'x' ? 2 : 1)}${escapeHtml(r.unit)}</div>
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }
+
+  if (cardId === 8) {
+    const majRule = (s5?.rules || []).find(r => r.id === 'major_selling');
+    if (!majRule) return '';
+    const chipCls = majRule.status === 'triggered_sell' ? 'fail' : majRule.status === 'safe' ? 'pass' : 'na';
+    const chipTxt = majRule.triggered ? '出貨警示' : majRule.status === 'safe' ? '籌碼穩定' : '追蹤中';
+    return `
+      <div class="check-merged-panel">
+        <div class="cm-head">
+          <span>TDCC &gt;400張 大股東籌碼</span>
+          <span class="cm-chip ${chipCls}">${escapeHtml(majRule.current_value_label)} · ${chipTxt}</span>
+        </div>
+        <div class="cm-note-line">${escapeHtml(majRule.detail)}</div>
+      </div>
+    `;
+  }
+
+  if (cardId === 9) {
+    if (!s5) return '';
+    const act = s5.overall_action || '續抱觀察';
+    const actCls = act === '停損' ? 'stoploss' : act === '賣出' ? 'sell' : 'hold';
+    return `
+      <div class="check-merged-panel">
+        <div class="cm-exit-head ${actCls}">
+          <span>出場決策建議 (${s5.triggered_count ?? 0}/3 項觸發)</span>
+          <span class="cm-exit-badge ${actCls}">${escapeHtml(act)}</span>
+        </div>
+        <div class="cm-list">
+          ${(s5.rules || []).map(r => {
+            const cls = r.status === 'triggered_stoploss' ? 'stoploss' : r.status === 'triggered_sell' ? 'fail' : r.status === 'safe' ? 'pass' : 'na';
+            const tag = r.triggered ? r.recommended_action : (r.status === 'safe' ? '正常' : '資訊');
+            return `
+              <div class="cm-list-row" title="${escapeHtml(r.detail || '')}">
+                <span class="cm-row-lbl">${escapeHtml(r.title)}</span>
+                <span class="cm-row-right">
+                  <span class="cm-row-num">${escapeHtml(r.current_value_label)}</span>
+                  <span class="cm-chip ${cls}">${escapeHtml(tag)}</span>
+                </span>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  return '';
+}
+
+function renderChecklist(items, fullData) {
   const area = document.getElementById('checklist-grid-area');
   if (!area) return;
   if (!items || !items.length) { area.innerHTML = '<div style="text-align:center; padding:20px; color:var(--text-muted); grid-column:1/-1;">無財務診斷資料</div>'; return; }
@@ -101,47 +429,48 @@ function renderChecklist(items) {
     } else if (c.id === 9) {
       const upRaw = Number(d.upside_pct ?? 0);
       const downRaw = Number(d.downside_pct ?? 0);
-      const upMag = Math.max(0, upRaw);
       const downMag = Math.max(0, downRaw);
-      const totalMag = upMag + downMag;
-      const upPctShare = totalMag > 0 ? Math.round((upMag / totalMag) * 1000) / 10 : 0;
-      const downPctShare = totalMag > 0 ? Math.max(0, Math.round((100 - upPctShare) * 10) / 10) : 0;
-      const upLabelVal = upRaw >= 0 ? `+${upRaw.toFixed(1)}%` : `${upRaw.toFixed(1)}%`;
-      const hasRisk = downRaw > 0;
-      const downClass = hasRisk ? 'down' : 'safe';
-      const downLabelVal = hasRisk ? `下檔 -${downRaw.toFixed(1)}%` : (downRaw < 0 ? `安全墊 +${Math.abs(downRaw).toFixed(1)}%` : '下檔 0.0%');
+      const upMag = Math.max(0, upRaw);
+      const totalMag = downMag + upMag;
+      const downPctShare = totalMag > 0 ? Math.round((downMag / totalMag) * 1000) / 10 : 0;
+      const upPctShare = totalMag > 0 ? Math.max(0, Math.round((100 - downPctShare) * 10) / 10) : 0;
+
+      const downLabelVal = downMag > 0 ? `下行空間 -${downMag.toFixed(1)}%` : '下行空間 0.0%';
+      const upLabelVal = upMag > 0 ? `上行空間 +${upMag.toFixed(1)}%` : '上行空間 0.0%';
+
       const thresholdRr = Number(d.threshold_rr ?? 1.5);
-      const thresholdShare = Math.round((thresholdRr / (1 + thresholdRr)) * 1000) / 10;
+      const downThresholdShare = Math.round((1 / (1 + thresholdRr)) * 1000) / 10;
+      const upThresholdShare = Math.round((100 - downThresholdShare) * 10) / 10;
 
       innerVisualHtml = `
         <div class="rr-meter-container">
           <div class="rr-prop-header">
-            <div class="rr-prop-side up">
-              <span class="rr-prop-dot up"></span>
-              <span>上檔 ${upLabelVal}</span>
-              <span class="rr-prop-share">${upPctShare.toFixed(0)}%</span>
-            </div>
-            <div class="rr-prop-side ${downClass}">
-              <span class="rr-prop-share">${downPctShare.toFixed(0)}%</span>
+            <div class="rr-prop-side down">
+              <span class="rr-prop-dot down"></span>
               <span>${downLabelVal}</span>
-              <span class="rr-prop-dot ${downClass}"></span>
+              <span class="rr-prop-share">${downPctShare.toFixed(0)}%</span>
+            </div>
+            <div class="rr-prop-side up">
+              <span class="rr-prop-share">${upPctShare.toFixed(0)}%</span>
+              <span>${upLabelVal}</span>
+              <span class="rr-prop-dot up"></span>
             </div>
           </div>
 
           <div class="rr-combined-wrap">
-            <div class="rr-combined-track" title="上檔佔 ${upPctShare.toFixed(1)}% (${upLabelVal}) vs 下檔佔 ${downPctShare.toFixed(1)}% (${downLabelVal})">
+            <div class="rr-combined-track" title="下行空間 ${downPctShare.toFixed(1)}% vs 上行空間 ${upPctShare.toFixed(1)}%">
               ${totalMag > 0 ? `
-                <div class="rr-seg-upside" style="width:${upPctShare}%;">
-                  ${upPctShare >= 18 ? `<span>${upPctShare.toFixed(0)}%</span>` : ''}
-                </div>
                 <div class="rr-seg-downside" style="width:${downPctShare}%;">
-                  ${downPctShare >= 18 ? `<span>${downPctShare.toFixed(0)}%</span>` : ''}
+                  ${downPctShare >= 14 ? `<span>${downPctShare.toFixed(0)}%</span>` : ''}
+                </div>
+                <div class="rr-seg-upside${downPctShare > 0 && upPctShare > 0 ? ' has-seam' : ''}" style="width:${upPctShare}%;">
+                  ${upPctShare >= 14 ? `<span>${upPctShare.toFixed(0)}%</span>` : ''}
                 </div>
               ` : `<div class="rr-seg-empty">無有效價差區間</div>`}
             </div>
-            <div class="rr-threshold-marker" style="left:${thresholdShare}%;" title="${thresholdRr}x 門檻比例（上檔 ${thresholdShare.toFixed(0)}% : 下檔 ${(100 - thresholdShare).toFixed(0)}%）">
+            <div class="rr-threshold-marker" style="left:${downThresholdShare}%;" title="${thresholdRr}x 門檻比例（下行 ${downThresholdShare.toFixed(0)}% : 上行 ${upThresholdShare.toFixed(0)}%）">
               <span class="rr-threshold-tick"></span>
-              <span class="rr-threshold-tag">${thresholdRr}x (${thresholdShare.toFixed(0)}%)</span>
+              <span class="rr-threshold-tag">${thresholdRr}x 門檻 (${downThresholdShare.toFixed(0)}:${upThresholdShare.toFixed(0)})</span>
             </div>
           </div>
 
@@ -155,9 +484,11 @@ function renderChecklist(items) {
       innerVisualHtml = `<canvas id="check-chart-${c.id}"></canvas>`;
     }
 
+    const mergedPanelHtml = buildCheckMergedPanelHtml(c.id, d, fullData);
+
     return `
       <div class="check-card ${c.passed ? 'pass' : 'fail'}">
-        <div>
+        <div class="check-card-top">
           <div class="check-header">
             <div class="check-title">
               <span>${c.id}. ${escapeHtml(c.title)}</span>
@@ -174,6 +505,7 @@ function renderChecklist(items) {
         <div class="check-chart-box">
           ${innerVisualHtml}
         </div>
+        ${mergedPanelHtml}
       </div>
     `;
   }).join('');

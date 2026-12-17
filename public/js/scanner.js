@@ -153,14 +153,21 @@ function renderScanResultsPanel(data) {
       const rrVal = r.盈虧比 ?? r.best_risk_reward ?? 0;
       const clsLabel = escapeHtml(r.分類 || r.classification?.label || '—');
       const clsTier = Number(r.分類等級 || r.classification?.tier || 0) || 0;
+      const warnCount = Number(r.warnings_count || 0) || 0;
+      const warnTitles = Array.isArray(r.quality_warnings)
+        ? r.quality_warnings.map((w) => w.title || w.code).filter(Boolean).join('；')
+        : '';
       const modeBadge = vMode === 'PB'
         ? '<span style="margin-left:5px;font-size:10px;padding:1px 5px;border-radius:4px;background:rgba(249,115,22,0.16);color:#fb923c;border:1px solid rgba(249,115,22,0.35);">PB</span>'
+        : '';
+      const warnNote = warnCount > 0
+        ? `<span class="scan-warn-note" title="${escapeHtml(warnTitles || '存在財務或估值警示')}">⚠ ${warnCount}</span>`
         : '';
 
       return `
         <tr onclick="selectStockFromScan('${sid}')" style="cursor:pointer;">
           <td class="label-col" style="color:var(--orange-lite);font-weight:700;">${sid}</td>
-          <td style="color:var(--text);font-weight:600;">${name}${modeBadge}</td>
+          <td style="color:var(--text);font-weight:600;">${name}${modeBadge}${warnNote}</td>
           <td style="color:var(--text-soft);font-size:12px;">${ind}</td>
           <td class="pos">$${Number(price).toFixed(1)}</td>
           <td>${vMode === 'PB' ? '—' : Number(cy).toFixed(2)}</td>
