@@ -8,9 +8,13 @@ import {
   isExcludedIndustry,
   resolveRootPath,
   store,
+  SyncMode,
+  syncTwseData,
 } from '../src/store.js';
 import { peValuation } from '../src/valuationEngine.js';
 import { runFullMarketScan } from '../src/scanner.js';
+import { ensureComprehensiveFinancialHistory } from '../src/financialHistoryFetcher.js';
+import { getShareholdingData } from '../src/shareholding.js';
 
 const FEATURED_PRIORITY_IDS = [
   '2330', // 台積電
@@ -39,7 +43,42 @@ const FEATURED_PRIORITY_IDS = [
   '2302', // 麗正
 ];
 
+const FEATURED_SHAREHOLDING_IDS = ['2330', '2317', '2454', '2302'];
+
+function parseCliOptions() {
+  const args = process.argv.slice(2);
+  const shouldSync = args.includes('--sync') || process.env.SNAPSHOT_SYNC === '1';
+  let syncMode: SyncMode = 'light';
+  const modeArg = args.find((a) => a.startsWith('--mode='));
+  const rawMode = (modeArg ? modeArg.split('=')[1] : process.env.SYNC_MODE || 'light').toLowerCase();
+  if (rawMode === 'full') syncMode = 'full';
+  return { shouldSync, syncMode };
+}
+
+function loadPreviousSnapshot(outPath: string): Record<string, any> | null {
+  try {
+    if (!fs.existsSync(outPath)) return null;
+    return JSON.parse(fs.readFileSync(outPath, 'utf-8'));
+  } catch {
+    return null;
+  }
+}
+
 async function main() {
+  const { shouldSync, syncMode } = parseCliOptions();
+  const outPath = resolveRootPath(path.join('public', 'snapshot.json'));
+  const prevSnapshot = loadPreviousSnapshot(outPath);
+
+  if (shouldSync) {
+    console.log(`[Snapshot] Syncing live TWSE market data (mode=${syncMode})...`);
+    try {
+      const syncResult = await syncTwseData(syncMode);
+      console.log('[Snapshot] TWSE sync result:', JSON.stringify(syncResult));
+    } catch (err) {
+      console.warn('[Snapshot] Live TWSE sync failed, continuing with available data:', (err as Error).message);
+    }
+  }
+
   const companies = getCompanyList(true).map((c) => {
     const isPb = isExcludedIndustry(c.ind_code) || isExcludedIndustry(c.ind_name);
     return {
@@ -58,6 +97,7 @@ async function main() {
     include_pb: true,
     sort_by: 'best_risk_reward',
     sort_dir: 'desc',
+    force: shouldSync,
   });
 
   const scanResults = (fullScan.results || []).map((r: any) => ({
@@ -95,12 +135,31 @@ async function main() {
 
   for (const sid of targetIds) {
     if (Object.keys(valuations).length >= 16) break;
+    if (shouldSync) {
+      try {
+        await ensureComprehensiveFinancialHistory(sid);
+      } catch (err) {
+        console.warn(`[Snapshot] Comprehensive history sync skipped for ${sid}:`, (err as Error).message);
+      }
+    }
     const val = peValuation({ stock_id: sid });
     if (val && val.status === '完成') {
       valuations[sid] = cleanJsonData(val);
       const mops = getMopsReports(sid);
       if (mops && mops.length > 0) {
         mopsReports[sid] = cleanJsonData(mops.slice(0, 6));
+      } else if (prevSnapshot?.mops_reports?.[sid]?.length) {
+        mopsReports[sid] = prevSnapshot.mops_reports[sid];
+      }
+    }
+  }
+
+  if (shouldSync) {
+    for (const sid of FEATURED_SHAREHOLDING_IDS) {
+      try {
+        await getShareholdingData(sid, false);
+      } catch (err) {
+        console.warn(`[Snapshot] Shareholding fetch skipped for ${sid}:`, (err as Error).message);
       }
     }
   }
@@ -138,6 +197,15 @@ async function main() {
     });
   }
 
+  // Preserve previous shareholding snapshot entries if live TDCC fetch was unavailable
+  if (prevSnapshot?.shareholding && typeof prevSnapshot.shareholding === 'object') {
+    for (const [sid, prevSh] of Object.entries(prevSnapshot.shareholding)) {
+      if (!shareholding[sid] && prevSh && !(prevSh as any).is_error) {
+        shareholding[sid] = prevSh;
+      }
+    }
+  }
+
   const dbStatus = store.getDbStatus();
   const snapshot = {
     meta: {
@@ -160,7 +228,6 @@ async function main() {
     mops_reports: mopsReports,
   };
 
-  const outPath = resolveRootPath(path.join('public', 'snapshot.json'));
   fs.writeFileSync(outPath, JSON.stringify(cleanJsonData(snapshot)), 'utf-8');
   const sizeKb = Math.round(fs.statSync(outPath).size / 1024);
   console.log(
