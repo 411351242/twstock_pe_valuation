@@ -1,9 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { peValuation } from '../src/valuationEngine.js';
+import {
+  MIN_DOWNSIDE_DENOM,
+  RR_THRESHOLD,
+  peValuation,
+} from '../src/valuationEngine.js';
 import { evaluateFinancialCriteria } from '../src/financialEvaluator.js';
 import { parseMopsIxbmlHtml } from '../src/mopsFetcher.js';
-import { getNormalizedMopsQuarters, store } from '../src/store.js';
+import {
+  AnnualPriceRow,
+  CompanyRow,
+  DailyBwibbuRow,
+  DividendRow,
+  IncomeStatementRow,
+  MonthlyRevenueRow,
+  MopsReportRow,
+  getEpsData,
+  getLatestCashDividendInfo,
+  getNormalizedMopsQuarters,
+  store,
+} from '../src/store.js';
 
 test('peValuation supports PE and PB scenario overrides consistently', () => {
   const basePe = peValuation({ stock_id: '2330' });
@@ -282,3 +298,437 @@ test('getNormalizedMopsQuarters de-cumulates Q4 income statement and Q2-Q4 cash 
     else store.mopsReports.delete(testId);
   }
 });
+
+interface SyntheticBackup {
+  company?: CompanyRow;
+  bwibbu?: DailyBwibbuRow;
+  monthly?: MonthlyRevenueRow[];
+  income?: IncomeStatementRow[];
+  prices?: AnnualPriceRow[];
+  divs?: DividendRow[];
+  mops?: MopsReportRow[];
+  lastQuoteDate: string;
+}
+
+function withSyntheticStock(
+  stockId: string,
+  fn: () => void,
+  setup: {
+    company?: Partial<CompanyRow>;
+    bwibbu?: Partial<DailyBwibbuRow> | null;
+    monthly?: MonthlyRevenueRow[];
+    income?: IncomeStatementRow[];
+    prices?: AnnualPriceRow[];
+    divs?: DividendRow[];
+    mops?: MopsReportRow[];
+    lastQuoteDate?: string;
+  }
+) {
+  const backup: SyntheticBackup = {
+    company: store.companies.get(stockId),
+    bwibbu: store.dailyBwibbu.get(stockId),
+    monthly: store.monthlyRevenues.get(stockId),
+    income: store.incomeStatements.get(stockId),
+    prices: store.annualPrices.get(stockId),
+    divs: store.dividends.get(stockId),
+    mops: store.mopsReports.get(stockId),
+    lastQuoteDate: store.lastQuoteDate,
+  };
+
+  try {
+    store.companies.set(stockId, {
+      stock_id: stockId,
+      company_name: '測試半導體',
+      short_name: '測試',
+      industry_code: '24',
+      industry_name: '半導體業',
+      ind_code: '24',
+      ind_name: '半導體業',
+      industry: '半導體業',
+      paid_capital: 1_000_000_000,
+      shares_outstanding: 100_000_000,
+      preferred_shares: 0,
+      private_placement_shares: 0,
+      par_value: '新台幣 10.0000元',
+      setup_date: '2010/01/01',
+      listed_date: '2015/01/01',
+      cpa_firm: '勤業眾信',
+      website: 'https://example.com',
+      ...setup.company,
+    });
+
+    if (setup.bwibbu !== null) {
+      store.dailyBwibbu.set(stockId, {
+        stock_id: stockId,
+        company_name: '測試半導體',
+        date: '20260415',
+        close_price: 100,
+        pe_ratio: 12,
+        dividend_yield: 3,
+        div_yield: 3,
+        pb_ratio: 2.0,
+        dividend_year: '114',
+        fiscal_year_quarter: '114Q4',
+        implied_ttm_eps: 8.33,
+        ...setup.bwibbu,
+      });
+    } else {
+      store.dailyBwibbu.delete(stockId);
+    }
+
+    if (setup.monthly) store.monthlyRevenues.set(stockId, setup.monthly);
+    else store.monthlyRevenues.delete(stockId);
+
+    if (setup.income) store.incomeStatements.set(stockId, setup.income);
+    else store.incomeStatements.delete(stockId);
+
+    if (setup.prices) store.annualPrices.set(stockId, setup.prices);
+    else store.annualPrices.delete(stockId);
+
+    if (setup.divs) store.dividends.set(stockId, setup.divs);
+    else store.dividends.delete(stockId);
+
+    if (setup.mops) store.mopsReports.set(stockId, setup.mops);
+    else store.mopsReports.delete(stockId);
+
+    if (setup.lastQuoteDate !== undefined) store.lastQuoteDate = setup.lastQuoteDate;
+
+    fn();
+  } finally {
+    if (backup.company) store.companies.set(stockId, backup.company);
+    else store.companies.delete(stockId);
+    if (backup.bwibbu) store.dailyBwibbu.set(stockId, backup.bwibbu);
+    else store.dailyBwibbu.delete(stockId);
+    if (backup.monthly) store.monthlyRevenues.set(stockId, backup.monthly);
+    else store.monthlyRevenues.delete(stockId);
+    if (backup.income) store.incomeStatements.set(stockId, backup.income);
+    else store.incomeStatements.delete(stockId);
+    if (backup.prices) store.annualPrices.set(stockId, backup.prices);
+    else store.annualPrices.delete(stockId);
+    if (backup.divs) store.dividends.set(stockId, backup.divs);
+    else store.dividends.delete(stockId);
+    if (backup.mops) store.mopsReports.set(stockId, backup.mops);
+    else store.mopsReports.delete(stockId);
+    store.lastQuoteDate = backup.lastQuoteDate;
+  }
+}
+
+function makeMonthlySequence(
+  stockId: string,
+  endYear: number,
+  endMonth: number,
+  count: number,
+  yoyResolver: (y: number, m: number) => number,
+  revPerMonth = 500_000
+): MonthlyRevenueRow[] {
+  const rows: MonthlyRevenueRow[] = [];
+  const endIdx = endYear * 12 + (endMonth - 1);
+  let runningYtdByYear = new Map<number, number>();
+  const chronological: Array<{ y: number; m: number }> = [];
+  for (let i = count - 1; i >= 0; i--) {
+    const idx = endIdx - i;
+    const y = Math.floor(idx / 12);
+    const m = (idx % 12) + 1;
+    chronological.push({ y, m });
+  }
+  for (const { y, m } of chronological) {
+    const prevYtd = runningYtdByYear.get(y) ?? 0;
+    const nextYtd = prevYtd + revPerMonth;
+    runningYtdByYear.set(y, nextYtd);
+    rows.unshift({
+      stock_id: stockId,
+      year: y,
+      month: m,
+      data_ym: `${y}${String(m).padStart(2, '0')}`,
+      rev_month: revPerMonth,
+      rev_ytd: nextYtd,
+      rev_last_year: Math.round(revPerMonth / (1 + yoyResolver(y, m) / 100)),
+      rev_month_ly: Math.round(revPerMonth / (1 + yoyResolver(y, m) / 100)),
+      rev_yoy_pct: yoyResolver(y, m),
+      rev_mom_pct: 0,
+      company_name: '測試半導體',
+    });
+  }
+  return rows;
+}
+
+test('strict loss guard skips loss companies even with valid bwibbu, while empty IS keeps bwibbu fallback', () => {
+  const lossId = 'T9001';
+  withSyntheticStock(
+    lossId,
+    () => {
+      const res = peValuation({ stock_id: lossId });
+      assert.equal(res.status, '跳過');
+      assert.match(String(res.reason), /虧損|稅後淨利不可為負/);
+    },
+    {
+      monthly: makeMonthlySequence(lossId, 2026, 6, 18, () => 12),
+      income: [
+        { stock_id: lossId, year: 2026, quarter: 1, company_name: '測試半導體', revenue: 1_500_000, net_income: -120_000, eps_basic: -1.2, operating_profit: -90_000 },
+        { stock_id: lossId, year: 2025, quarter: 4, company_name: '測試半導體', revenue: 1_500_000, net_income: 150_000, eps_basic: 1.5, operating_profit: 180_000 },
+      ],
+      prices: [
+        { stock_id: lossId, year: 2024, year_tw: '113', price_high: 110, price_low: 70, avg_close: 90, trade_volume: 1000 },
+        { stock_id: lossId, year: 2025, year_tw: '114', price_high: 120, price_low: 80, avg_close: 100, trade_volume: 1000 },
+      ],
+    }
+  );
+
+  const emptyIsId = 'T9002';
+  withSyntheticStock(
+    emptyIsId,
+    () => {
+      const res = peValuation({ stock_id: emptyIsId });
+      assert.equal(res.status, '完成');
+      assert.equal(res.margin_source, 'bwibbu_fallback');
+    },
+    {
+      monthly: makeMonthlySequence(emptyIsId, 2026, 6, 18, () => 10),
+      income: [],
+      prices: [
+        { stock_id: emptyIsId, year: 2024, year_tw: '113', price_high: 110, price_low: 70, avg_close: 90, trade_volume: 1000 },
+        { stock_id: emptyIsId, year: 2025, year_tw: '114', price_high: 120, price_low: 80, avg_close: 100, trade_volume: 1000 },
+      ],
+    }
+  );
+});
+
+test('Step 3 auto-extracts targetYear quarters, feeds adjusted NI into Step 5, and Step 4 uses prior-year corresponding 6M window', () => {
+  const sid = 'T9003';
+  // End month = 2026/03 -> prior-year 6M window is 2024/10 .. 2025/03
+  // Set prior-year 6M YoY = 20%, recent 6M (2025/10..2026/02) = 50%, latest month 2026/03 YoY = 30%
+  // Prior-year geo mean (20%) < latest (30%), so growth_rate must be 0.20 (NOT 0.30 from recent 50%/30%)
+  const monthly = makeMonthlySequence(sid, 2026, 3, 24, (y, m) => {
+    if (y === 2026 && m === 3) return 30;
+    const idx = y * 12 + (m - 1);
+    const priorStart = 2024 * 12 + 9; // 2024-10
+    const priorEnd = 2025 * 12 + 2; // 2025-03
+    if (idx >= priorStart && idx <= priorEnd) return 20;
+    return 50;
+  });
+
+  // Step 2 avg margin = 200k / 1,500k = 13.333% on estRev = 6,000,000 => estAnnualNi = 800,000 (quarterly 200,000 => 2.0 EPS/q)
+  // Step 3 targetYear 2026 has Q1 actual EPS = 5.0 (much higher than 2.0/q):
+  //   eps_this_year = 5.0 + 2.0 * 3 = 11.0
+  //   est_annual_net_income_adjusted = 11.0 * 100_000_000 / 1000 = 1,100,000 (instead of unadjusted 800,000!)
+  //   Step 5 est_next_eps = (1,100,000 * 1.20 * 1000) / 100_000_000 = 13.20
+  const mops: MopsReportRow[] = [
+    {
+      stock_id: sid, year: 2026, quarter: 1,
+      revenue: 1_500_000, gross_profit: 600_000, operating_profit: 300_000, net_income: 500_000, eps_basic: 5.0,
+      operating_expenses: 300_000, non_op_income_expenses: 0,
+      total_assets: 5_000_000, total_liabilities: 1_500_000, total_equity: 3_500_000,
+      current_assets: 2_500_000, current_liabilities: 1_000_000, cash_and_equivalents: 900_000,
+      inventories: 300_000, accounts_receivable: 300_000, accounts_payable: 200_000,
+      fixed_assets: 1_000_000, share_capital: 1_000_000,
+      cfo: -100_000, cfi: -20_000, cff: 0, capex: 20_000, fcf: -120_000, // negative CFO triggers quality warning
+      auditor_opinion: '保留意見', is_unqualified_opinion: 0, is_estimated: false,
+    },
+    // Complete 2025 Q1..Q4 and 2024 Q1..Q4, plus incomplete 2023 Q4 only (should be excluded from pe_table)
+    ...[2025, 2024].flatMap((yr) =>
+      [4, 3, 2, 1].map((q) => ({
+        stock_id: sid, year: yr, quarter: q,
+        revenue: 1_500_000, gross_profit: 500_000, operating_profit: 250_000, net_income: 200_000, eps_basic: 2.0,
+        operating_expenses: 250_000, non_op_income_expenses: 0,
+        total_assets: 5_000_000, total_liabilities: 1_500_000, total_equity: 3_500_000,
+        current_assets: 2_500_000, current_liabilities: 1_000_000, cash_and_equivalents: 900_000,
+        inventories: 300_000, accounts_receivable: 300_000, accounts_payable: 200_000,
+        fixed_assets: 1_000_000, share_capital: 1_000_000,
+        cfo: q === 4 ? 900_000 : q * 220_000, cfi: -50_000, cff: 0, capex: 20_000, fcf: 200_000,
+        auditor_opinion: '無保留意見', is_unqualified_opinion: 1, is_estimated: false,
+      }))
+    ),
+    {
+      stock_id: sid, year: 2023, quarter: 3, // incomplete 2023 (only 1 quarter)
+      revenue: 1_400_000, gross_profit: 450_000, operating_profit: 200_000, net_income: 160_000, eps_basic: 1.6,
+      operating_expenses: 250_000, non_op_income_expenses: 0,
+      total_assets: 4_800_000, total_liabilities: 1_500_000, total_equity: 3_300_000,
+      current_assets: 2_400_000, current_liabilities: 1_000_000, cash_and_equivalents: 800_000,
+      inventories: 300_000, accounts_receivable: 300_000, accounts_payable: 200_000,
+      fixed_assets: 1_000_000, share_capital: 1_000_000,
+      cfo: 500_000, cfi: -30_000, cff: 0, capex: 10_000, fcf: 490_000,
+      auditor_opinion: '無保留意見', is_unqualified_opinion: 1, is_estimated: false,
+    },
+  ];
+
+  // Put positive net_income quarters in last 4Q for Step 2: 2026Q1=500k? Wait: 2026Q1 net_income 500k makes avgMargin = (500+200+200+200)/6000k = 18.333%.
+  // Keeping all 2026Q1 net_income = 200k ensures avgMargin = 13.33% while eps_basic = 5.0 lets us assert Step 3 -> Step 5 cleanly!
+  mops[0].net_income = 200_000;
+
+  withSyntheticStock(
+    sid,
+    () => {
+      assert.ok(getEpsData(sid).length >= 9);
+      const res = peValuation({ stock_id: sid });
+      assert.equal(res.status, '完成');
+      assert.equal(res.revenue_latest_year, 2026);
+      assert.equal(res.known_quarters, 1);
+      assert.equal(res.known_quarters_source, 'auto_income');
+      assert.equal(res.eps_this_year, 11.0);
+      assert.equal(res.growth_window_type, 'prior_year_6m');
+      assert.ok(Math.abs(Number(res.geo_mean_growth) - 0.2) < 0.002);
+      assert.ok(Math.abs(Number(res.latest_month_yoy) - 0.3) < 0.002);
+      assert.ok(Math.abs(Number(res.revenue_growth_rate) - 0.2) < 0.002);
+      assert.ok(Math.abs(Number(res.eps_next_year) - 13.2) < 0.05);
+
+      const peYears = (res.pe_table as Array<{ year: number }>).map((r) => r.year);
+      assert.ok(!peYears.includes(2023), 'Incomplete past year 2023 (<4Q) must be excluded from pe_table');
+      assert.ok(peYears.includes(2024) && peYears.includes(2025) && peYears.includes(2026));
+
+      const warnCodes = (res.quality_warnings as Array<{ code: string }>).map((w) => w.code);
+      assert.ok(warnCodes.includes('PREFERRED_SHARES'));
+      assert.ok(warnCodes.includes('NEGATIVE_CFO'));
+      assert.ok(warnCodes.includes('QUALIFIED_AUDIT_OPINION'));
+
+      // Check ROC year normalization in manual eps_by_year
+      const rocRes = peValuation({ stock_id: sid, eps_by_year: { '113': 7.5, '114': 8.5 } as Record<string, number> });
+      const rocYears = (rocRes.pe_table as Array<{ year: number }>).map((r) => r.year);
+      assert.ok(rocYears.includes(2024) && rocYears.includes(2025));
+    },
+    {
+      company: { preferred_shares: 5_000_000 },
+      monthly,
+      mops,
+      prices: [
+        { stock_id: sid, year: 2023, year_tw: '112', price_high: 90, price_low: 60, avg_close: 75, trade_volume: 1000 },
+        { stock_id: sid, year: 2024, year_tw: '113', price_high: 120, price_low: 80, avg_close: 100, trade_volume: 1000 },
+        { stock_id: sid, year: 2025, year_tw: '114', price_high: 140, price_low: 96, avg_close: 118, trade_volume: 1000 },
+        { stock_id: sid, year: 2026, year_tw: '115', price_high: 165, price_low: 110, avg_close: 135, trade_volume: 1000 },
+      ],
+    }
+  );
+});
+
+test('getLatestCashDividendInfo aggregates multi-period quarterly cash dividends, skips zero provisional year, and guards ex-dividend', () => {
+  const sid = 'T9004';
+  withSyntheticStock(
+    sid,
+    () => {
+      const info = getLatestCashDividendInfo(sid);
+      assert.equal(info.dividend_year, '114');
+      assert.equal(info.period_count, 4);
+      assert.equal(info.cash_div, 4.6);
+      assert.equal(info.is_already_ex_div, false);
+
+      // Update target year 114 period with actual_ex_div_date <= quoteDate => cash_div becomes 0
+      const list = store.dividends.get(sid) ?? [];
+      store.dividends.set(
+        sid,
+        list.map((d) =>
+          d.dividend_year === '114' && d.period === '第4季' ? { ...d, actual_ex_div_date: '20260410' } : d
+        )
+      );
+      const exInfo = getLatestCashDividendInfo(sid);
+      assert.equal(exInfo.is_already_ex_div, true);
+      assert.equal(exInfo.cash_div, 0);
+      assert.equal(exInfo.raw_cash_div, 4.6);
+    },
+    {
+      bwibbu: { date: '20260415', dividend_year: '114', close_price: 200, div_yield: 2.3 },
+      divs: [
+        // Provisional zero row for year 115 (like TWSE 1102 snapshot before payout resolution)
+        {
+          stock_id: sid, company_name: '測試', dividend_year: '115', period: '第1季',
+          cash_div_earnings: 0, cash_div_reserve: 0, cash_div_capital: 0, cash_div_total: 0,
+          stock_div_earnings: 0, net_income: 0, ex_div_date: '',
+        },
+        ...[
+          { period: '第4季', val: 1.3 },
+          { period: '第3季', val: 1.2 },
+          { period: '第2季', val: 1.1 },
+          { period: '第1季', val: 1.0 },
+        ].map((p) => ({
+          stock_id: sid, company_name: '測試', dividend_year: '114', period: p.period,
+          cash_div_earnings: p.val, cash_div_reserve: 0, cash_div_capital: 0, cash_div_total: p.val,
+          stock_div_earnings: 0, net_income: 100_000, ex_div_date: '',
+        })),
+      ],
+    }
+  );
+});
+
+test('Step 8 handles price above upper bound (0), price below lower bound (min denom), winning scenario sync, and 1.5x Tier threshold', () => {
+  const sid = 'T9005';
+  const monthly = makeMonthlySequence(sid, 2026, 6, 18, () => 10);
+  const income: IncomeStatementRow[] = [
+    { stock_id: sid, year: 2026, quarter: 2, company_name: '測試', revenue: 1_500_000, net_income: 250_000, eps_basic: 2.5, operating_profit: 350_000 },
+    { stock_id: sid, year: 2026, quarter: 1, company_name: '測試', revenue: 1_500_000, net_income: 250_000, eps_basic: 2.5, operating_profit: 350_000 },
+    { stock_id: sid, year: 2025, quarter: 4, company_name: '測試', revenue: 1_500_000, net_income: 250_000, eps_basic: 2.5, operating_profit: 350_000 },
+    { stock_id: sid, year: 2025, quarter: 3, company_name: '測試', revenue: 1_500_000, net_income: 250_000, eps_basic: 2.5, operating_profit: 350_000 },
+  ];
+  // EPS_cy = 10, g = 10%, EPS_ny = 11.
+  // Conservative average P/E ~ [10, 15] -> price range [110, 165]
+  // Static P/E (2026): high=220, low=110 => PE [11, 22] -> price range [121, 242]
+  // With price_current = 175, cash_div = 0:
+  //   conservative upside <= 0 => rr_conservative.risk_reward === 0
+  //   static_pe upside = (242/175 - 1) = +38.3%, downside = (1 - 121/175) = 30.86% => rr_static_pe = 1.24 (< 1.5 -> Tier 0)
+  // With price_current = 165, cash_div = 0:
+  //   static_pe upside = (242/165 - 1) = +46.67%, downside = (1 - 121/165) = 26.67% => rr_static_pe = 1.75 (>= 1.5 -> Tier >= 1, winning_scenario = static_pe)
+  // With price_current = 80, cash_div = 0:
+  //   price < price_lower (110) => downside = -0.375 <= 0 => bounded by MIN_DOWNSIDE_DENOM (0.02), abs(upside / max(0.02, 0.375))
+  const prices: AnnualPriceRow[] = [
+    { stock_id: sid, year: 2024, year_tw: '113', price_high: 100, price_low: 80, avg_close: 90, trade_volume: 1000 },
+    { stock_id: sid, year: 2025, year_tw: '114', price_high: 130, price_low: 100, avg_close: 115, trade_volume: 1000 },
+    { stock_id: sid, year: 2026, year_tw: '115', price_high: 220, price_low: 110, avg_close: 160, trade_volume: 1000 },
+  ];
+
+  // Case A: price = 165 -> winning_scenario = static_pe, RR ~ 1.75 >= RR_THRESHOLD (1.5) -> Tier >= 1 & fe/spec align with winRr
+  withSyntheticStock(
+    sid,
+    () => {
+      const res = peValuation({
+        stock_id: sid,
+        cash_div: 0,
+        eps_by_year: { 2024: 10, 2025: 10 },
+      });
+      assert.equal(res.status, '完成');
+      assert.equal((res.rr_conservative as { risk_reward: number }).risk_reward, 0);
+      assert.equal(res.winning_scenario, 'static_pe');
+      const bestRr = Number(res.best_risk_reward);
+      assert.ok(bestRr >= RR_THRESHOLD && bestRr < 2.0, `Expected RR ${bestRr} in [1.5, 2.0)`);
+      const cls = res.classification as { tier: number };
+      assert.ok(cls.tier >= 1, 'Unified RR_THRESHOLD=1.5 should classify RR >= 1.5 as Tier >= 1');
+      const fe = res.financial_evaluation as { checklist: Array<{ id: number; passed: boolean }> };
+      assert.equal(fe.checklist[8].passed, true);
+      const specExit = (res.spec_evaluation as { section5_exit_rules: { rules: Array<{ id: string; triggered: boolean }> } })
+        .section5_exit_rules.rules;
+      const upsideRule = specExit.find((r) => r.id === 'upside_under_5');
+      assert.equal(upsideRule?.triggered, false, 'Winning static_pe upside > 5% should NOT falsely trigger conservative upside <= 5% sell rule');
+    },
+    { monthly, income, prices, bwibbu: { close_price: 165, pe_ratio: 16.5 } }
+  );
+
+  // Case B: price = 250 (> both uppers) -> best_risk_reward === 0
+  withSyntheticStock(
+    sid,
+    () => {
+      const res = peValuation({
+        stock_id: sid,
+        cash_div: 0,
+        eps_by_year: { 2024: 10, 2025: 10 },
+      });
+      assert.equal(res.best_risk_reward, 0);
+    },
+    { monthly, income, prices, bwibbu: { close_price: 250, pe_ratio: 25 } }
+  );
+
+  // Case C: price = 106 (slightly below con price_lower ~106.33 -> tiny negative downside clamped to MIN_DOWNSIDE_DENOM = 0.02)
+  withSyntheticStock(
+    sid,
+    () => {
+      const res = peValuation({
+        stock_id: sid,
+        cash_div: 0,
+        eps_by_year: { 2024: 10, 2025: 10 },
+      });
+      const conRange = res.price_range_conservative as { price_lower: number; price_upper: number };
+      const rrCon = res.rr_conservative as { upside: number; downside: number; risk_reward: number };
+      assert.ok(conRange.price_lower > 106, `Expected price_lower (${conRange.price_lower}) > 106`);
+      assert.ok(rrCon.downside <= 0 && Math.abs(rrCon.downside) < MIN_DOWNSIDE_DENOM);
+      const expectedRr = Math.round(Math.abs(rrCon.upside / MIN_DOWNSIDE_DENOM) * 100) / 100;
+      assert.equal(rrCon.risk_reward, expectedRr);
+    },
+    { monthly, income, prices, bwibbu: { close_price: 106, pe_ratio: 10.6 } }
+  );
+});
+

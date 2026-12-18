@@ -1071,7 +1071,7 @@ export function getIncomeStatement(stockId: string): IncomeStatementRow[] {
   const normalizedMops = getNormalizedMopsQuarters(sid);
   if (normalizedMops.length > 0) {
     const desc = [...normalizedMops].sort((a, b) => (b.year !== a.year ? b.year - a.year : b.quarter - a.quarter));
-    return desc.slice(0, 16).map((r) => ({
+    return desc.slice(0, 24).map((r) => ({
       stock_id: r.stock_id,
       year: r.year,
       quarter: r.quarter,
@@ -2398,7 +2398,7 @@ export async function syncTwseData(requestedMode: SyncMode = 'full'): Promise<Re
         if (idx >= 0) list[idx] = row;
         else list.push(row);
         list.sort((a, b) => (b.year !== a.year ? b.year - a.year : b.quarter - a.quarter));
-        store.incomeStatements.set(sid, list.slice(0, 12));
+        store.incomeStatements.set(sid, list.slice(0, 24));
       }
     }
   };

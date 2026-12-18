@@ -379,6 +379,7 @@ interface PeRangeRow {
   eps: number;
   price_high: number;
   price_low: number;
+  avg_close: number;
   pe_high: number;
   pe_low: number;
 }
@@ -389,6 +390,7 @@ interface PbRangeRow {
   eps: number | null;
   price_high: number;
   price_low: number;
+  avg_close: number;
   pb_high: number;
   pb_low: number;
 }
@@ -415,10 +417,12 @@ function step6BuildPeRange(
     const row = annualPriceRows.find((r) => r.year === year);
     let ph: number;
     let pl: number;
+    let avgClose: number;
     if (!row) {
       if (currentPrice && currentPrice > 0) {
         ph = currentPrice * Math.sqrt(alpha);
         pl = currentPrice / Math.sqrt(alpha);
+        avgClose = currentPrice;
       } else {
         continue;
       }
@@ -429,6 +433,8 @@ function step6BuildPeRange(
         ph = ph * Math.sqrt(alpha);
         pl = pl / Math.sqrt(alpha);
       }
+      const rawAvg = safeNumeric(row.avg_close, 0);
+      avgClose = rawAvg > 0 ? rawAvg : (ph + pl) / 2;
     }
 
     if (!Number.isFinite(ph) || !Number.isFinite(pl) || ph <= 0 || pl <= 0) continue;
@@ -444,6 +450,7 @@ function step6BuildPeRange(
       eps,
       price_high: ph,
       price_low: pl,
+      avg_close: roundTo(avgClose, 2),
       pe_high: peH,
       pe_low: peL,
     });
@@ -629,6 +636,211 @@ function buildCompanyHistory(
     private_placement_shares: company?.private_placement_shares ?? 0,
     par_value: company?.par_value || '新台幣 10 元',
   };
+}
+
+export interface EpsHistoryEntry {
+  year: number;
+  label: string;
+  eps: number;
+  actual_eps: number;
+  est_remainder_eps: number;
+  kind: 'actual' | 'partial_actual' | 'est_current' | 'est_next' | 'fallback_est';
+  is_estimated: boolean;
+  known_quarters?: number;
+}
+
+export interface EpsQuarterEntry {
+  year: number;
+  quarter: number;
+  label: string;
+  eps: number;
+  is_estimated: boolean;
+}
+
+function buildEpsHistoryPayload(
+  stockId: string,
+  targetYear: number,
+  epsCy: number,
+  epsNy: number,
+  knownQuarterlyEps: number[],
+  epsByYear: Record<number, number>,
+  manualEpsByYear?: Record<number, number> | null
+): { eps_history: EpsHistoryEntry[]; eps_quarters: EpsQuarterEntry[] } {
+  const rawEpsRows = getEpsData(stockId);
+  const yearBuckets = new Map<
+    number,
+    { sum: number; quarters: Set<number>; hasFullYearRow: boolean; fullYearEps: number }
+  >();
+  const quarterMap = new Map<string, EpsQuarterEntry>();
+
+  for (const r of rawEpsRows) {
+    const wy = toWesternYear(r.year);
+    if (!Number.isFinite(r.eps_basic)) continue;
+    const entry = yearBuckets.get(wy) ?? {
+      sum: 0,
+      quarters: new Set<number>(),
+      hasFullYearRow: false,
+      fullYearEps: 0,
+    };
+    if (r.is_full_year) {
+      entry.hasFullYearRow = true;
+      entry.fullYearEps = r.eps_basic;
+    } else if (r.quarter >= 1 && r.quarter <= 4 && !entry.quarters.has(r.quarter)) {
+      entry.quarters.add(r.quarter);
+      entry.sum += r.eps_basic;
+      const qKey = `${wy}Q${r.quarter}`;
+      quarterMap.set(qKey, {
+        year: wy,
+        quarter: r.quarter,
+        label: `${String(wy).slice(-2)}Q${r.quarter}`,
+        eps: roundTo(r.eps_basic, 2),
+        is_estimated: false,
+      });
+    }
+    yearBuckets.set(wy, entry);
+  }
+
+  // Append estimated remaining quarters for targetYear when partial actual quarters exist
+  const knownCount = knownQuarterlyEps.length;
+  const knownSum = knownQuarterlyEps.reduce((a, b) => a + b, 0);
+  if (knownCount > 0 && knownCount < 4 && Number.isFinite(epsCy)) {
+    const existingTargetQuarters = new Set(
+      Array.from(quarterMap.values())
+        .filter((q) => q.year === targetYear)
+        .map((q) => q.quarter)
+    );
+    const remTotal = epsCy - knownSum;
+    const remCount = 4 - knownCount;
+    const remPerQ = roundTo(remTotal / remCount, 2);
+    for (let q = 1; q <= 4; q++) {
+      if (!existingTargetQuarters.has(q)) {
+        const qKey = `${targetYear}Q${q}`;
+        quarterMap.set(qKey, {
+          year: targetYear,
+          quarter: q,
+          label: `${String(targetYear).slice(-2)}Q${q}(預)`,
+          eps: remPerQ,
+          is_estimated: true,
+        });
+      }
+    }
+  }
+
+  const eps_quarters = Array.from(quarterMap.values()).sort((a, b) =>
+    a.year !== b.year ? a.year - b.year : a.quarter - b.quarter
+  );
+
+  const historyMap = new Map<number, EpsHistoryEntry>();
+  const allPastYears = new Set<number>();
+  for (const wy of yearBuckets.keys()) {
+    if (wy < targetYear) allPastYears.add(wy);
+  }
+  for (const k of Object.keys(epsByYear)) {
+    const wy = Number(k);
+    if (Number.isFinite(wy) && wy < targetYear) allPastYears.add(wy);
+  }
+
+  for (const wy of Array.from(allPastYears).sort((a, b) => a - b)) {
+    const bucket = yearBuckets.get(wy);
+    if (bucket) {
+      if (bucket.hasFullYearRow || bucket.quarters.size === 4) {
+        const total = roundTo(bucket.hasFullYearRow ? bucket.fullYearEps : bucket.sum, 2);
+        if (total !== 0) {
+          historyMap.set(wy, {
+            year: wy,
+            label: String(wy),
+            eps: total,
+            actual_eps: total,
+            est_remainder_eps: 0,
+            kind: 'actual',
+            is_estimated: false,
+            known_quarters: bucket.hasFullYearRow ? 4 : bucket.quarters.size,
+          });
+        }
+      } else if (bucket.quarters.size > 0) {
+        const total = roundTo(bucket.sum, 2);
+        if (total !== 0) {
+          historyMap.set(wy, {
+            year: wy,
+            label: `${wy} (${bucket.quarters.size}Q)`,
+            eps: total,
+            actual_eps: total,
+            est_remainder_eps: 0,
+            kind: 'partial_actual',
+            is_estimated: false,
+            known_quarters: bucket.quarters.size,
+          });
+        }
+      }
+    } else if (epsByYear[wy] != null && Number.isFinite(epsByYear[wy])) {
+      const val = roundTo(epsByYear[wy], 2);
+      const isManual = Boolean(manualEpsByYear && manualEpsByYear[wy] != null);
+      historyMap.set(wy, {
+        year: wy,
+        label: isManual ? String(wy) : `${wy} (推估)`,
+        eps: val,
+        actual_eps: isManual ? val : 0,
+        est_remainder_eps: isManual ? 0 : val,
+        kind: isManual ? 'actual' : 'fallback_est',
+        is_estimated: !isManual,
+      });
+    }
+  }
+
+  if (Number.isFinite(epsCy)) {
+    const cyVal = roundTo(epsCy, 2);
+    const knownRounded = roundTo(knownSum, 2);
+    if (knownCount >= 4) {
+      historyMap.set(targetYear, {
+        year: targetYear,
+        label: String(targetYear),
+        eps: cyVal,
+        actual_eps: cyVal,
+        est_remainder_eps: 0,
+        kind: 'actual',
+        is_estimated: false,
+        known_quarters: 4,
+      });
+    } else if (knownCount > 0 && knownRounded > 0 && knownRounded < cyVal) {
+      historyMap.set(targetYear, {
+        year: targetYear,
+        label: `${targetYear} (預估)`,
+        eps: cyVal,
+        actual_eps: knownRounded,
+        est_remainder_eps: roundTo(cyVal - knownRounded, 2),
+        kind: 'est_current',
+        is_estimated: true,
+        known_quarters: knownCount,
+      });
+    } else {
+      historyMap.set(targetYear, {
+        year: targetYear,
+        label: `${targetYear} (預估)`,
+        eps: cyVal,
+        actual_eps: 0,
+        est_remainder_eps: cyVal,
+        kind: 'est_current',
+        is_estimated: true,
+        known_quarters: knownCount,
+      });
+    }
+  }
+
+  if (Number.isFinite(epsNy)) {
+    const nyVal = roundTo(epsNy, 2);
+    historyMap.set(targetYear + 1, {
+      year: targetYear + 1,
+      label: `${targetYear + 1} (預估)`,
+      eps: nyVal,
+      actual_eps: 0,
+      est_remainder_eps: nyVal,
+      kind: 'est_next',
+      is_estimated: true,
+    });
+  }
+
+  const eps_history = Array.from(historyMap.values()).sort((a, b) => a.year - b.year);
+  return { eps_history, eps_quarters };
 }
 
 function buildHistoricalEpsByYear(
@@ -1004,6 +1216,20 @@ function runPbValuationModel(opts: {
 
   // Historical PB range using annual prices + balance sheet / equity-implied BPS
   const epsByYear = buildHistoricalEpsByYear(stockId, epsCy, bwibbu, targetYear);
+  const pbKnownQuarters = getEpsData(stockId)
+    .filter((r) => toWesternYear(r.year) === targetYear && !r.is_full_year && Number.isFinite(r.eps_basic))
+    .sort((a, b) => a.quarter - b.quarter)
+    .map((r) => r.eps_basic);
+  const pbEpsPayload = buildEpsHistoryPayload(
+    stockId,
+    targetYear,
+    Number(result.eps_this_year),
+    Number(result.eps_next_year),
+    pbKnownQuarters,
+    epsByYear
+  );
+  result.eps_history = pbEpsPayload.eps_history;
+  result.eps_quarters = pbEpsPayload.eps_quarters;
   const currentYear = new Date().getFullYear();
   const bsList = store.balanceSheets.get(stockId) ?? [];
   const sortedPrices = [...priceRows]
@@ -1036,12 +1262,16 @@ function runPbValuationModel(opts: {
     let pbL = Math.max(0.25, pl / yearNav);
     if (pbL >= pbH) pbL = pbH * 0.65;
 
+    const rawAvg = safeNumeric(row.avg_close, 0);
+    const avgClose = rawAvg > 0 ? rawAvg : (ph + pl) / 2;
+
     pbRows.push({
       year: yr,
       nav_per_share: roundTo(yearNav, 2),
       eps: epsByYear[yr] ?? null,
       price_high: ph,
       price_low: pl,
+      avg_close: roundTo(avgClose, 2),
       pb_high: roundTo(pbH, 2),
       pb_low: roundTo(pbL, 2),
     });
@@ -1057,6 +1287,7 @@ function runPbValuationModel(opts: {
       eps: epsCy > 0 ? roundTo(epsCy, 2) : null,
       price_high: roundTo(navCurrent * Math.max(pbCurrent * 1.15, refPb * 1.25), 2),
       price_low: roundTo(navCurrent * Math.min(pbCurrent * 0.85, refPb * 0.8), 2),
+      avg_close: roundTo(priceNow, 2),
       pb_high: roundTo(Math.max(pbCurrent * 1.15, refPb * 1.25), 2),
       pb_low: roundTo(Math.min(pbCurrent * 0.85, refPb * 0.8), 2),
     });
@@ -1070,6 +1301,7 @@ function runPbValuationModel(opts: {
     nav_per_share: r.nav_per_share,
     price_high: r.price_high,
     price_low: r.price_low,
+    avg_close: r.avg_close,
     pe_high: r.pb_high,
     pe_low: r.pb_low,
   }));
@@ -1421,6 +1653,17 @@ export function peValuation(opts: PeValuationOptions): Record<string, unknown> {
 
     // Step 6 (retain current estimated year targetYear per confirmed rule)
     const epsFull = { ...epsByYear, [targetYear]: epsCy };
+    const peEpsPayload = buildEpsHistoryPayload(
+      stockId,
+      targetYear,
+      epsCy,
+      ny.est_next_eps,
+      knownQuarterlyEps,
+      epsByYear,
+      opts.eps_by_year
+    );
+    result.eps_history = peEpsPayload.eps_history;
+    result.eps_quarters = peEpsPayload.eps_quarters;
     const peBuilt = step6BuildPeRange(priceRows, epsFull, priceNow);
     result.pe_table = peBuilt.rows;
     if (peBuilt.peGrowth !== undefined) result.pe_growth = peBuilt.peGrowth;

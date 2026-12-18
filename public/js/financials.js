@@ -140,9 +140,15 @@ function buildCheckMergedPanelHtml(cardId, chartData, fullData) {
     const debtCheck = structs.find(c => c.id === 'debt_ratio');
 
     const cashVal = cashCheck?.value != null ? Number(cashCheck.value) : null;
-    const cashPinLeft = cashVal != null ? Math.max(2, Math.min(98, (cashVal / 40) * 100)) : null;
+    const cashScaleMax = Math.max(40, Math.ceil(Math.max(cashVal ?? 0, 25) * 1.15 / 5) * 5);
+    const cashBandLeft = (10 / cashScaleMax) * 100;
+    const cashBandWidth = (15 / cashScaleMax) * 100;
+    const cashPinLeft = cashVal != null ? Math.max(2, Math.min(98, (cashVal / cashScaleMax) * 100)) : null;
+
     const debtVal = debtCheck?.value != null ? Number(debtCheck.value) : null;
-    const debtPinLeft = debtVal != null ? Math.max(2, Math.min(98, debtVal)) : null;
+    const debtScaleMax = Math.max(100, Math.ceil(Math.max(debtVal ?? 0, 60) * 1.05 / 10) * 10);
+    const debtBandWidth = (60 / debtScaleMax) * 100;
+    const debtPinLeft = debtVal != null ? Math.max(2, Math.min(98, (debtVal / debtScaleMax) * 100)) : null;
 
     const cfoGradeCls = cfoCheck?.grade === 'excellent' || cfoCheck?.grade === 'qualified' ? 'pass' : cfoCheck?.grade === 'fail' ? 'fail' : 'na';
     return `
@@ -157,8 +163,8 @@ function buildCheckMergedPanelHtml(cardId, chartData, fullData) {
               <span>現金部位佔比 (目標 10%~25%)</span>
               <span class="cm-zone-val ${cashCheck.status === 'pass' ? 'pos' : cashCheck.status === 'fail' ? 'neg' : ''}">${cashVal != null ? cashVal.toFixed(1) + '%' : 'N/A'}</span>
             </div>
-            <div class="cm-zone-track">
-              <div class="cm-zone-band" style="left:25%;width:37.5%;"></div>
+            <div class="cm-zone-track" title="刻度 0% ~ ${cashScaleMax}%">
+              <div class="cm-zone-band" style="left:${cashBandLeft.toFixed(1)}%;width:${cashBandWidth.toFixed(1)}%;"></div>
               ${cashPinLeft != null ? `<div class="cm-zone-pin ${cashCheck.status === 'pass' ? 'pass' : 'fail'}" style="left:${cashPinLeft.toFixed(1)}%;"></div>` : ''}
             </div>
           </div>
@@ -169,9 +175,9 @@ function buildCheckMergedPanelHtml(cardId, chartData, fullData) {
               <span>負債比率 (門檻 &lt; 60%)</span>
               <span class="cm-zone-val ${debtCheck.status === 'pass' ? 'pos' : debtCheck.status === 'fail' ? 'neg' : ''}">${debtVal != null ? debtVal.toFixed(1) + '%' : 'N/A'}</span>
             </div>
-            <div class="cm-zone-track">
-              <div class="cm-zone-band" style="left:0%;width:60%;"></div>
-              <div class="cm-zone-limit" style="left:60%;"></div>
+            <div class="cm-zone-track" title="刻度 0% ~ ${debtScaleMax}%">
+              <div class="cm-zone-band" style="left:0%;width:${debtBandWidth.toFixed(1)}%;"></div>
+              <div class="cm-zone-limit" style="left:${debtBandWidth.toFixed(1)}%;"></div>
               ${debtPinLeft != null ? `<div class="cm-zone-pin ${debtCheck.status === 'pass' ? 'pass' : 'fail'}" style="left:${debtPinLeft.toFixed(1)}%;"></div>` : ''}
             </div>
           </div>

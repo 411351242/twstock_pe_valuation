@@ -10,6 +10,7 @@ export interface DistributionBin {
   range_max: number;
   is_open_low?: boolean;
   is_open_high?: boolean;
+  is_log?: boolean;
   count: number;
   pct: number;
   has_company: boolean;
@@ -54,6 +55,7 @@ export interface MetricDistribution {
   threshold_label: string | null;
   threshold_bin_index: number | null;
   bins: DistributionBin[];
+  peer_points?: PeerSample[];
 }
 
 function roundTo(v: number, dp: number): number {
@@ -80,6 +82,17 @@ function formatRangeVal(v: number, dp: number): string {
   return Number.isInteger(r) ? String(r) : r.toFixed(dp);
 }
 
+function formatCompactScaleVal(v: number, dp: number, isMarketCap: boolean): string {
+  if (!isMarketCap) return formatRangeVal(v, dp);
+  if (Math.abs(v) >= 10000) {
+    return `${roundTo(v / 10000, 1)}萬`;
+  }
+  if (Math.abs(v) >= 100) {
+    return String(Math.round(v));
+  }
+  return formatRangeVal(v, 1);
+}
+
 /**
  * 計算數值落於直方圖分箱序列的連續內插位置（供 Chart.js 精確繪製垂直基準線與標記）
  */
@@ -102,6 +115,11 @@ export function resolveMarkerBinIndex(
       ? val >= b.range_min && val <= b.range_max
       : val >= b.range_min && val < b.range_max;
     if (inBin) {
+      if (b.is_log && b.range_min > 0 && b.range_max > b.range_min && val > 0) {
+        const logSpan = Math.log(b.range_max / b.range_min);
+        const frac = clamp(Math.log(val / b.range_min) / logSpan, 0, 1);
+        return roundTo(i - 0.5 + frac, 3);
+      }
       const span = b.range_max - b.range_min;
       if (span <= 0) return i;
       const frac = clamp((val - b.range_min) / span, 0, 1);
@@ -125,8 +143,10 @@ export interface BuildDistributionOptions {
   decimals?: number;
   threshold_value?: number | null;
   threshold_label?: string | null;
-  /** 固定分段邊界（例如總市值採跨量級級距，避免台積電單一權值股擠壓其餘 95 檔同業） */
+  /** 固定分段邊界（僅當呼叫端明確指定時使用） */
   fixed_edges?: Array<{ min: number; max: number; label: string; is_open_high?: boolean }>;
+  /** 分箱尺度：linear（預設）、log（跨量級正值產業全距）、auto（依該產業全距自動判斷） */
+  range_scale?: 'linear' | 'log' | 'auto';
   target_bins?: number;
 }
 
@@ -221,62 +241,111 @@ export function buildMetricDistribution(
     }
   } else if (n > 0) {
     const targetBins = clamp(opts.target_bins ?? 9, 5, 12);
-    const p5 = quantileSorted(sorted, 0.05);
-    const p95 = quantileSorted(sorted, 0.95);
-    const hasLowTail = n >= 6 && minVal < p5 - (p95 - p5) * 0.25;
-    const hasHighTail = n >= 6 && maxVal > p95 + (p95 - p5) * 0.25;
+    const isMarketCap = opts.metric_key === 'market_cap';
+    const scaleMode = opts.range_scale ?? 'linear';
+    const useLogScale =
+      minVal > 0 &&
+      maxVal > minVal &&
+      (scaleMode === 'log' || (scaleMode === 'auto' && maxVal / Math.max(minVal, 0.1) >= 10));
 
-    let coreMin = hasLowTail ? p5 : minVal;
-    let coreMax = hasHighTail ? p95 : maxVal;
-    if (coreMax - coreMin < 1e-6) {
-      coreMin -= 1;
-      coreMax += 1;
-    }
+    if (useLogScale) {
+      const ratio = maxVal / minVal;
+      for (let i = 0; i < targetBins; i++) {
+        const bMin = minVal * ratio ** (i / targetBins);
+        const bMax = i === targetBins - 1 ? maxVal : minVal * ratio ** ((i + 1) / targetBins);
+        bins.push({
+          label: `${formatCompactScaleVal(bMin, dp, isMarketCap)}~${formatCompactScaleVal(bMax, dp, isMarketCap)}`,
+          range_min: roundTo(bMin, dp + 1),
+          range_max: roundTo(bMax, dp + 1),
+          is_log: true,
+          count: 0,
+          pct: 0,
+          has_company: false,
+          peers_sample: [],
+        });
+      }
+    } else if (scaleMode === 'auto') {
+      let coreMin = minVal;
+      let coreMax = maxVal;
+      if (coreMax - coreMin < 1e-6) {
+        const pad = Math.max(10 ** -dp, Math.abs(coreMin) * 0.08);
+        coreMin = Math.max(isMarketCap ? 0 : -Infinity, coreMin - pad);
+        coreMax += pad;
+        if (coreMax - coreMin < 1e-6) coreMax = coreMin + 1;
+      }
+      const step = (coreMax - coreMin) / targetBins;
+      for (let i = 0; i < targetBins; i++) {
+        const bMin = coreMin + step * i;
+        const bMax = i === targetBins - 1 ? coreMax : coreMin + step * (i + 1);
+        bins.push({
+          label: `${formatCompactScaleVal(bMin, dp, isMarketCap)}~${formatCompactScaleVal(bMax, dp, isMarketCap)}`,
+          range_min: roundTo(bMin, dp + 1),
+          range_max: roundTo(bMax, dp + 1),
+          count: 0,
+          pct: 0,
+          has_company: false,
+          peers_sample: [],
+        });
+      }
+    } else {
+      const p5 = quantileSorted(sorted, 0.05);
+      const p95 = quantileSorted(sorted, 0.95);
+      const hasLowTail = n >= 6 && minVal < p5 - (p95 - p5) * 0.25;
+      const hasHighTail = n >= 6 && maxVal > p95 + (p95 - p5) * 0.25;
 
-    const coreBinCount = Math.max(
-      4,
-      targetBins - (hasLowTail ? 1 : 0) - (hasHighTail ? 1 : 0)
-    );
-    const step = (coreMax - coreMin) / coreBinCount;
+      let coreMin = hasLowTail ? p5 : minVal;
+      let coreMax = hasHighTail ? p95 : maxVal;
+      if (coreMax - coreMin < 1e-6) {
+        const pad = Math.max(10 ** -dp, Math.abs(coreMin) * 0.08);
+        coreMin -= pad;
+        coreMax += pad;
+      }
 
-    if (hasLowTail) {
-      bins.push({
-        label: `<${formatRangeVal(coreMin, dp)}`,
-        range_min: minVal,
-        range_max: coreMin,
-        is_open_low: true,
-        count: 0,
-        pct: 0,
-        has_company: false,
-        peers_sample: [],
-      });
-    }
+      const coreBinCount = Math.max(
+        4,
+        targetBins - (hasLowTail ? 1 : 0) - (hasHighTail ? 1 : 0)
+      );
+      const step = (coreMax - coreMin) / coreBinCount;
 
-    for (let i = 0; i < coreBinCount; i++) {
-      const bMin = coreMin + step * i;
-      const bMax = i === coreBinCount - 1 ? coreMax : coreMin + step * (i + 1);
-      bins.push({
-        label: `${formatRangeVal(bMin, dp)}~${formatRangeVal(bMax, dp)}`,
-        range_min: roundTo(bMin, dp + 1),
-        range_max: roundTo(bMax, dp + 1),
-        count: 0,
-        pct: 0,
-        has_company: false,
-        peers_sample: [],
-      });
-    }
+      if (hasLowTail) {
+        bins.push({
+          label: `<${formatRangeVal(coreMin, dp)}`,
+          range_min: minVal,
+          range_max: coreMin,
+          is_open_low: true,
+          count: 0,
+          pct: 0,
+          has_company: false,
+          peers_sample: [],
+        });
+      }
 
-    if (hasHighTail) {
-      bins.push({
-        label: `≥${formatRangeVal(coreMax, dp)}`,
-        range_min: coreMax,
-        range_max: maxVal,
-        is_open_high: true,
-        count: 0,
-        pct: 0,
-        has_company: false,
-        peers_sample: [],
-      });
+      for (let i = 0; i < coreBinCount; i++) {
+        const bMin = coreMin + step * i;
+        const bMax = i === coreBinCount - 1 ? coreMax : coreMin + step * (i + 1);
+        bins.push({
+          label: `${formatRangeVal(bMin, dp)}~${formatRangeVal(bMax, dp)}`,
+          range_min: roundTo(bMin, dp + 1),
+          range_max: roundTo(bMax, dp + 1),
+          count: 0,
+          pct: 0,
+          has_company: false,
+          peers_sample: [],
+        });
+      }
+
+      if (hasHighTail) {
+        bins.push({
+          label: `≥${formatRangeVal(coreMax, dp)}`,
+          range_min: coreMax,
+          range_max: maxVal,
+          is_open_high: true,
+          count: 0,
+          pct: 0,
+          has_company: false,
+          peers_sample: [],
+        });
+      }
     }
   }
 
@@ -352,6 +421,13 @@ export function buildMetricDistribution(
         ? resolveMarkerBinIndex(bins, opts.threshold_value)
         : null,
     bins,
+    peer_points: samples
+      .map((s) => ({
+        stock_id: s.stock_id,
+        name: s.name,
+        value: roundTo(s.value, dp),
+      }))
+      .sort((a, b) => a.value - b.value),
   };
 }
 

@@ -409,7 +409,7 @@ export function upsertMopsReportIntoStore(row: MopsReportRow): void {
   if (idx >= 0) existing[idx] = row;
   else existing.push(row);
   existing.sort((a, b) => (b.year !== a.year ? b.year - a.year : b.quarter - a.quarter));
-  store.mopsReports.set(sid, existing.slice(0, 24));
+  store.mopsReports.set(sid, existing.slice(0, 28));
   store.bumpBenchmarkVersion();
   try {
     store.db.upsertMopsReports([row]);
@@ -436,7 +436,7 @@ export function upsertMopsReportIntoStore(row: MopsReportRow): void {
     if (iIdx >= 0) incList[iIdx] = incRow;
     else incList.push(incRow);
     incList.sort((a, b) => (b.year !== a.year ? b.year - a.year : b.quarter - a.quarter));
-    store.incomeStatements.set(sid, incList.slice(0, 20));
+    store.incomeStatements.set(sid, incList.slice(0, 24));
     try {
       store.db.upsertIncomeStatements([incRow]);
     } catch {
@@ -500,7 +500,7 @@ export function isMopsRowUpgraded(row: MopsReportRow): boolean {
 
 export async function fetchMopsHistoryForStock(
   stockId: string,
-  targetQuarters = 14,
+  targetQuarters = 19,
   forceRefresh = false,
   quarterConcurrency = 4
 ): Promise<{ synced: MopsReportRow[]; newlyAdded: number }> {

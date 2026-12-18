@@ -233,6 +233,7 @@ test('resolveDesiredHistoryDepth caps young companies and expands mature compani
 
     const matureDepth = resolveDesiredHistoryDepth('2330');
     assert.equal(matureDepth.desiredQuarters, 14);
+    assert.ok(matureDepth.fetchQuarters >= 18 && matureDepth.fetchQuarters <= 24);
     assert.equal(matureDepth.desiredPriceYears, 6);
   } finally {
     store.companies.delete('__TEST_YOUNG__');

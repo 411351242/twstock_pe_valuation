@@ -17,7 +17,7 @@
       document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"><\/script>');
     }
   </script>
-  <link rel="stylesheet" href="./public/styles.css?v=20261217d" />
+  <link rel="stylesheet" href="./public/styles.css?v=20261218c" />
 </head>
 
 <body>
@@ -99,27 +99,107 @@
       <div id="result-area">
         <div id="quality-warnings-banner" class="quality-warnings-banner hidden" aria-live="polite"></div>
 
-        <!-- 核心估值 4 指標 -->
-        <div class="metrics-hero-grid">
-          <div class="metric-card accent-orange">
-            <div class="metric-label">目前股價</div>
-            <div class="metric-value neu" id="m-price-cur">—</div>
-            <div class="metric-sub">收盤價</div>
+        <!-- 合理股價區間與盈虧比（核心結論優先） -->
+        <div class="two-col">
+          <div class="card">
+            <div class="card-title">預估合理股價區間</div>
+
+            <div class="price-bar-row">
+              <div class="benchmark-label"><span id="lbl-con-title">保守估算（歷史均值）</span></div>
+              <div class="price-bar-wrap">
+                <div class="price-bar-range conservative" id="fill-con" style="left:0%;width:60%;">
+                  <span class="price-range-txt" id="txt-fill-con">—</span>
+                </div>
+                <div class="price-bar-current" id="cur-con" style="left:50%;">
+                  <span class="cur-price-pill" id="txt-cur-con">—</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="price-bar-row">
+              <div class="benchmark-label"><span id="lbl-sta-title">近一年基準</span></div>
+              <div class="price-bar-wrap">
+                <div class="price-bar-range static-pe" id="fill-sta" style="left:0%;width:60%;">
+                  <span class="price-range-txt" id="txt-fill-sta">—</span>
+                </div>
+                <div class="price-bar-current" id="cur-sta" style="left:50%;">
+                  <span class="cur-price-pill" id="txt-cur-sta">—</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="chart-guide-badge">
+              <span><span class="dot-legend orange"></span>橘線：目前股價</span>
+              <span><span class="dot-legend neutral"></span>區間：下限 ~ 上限</span>
+            </div>
           </div>
-          <div class="metric-card">
-            <div class="metric-label">今年預估 EPS</div>
-            <div class="metric-value neu" id="m-eps-cy">—</div>
-            <div class="metric-sub">元 / 股</div>
+
+          <div class="card">
+            <div class="card-title card-title-between">
+              <span>盈虧比與評級</span>
+              <span class="card-meta">風險報酬倍數</span>
+            </div>
+            <div class="rr-gauge-wrap">
+              <div class="rr-gauge">
+                <svg viewBox="0 0 200 110">
+                  <path d="M 20 100 A 80 80 0 0 1 180 100" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="16"
+                    stroke-linecap="round" />
+                  <path id="gauge-arc" d="M 20 100 A 80 80 0 0 1 180 100" fill="none" stroke="url(#gaugeGrad)"
+                    stroke-width="16" stroke-linecap="round" stroke-dasharray="251.3" stroke-dashoffset="251.3" />
+                  <defs>
+                    <linearGradient id="gaugeGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                      <stop offset="0%" stop-color="#ef4444" />
+                      <stop offset="45%" stop-color="#f97316" />
+                      <stop offset="100%" stop-color="#22c55e" />
+                    </linearGradient>
+                  </defs>
+                </svg>
+                <div class="rr-label">
+                  <div class="rr-value" id="g-rr-value">—</div>
+                  <div class="rr-sub">盈虧比</div>
+                </div>
+              </div>
+              <div id="classification-badge" class="badge tier-0">—</div>
+            </div>
           </div>
-          <div class="metric-card">
-            <div class="metric-label">明年預估 EPS</div>
-            <div class="metric-value pos" id="m-eps-ny">—</div>
-            <div class="metric-sub">元 / 股</div>
+        </div>
+
+        <!-- 股價走勢與估值驅動（河流圖 + EPS 歷史與預估） -->
+        <div class="two-col">
+          <div class="card">
+            <div class="card-title card-title-between river-card-head">
+              <span id="chart-river-title">歷史本益比河流圖</span>
+              <div class="river-price-summary">
+                <span class="river-price-label">目前收盤價</span>
+                <span class="river-price-value" id="m-price-cur">—</span>
+              </div>
+            </div>
+            <div class="chart-box"><canvas id="chart-pe-river"></canvas></div>
           </div>
-          <div class="metric-card accent-orange">
-            <div class="metric-label">盈虧比</div>
-            <div class="metric-value hi" id="m-rr-best">—</div>
-            <div class="metric-sub">風險報酬倍數</div>
+
+          <div class="card">
+            <div class="card-title card-title-between river-card-head">
+              <div class="card-title-group">
+                <span id="chart-eps-title">EPS 歷史與預估</span>
+                <div class="timescale-tab-bar eps-mode-tabs hidden" id="eps-chart-mode-tabs" role="tablist" aria-label="EPS 圖表週期切換">
+                  <button type="button" class="ts-tab active" data-mode="annual" onclick="switchEpsChartMode('annual')">年度</button>
+                  <button type="button" class="ts-tab" data-mode="quarter" onclick="switchEpsChartMode('quarter')">單季</button>
+                </div>
+              </div>
+              <div class="eps-summary-badges">
+                <div class="river-price-summary eps-summary-chip">
+                  <span class="river-price-label">今年預估</span>
+                  <span class="river-price-value eps-cy" id="m-eps-cy">—</span>
+                  <span class="eps-unit">元</span>
+                </div>
+                <div class="river-price-summary eps-summary-chip pos">
+                  <span class="river-price-label">明年預估</span>
+                  <span class="river-price-value eps-ny" id="m-eps-ny">—</span>
+                  <span class="eps-unit">元</span>
+                </div>
+              </div>
+            </div>
+            <div class="chart-box"><canvas id="chart-eps-trend"></canvas></div>
           </div>
         </div>
 
@@ -164,24 +244,11 @@
           </div>
         </div>
 
-        <!-- 趨勢圖表 1 -->
+        <!-- 營運動能與同業分布 -->
         <div class="two-col">
-          <div class="card">
-            <div class="card-title" id="chart-river-title">歷史本益比河流圖</div>
-            <div class="chart-box"><canvas id="chart-pe-river"></canvas></div>
-          </div>
-
           <div class="card">
             <div class="card-title" id="chart-monthly-rev-title">近 12 月營收與年增率</div>
             <div class="chart-box"><canvas id="chart-monthly-rev"></canvas></div>
-          </div>
-        </div>
-
-        <!-- 趨勢圖表 2 -->
-        <div class="two-col">
-          <div class="card">
-            <div class="card-title" id="chart-eps-title">EPS 歷史與預估</div>
-            <div class="chart-box"><canvas id="chart-eps-trend"></canvas></div>
           </div>
 
           <div class="card">
@@ -348,68 +415,6 @@
               </div>
 
               <div class="dupont-compare-note" id="dp-compare-summary"></div>
-            </div>
-          </div>
-        </div>
-
-        <!-- 合理股價區間與盈虧比 -->
-        <div class="two-col">
-          <div class="card">
-            <div class="card-title">預估合理股價區間</div>
-
-            <div class="price-bar-row">
-              <div class="benchmark-label"><span id="lbl-con-title">保守估算（歷史均值）</span></div>
-              <div class="price-bar-wrap">
-                <div class="price-bar-range conservative" id="fill-con" style="left:0%;width:60%;">
-                  <span class="price-range-txt" id="txt-fill-con">—</span>
-                </div>
-                <div class="price-bar-current" id="cur-con" style="left:50%;">
-                  <span class="cur-price-pill" id="txt-cur-con">—</span>
-                </div>
-              </div>
-            </div>
-
-            <div class="price-bar-row">
-              <div class="benchmark-label"><span id="lbl-sta-title">近一年基準</span></div>
-              <div class="price-bar-wrap">
-                <div class="price-bar-range static-pe" id="fill-sta" style="left:0%;width:60%;">
-                  <span class="price-range-txt" id="txt-fill-sta">—</span>
-                </div>
-                <div class="price-bar-current" id="cur-sta" style="left:50%;">
-                  <span class="cur-price-pill" id="txt-cur-sta">—</span>
-                </div>
-              </div>
-            </div>
-
-            <div class="chart-guide-badge">
-              <span><span class="dot-legend orange"></span>橘線：目前股價</span>
-              <span><span class="dot-legend neutral"></span>區間：下限 ~ 上限</span>
-            </div>
-          </div>
-
-          <div class="card">
-            <div class="card-title">盈虧比與評級</div>
-            <div class="rr-gauge-wrap">
-              <div class="rr-gauge">
-                <svg viewBox="0 0 200 110">
-                  <path d="M 20 100 A 80 80 0 0 1 180 100" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="16"
-                    stroke-linecap="round" />
-                  <path id="gauge-arc" d="M 20 100 A 80 80 0 0 1 180 100" fill="none" stroke="url(#gaugeGrad)"
-                    stroke-width="16" stroke-linecap="round" stroke-dasharray="251.3" stroke-dashoffset="251.3" />
-                  <defs>
-                    <linearGradient id="gaugeGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-                      <stop offset="0%" stop-color="#ef4444" />
-                      <stop offset="45%" stop-color="#f97316" />
-                      <stop offset="100%" stop-color="#22c55e" />
-                    </linearGradient>
-                  </defs>
-                </svg>
-                <div class="rr-label">
-                  <div class="rr-value" id="g-rr-value">—</div>
-                  <div class="rr-sub">盈虧比</div>
-                </div>
-              </div>
-              <div id="classification-badge" class="badge tier-0">—</div>
             </div>
           </div>
         </div>
@@ -898,8 +903,8 @@
 
   <script src="./public/js/core.js?v=20261217c"></script>
   <script src="./public/js/shareholding.js?v=20261217c"></script>
-  <script src="./public/js/financials.js?v=20261217c"></script>
-  <script src="./public/js/valuation.js?v=20261217c"></script>
+  <script src="./public/js/financials.js?v=20261218c"></script>
+  <script src="./public/js/valuation.js?v=20261218c"></script>
   <script src="./public/js/scanner.js?v=20261217c"></script>
   <script src="./public/js/watchlist.js?v=20261217c"></script>
 </body>

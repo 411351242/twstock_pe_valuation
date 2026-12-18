@@ -54,19 +54,26 @@ export function parseListedYearsAgo(rawDate?: string | null, now = new Date()): 
   return Math.max(0, years);
 }
 
+export const DISPLAY_QUARTER_DEPTH = 14;
+
 export function resolveDesiredHistoryDepth(
   stockId: string,
   now = new Date()
-): { desiredQuarters: number; desiredPriceYears: number; listedYears: number | null } {
+): { desiredQuarters: number; fetchQuarters: number; desiredPriceYears: number; listedYears: number | null } {
   const company = store.companies.get(stockId.trim());
   const listedYears = parseListedYearsAgo(company?.listed_date, now);
   if (listedYears !== null && listedYears < 4.0) {
     const monthsListed = Math.max(3, Math.floor(listedYears * 12));
-    const desiredQuarters = Math.max(2, Math.min(14, Math.floor(monthsListed / 3) + 2));
+    const desiredQuarters = Math.max(2, Math.min(DISPLAY_QUARTER_DEPTH, Math.floor(monthsListed / 3) + 2));
+    const fetchQuarters = Math.min(24, desiredQuarters + 4);
     const desiredPriceYears = Math.max(1, Math.min(6, Math.ceil(listedYears) + 1));
-    return { desiredQuarters, desiredPriceYears, listedYears };
+    return { desiredQuarters, fetchQuarters, desiredPriceYears, listedYears };
   }
-  return { desiredQuarters: 14, desiredPriceYears: 6, listedYears };
+  const baseFetch = DISPLAY_QUARTER_DEPTH + 4;
+  const oldest = getRecentCandidateQuarters(baseFetch, now).at(-1);
+  const extraToQ1 = oldest ? oldest.quarter - 1 : 0;
+  const fetchQuarters = Math.min(24, baseFetch + extraToQ1);
+  return { desiredQuarters: DISPLAY_QUARTER_DEPTH, fetchQuarters, desiredPriceYears: 6, listedYears };
 }
 
 function dateToYearQuarter(dateStr: string): { year: number; quarter: number } | null {
@@ -379,9 +386,10 @@ export async function ensureComprehensiveFinancialHistory(
   const lastAt = lastComprehensiveFetchMs.get(sid) ?? 0;
   const existingMops = (store.mopsReports.get(sid) ?? []).filter((r) => !r.is_estimated);
   const upgradedCount = existingMops.filter((r) => isMopsRowUpgraded(r)).length;
-  const { desiredQuarters, desiredPriceYears } = resolveDesiredHistoryDepth(sid);
+  const { desiredQuarters, fetchQuarters, desiredPriceYears, listedYears } = resolveDesiredHistoryDepth(sid);
+  const minUpgradedTarget = listedYears !== null && listedYears < 4.0 ? desiredQuarters : fetchQuarters;
   const hasAllDesired =
-    upgradedCount >= desiredQuarters && hasFreshLatestMopsQuarter(existingMops, desiredQuarters);
+    upgradedCount >= minUpgradedTarget && hasFreshLatestMopsQuarter(existingMops, minUpgradedTarget);
   const existingPrices = store.annualPrices.get(sid) ?? [];
   const hasShareholding = store.shareholding.has(sid);
 
@@ -398,7 +406,7 @@ export async function ensureComprehensiveFinancialHistory(
     return;
   }
 
-  if (!forceRefresh && Date.now() - lastAt < HISTORY_COOLDOWN_MS && upgradedCount >= 4) {
+  if (!forceRefresh && Date.now() - lastAt < HISTORY_COOLDOWN_MS && upgradedCount >= minUpgradedTarget) {
     return;
   }
 
@@ -407,12 +415,12 @@ export async function ensureComprehensiveFinancialHistory(
     try {
       const mopsNeed =
         forceRefresh ||
-        upgradedCount < desiredQuarters ||
+        upgradedCount < fetchQuarters ||
         !hasFreshLatestMopsQuarter(existingMops, desiredQuarters);
 
       await Promise.all([
         ensureMonthlyRevenueHistory(sid, forceRefresh),
-        mopsNeed ? fetchMopsHistoryForStock(sid, desiredQuarters, forceRefresh, 4) : Promise.resolve(),
+        mopsNeed ? fetchMopsHistoryForStock(sid, fetchQuarters, forceRefresh, 4) : Promise.resolve(),
         ensureAnnualPriceHistory(sid, desiredPriceYears, forceRefresh),
         !hasShareholding
           ? getShareholdingData(sid).catch(() => undefined)
@@ -420,12 +428,12 @@ export async function ensureComprehensiveFinancialHistory(
       ]);
 
       // Backfill any quarters still missing from MOPS via FinMind 3-statements
-      const candidates = getRecentCandidateQuarters(desiredQuarters);
+      const candidates = getRecentCandidateQuarters(fetchQuarters);
       const afterMops = (store.mopsReports.get(sid) ?? []).filter((r) => !r.is_estimated);
       const stillMissing = candidates.filter(
         (q) => !afterMops.some((r) => r.year === q.year && r.quarter === q.quarter)
       );
-      if (stillMissing.length > 0 && afterMops.length < desiredQuarters) {
+      if (stillMissing.length > 0 && afterMops.length < fetchQuarters) {
         await backfillMissingQuartersFromFinMind(sid, stillMissing);
       }
 

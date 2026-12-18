@@ -10,6 +10,7 @@ import {
   resolveMarkerBinIndex,
 } from '../src/industryDistribution.js';
 import { evaluateFinancialCriteria } from '../src/financialEvaluator.js';
+import { store } from '../src/store.js';
 
 test('hasConsecutiveRecentMonths detects consecutive 12-month continuity and gaps', () => {
   const mkRow = (year: number, month: number) => ({
@@ -230,4 +231,160 @@ test('evaluateFinancialCriteria exposes full industry distributions and Checklis
   }>;
   assert.equal(checklist[0].chart_type, 'market_cap_distribution');
   assert.ok((checklist[0].chart_data.distribution?.sample_count ?? 0) >= 1);
+
+  // Narrow-range industry market cap should span that industry's actual [min, max] rather than mega-cap brackets
+  const narrowCapDist = buildMetricDistribution(
+    [
+      { stock_id: 'H1', name: '甲飯店', value: 12 },
+      { stock_id: 'H2', name: '乙飯店', value: 45 },
+      { stock_id: 'H3', name: '丙飯店', value: 180 },
+    ],
+    {
+      metric_key: 'market_cap',
+      label: '總市值規模',
+      unit: '億元',
+      higher_is_better: true,
+      total_peers: 3,
+      company_stock_id: 'H2',
+      company_name: '乙飯店',
+      company_value: 45,
+      range_scale: 'auto',
+      target_bins: 7,
+    }
+  );
+  assert.equal(narrowCapDist.min, 12);
+  assert.equal(narrowCapDist.max, 180);
+  assert.equal(narrowCapDist.bins.length, 7);
+  assert.equal(narrowCapDist.bins[0].range_min, 12);
+  assert.equal(narrowCapDist.bins[6].range_max, 180);
+  assert.equal(narrowCapDist.peer_points?.length, 3);
+  const narrowResolved = resolveMarkerBinIndex(narrowCapDist.bins, 45);
+  assert.ok(narrowResolved !== null && narrowResolved >= 2.5 && narrowResolved <= 4.5);
+
+  // Financial holding without real balance-sheet equity should fall back to PB/PE implied ROE instead of synthetic equity explosion
+  const feFin = evaluateFinancialCriteria({
+    stockId: '2881',
+    industryCode: '17',
+    priceCurrent: 90,
+    sharesOutstanding: 13_000_000_000,
+    epsThisYear: 8.5,
+    revenueGrowthRate: 0.1,
+    bestRiskReward: 2.0,
+    upside: 0.25,
+    downside: 0.125,
+    bwibbu: { pe_ratio: 10.6, pb_ratio: 1.25, div_yield: 3.5 },
+    avgNetMargin: 0.25,
+    valuationMode: 'PB',
+  });
+  const finDupont = feFin.dupont as { roe: number };
+  assert.ok(finDupont.roe > 0 && finDupont.roe < 100, `Expected realistic financial ROE, got ${finDupont.roe}`);
+});
+
+test('Checklist #2 keeps 14-quarter timescale with full YoY when +4 baseline quarters exist, and null (not 0) when missing prior year', () => {
+  const fullId = 'TESTYOY18';
+  const sparseId = 'TESTYOY6';
+  const prevFull = store.mopsReports.get(fullId);
+  const prevSparse = store.mopsReports.get(sparseId);
+  try {
+    // 18 ascending quarters (2022Q1 .. 2026Q2), each year +20% revenue growth YoY
+    const fullRows = [];
+    for (let y = 2022; y <= 2026; y++) {
+      const maxQ = y === 2026 ? 2 : 4;
+      const growthFactor = 1.2 ** (y - 2022);
+      for (let q = 1; q <= maxQ; q++) {
+        const rev = Math.round(1_000_000 * growthFactor);
+        const op = Math.round(250_000 * growthFactor);
+        const ni = Math.round(200_000 * growthFactor);
+        fullRows.push({
+          stock_id: fullId,
+          year: y,
+          quarter: q,
+          revenue: rev,
+          gross_profit: Math.round(rev * 0.4),
+          operating_profit: op,
+          net_income: ni,
+          eps_basic: 2.0 * growthFactor,
+          operating_expenses: Math.round(rev * 0.15),
+          non_op_income_expenses: 0,
+          total_assets: 5_000_000,
+          total_liabilities: 1_500_000,
+          total_equity: 3_500_000,
+          current_assets: 2_000_000,
+          current_liabilities: 800_000,
+          cash_and_equivalents: 600_000,
+          inventories: 300_000,
+          accounts_receivable: 300_000,
+          accounts_payable: 200_000,
+          fixed_assets: 1_000_000,
+          share_capital: 1_000_000,
+          cfo: ni,
+          cfi: -50_000,
+          cff: 0,
+          capex: 30_000,
+          fcf: ni - 30_000,
+          auditor_opinion: '無保留意見',
+          is_unqualified_opinion: 1,
+          is_estimated: false,
+          data_source: 'finmind_statements',
+        });
+      }
+    }
+    store.mopsReports.set(fullId, fullRows);
+
+    const feFull = evaluateFinancialCriteria({
+      stockId: fullId,
+      industryCode: '24',
+      priceCurrent: 100,
+      sharesOutstanding: 100_000_000,
+      epsThisYear: 10,
+      revenueGrowthRate: 0.2,
+      bestRiskReward: 2.0,
+      upside: 0.25,
+      downside: 0.125,
+      bwibbu: { pe_ratio: 10, pb_ratio: 2, div_yield: 3 },
+      avgNetMargin: 0.2,
+      valuationMode: 'PE',
+    });
+    const fullC2 = (feFull.checklist as Array<{
+      id: number;
+      chart_data: { labels: string[]; rev_yoys: Array<number | null>; op_yoys: Array<number | null> };
+    }>).find((c) => c.id === 2)!;
+
+    assert.equal(fullC2.chart_data.labels.length, 14);
+    assert.equal(fullC2.chart_data.labels[0], '2023 Q1');
+    assert.equal(fullC2.chart_data.labels[13], '2026 Q2');
+    assert.equal(fullC2.chart_data.rev_yoys.length, 14);
+    assert.ok(
+      fullC2.chart_data.rev_yoys.slice(0, 4).every((v) => v !== null && Math.abs(v - 20) < 0.2),
+      `First 4 displayed quarters should all have ~20% YoY, got ${JSON.stringify(fullC2.chart_data.rev_yoys.slice(0, 4))}`
+    );
+
+    // Sparse 6-quarter stock (2025Q1..2026Q2) lacks 2024 baseline: earliest 4 must be null, NOT 0
+    store.mopsReports.set(sparseId, fullRows.filter((r) => r.year >= 2025));
+    const feSparse = evaluateFinancialCriteria({
+      stockId: sparseId,
+      industryCode: '24',
+      priceCurrent: 100,
+      sharesOutstanding: 100_000_000,
+      epsThisYear: 10,
+      revenueGrowthRate: 0.2,
+      bestRiskReward: 2.0,
+      upside: 0.25,
+      downside: 0.125,
+      bwibbu: { pe_ratio: 10, pb_ratio: 2, div_yield: 3 },
+      avgNetMargin: 0.2,
+      valuationMode: 'PE',
+    });
+    const sparseC2 = (feSparse.checklist as Array<{
+      id: number;
+      chart_data: { labels: string[]; rev_yoys: Array<number | null> };
+    }>).find((c) => c.id === 2)!;
+    assert.deepEqual(sparseC2.chart_data.rev_yoys.slice(0, 4), [null, null, null, null]);
+    assert.ok(sparseC2.chart_data.rev_yoys[4] !== null && Math.abs(sparseC2.chart_data.rev_yoys[4]! - 20) < 0.2);
+  } finally {
+    if (prevFull) store.mopsReports.set(fullId, prevFull);
+    else store.mopsReports.delete(fullId);
+    if (prevSparse) store.mopsReports.set(sparseId, prevSparse);
+    else store.mopsReports.delete(sparseId);
+  }
 });

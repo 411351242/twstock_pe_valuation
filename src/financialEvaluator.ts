@@ -1,6 +1,5 @@
 import {
   buildMetricDistribution,
-  MARKET_CAP_DISTRIBUTION_EDGES,
 } from './industryDistribution.js';
 import {
   getAnnualPriceRange,
@@ -39,6 +38,7 @@ export interface QuarterlyPoint {
   ccc: number;
   total_assets_billion: number;
   total_equity_billion: number;
+  has_real_bs?: boolean;
   auditor_opinion: string;
   is_unqualified_opinion: boolean;
 }
@@ -57,7 +57,8 @@ export interface HistoricalSeries {
 
 function roundTo(val: number, dp: number): number {
   const factor = 10 ** dp;
-  return Math.round(val * factor) / factor;
+  const rounded = Math.round(val * factor) / factor;
+  return Object.is(rounded, -0) ? 0 : rounded;
 }
 
 export function buildHistoricalFinancialSeries(stockId: string): HistoricalSeries {
@@ -169,6 +170,7 @@ export function buildHistoricalFinancialSeries(stockId: string): HistoricalSerie
         ccc,
         total_assets_billion: thousandsToBillion(totAssets, 2),
         total_equity_billion: thousandsToBillion(totEquity, 2),
+        has_real_bs: true,
         auditor_opinion: String(r.auditor_opinion || '無保留意見'),
         is_unqualified_opinion: Boolean(r.is_unqualified_opinion ?? 1),
       });
@@ -238,12 +240,14 @@ export function buildHistoricalFinancialSeries(stockId: string): HistoricalSerie
           : '丙/戊類 (警示)';
 
       const matchingBs = bsRows.find((b) => b.year === y && b.quarter === q) ?? bsRows[0];
+      const hasRealBsAssets = Boolean(matchingBs?.total_assets && matchingBs.total_assets > 0);
+      const hasRealBsEquity = Boolean(matchingBs?.total_equity && matchingBs.total_equity > 0);
       const realAssetsBil =
-        matchingBs?.total_assets && matchingBs.total_assets > 0
+        hasRealBsAssets && matchingBs?.total_assets
           ? thousandsToBillion(matchingBs.total_assets, 2)
           : roundTo(Math.max(0.01, revBil) * 1.8, 2);
       const realEquityBil =
-        matchingBs?.total_equity && matchingBs.total_equity > 0
+        hasRealBsEquity && matchingBs?.total_equity
           ? thousandsToBillion(matchingBs.total_equity, 2)
           : roundTo(Math.max(0.01, revBil) * 1.2, 2);
 
@@ -275,6 +279,7 @@ export function buildHistoricalFinancialSeries(stockId: string): HistoricalSerie
         ccc: 65.0,
         total_assets_billion: realAssetsBil,
         total_equity_billion: realEquityBil,
+        has_real_bs: hasRealBsAssets && hasRealBsEquity,
         auditor_opinion: '推估補值 (尚無 MOPS 季報)',
         is_unqualified_opinion: true,
       });
@@ -303,9 +308,19 @@ export function buildHistoricalFinancialSeries(stockId: string): HistoricalSerie
       };
     });
 
+  const DISPLAY_QUARTER_WINDOW = 14;
+  const trimmedQuarterly =
+    quarterlyData.length > DISPLAY_QUARTER_WINDOW
+      ? quarterlyData.slice(-DISPLAY_QUARTER_WINDOW)
+      : quarterlyData;
+  const trimmedMatrixPoints =
+    cashflowMatrixPoints.length > DISPLAY_QUARTER_WINDOW
+      ? cashflowMatrixPoints.slice(-DISPLAY_QUARTER_WINDOW)
+      : cashflowMatrixPoints;
+
   return {
-    quarterly: quarterlyData,
-    cashflow_matrix_points: cashflowMatrixPoints,
+    quarterly: trimmedQuarterly,
+    cashflow_matrix_points: trimmedMatrixPoints,
     annual_rr_series: annualRrSeries,
   };
 }
@@ -388,14 +403,15 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
     estGrossMargin = latestQ.gross_margin ?? 25.0;
     estOpMargin = latestQ.operating_margin ?? 12.0;
 
+    const hasRealBs = latestQ.has_real_bs !== false;
     estRoe =
-      totEq > 0
+      hasRealBs && totEq > 0
         ? roundTo((qNi * 4.0) / totEq * 100, 1)
         : peRatio > 0 && pbRatio > 0
         ? roundTo((pbRatio / peRatio) * 100.0, 1)
         : 12.0;
-    estAssetTurnover = totAs > 0 ? roundTo((qRev * 4.0) / totAs, 2) : 0.65;
-    estEquityMultiplier = totEq > 0 ? roundTo(totAs / totEq, 2) : 1.5;
+    estAssetTurnover = hasRealBs && totAs > 0 ? roundTo((qRev * 4.0) / totAs, 2) : 0.65;
+    estEquityMultiplier = hasRealBs && totEq > 0 ? roundTo(totAs / totEq, 2) : 1.5;
 
     cfoRatio = Number(latestQ.cfo_ni_ratio ?? 100.0);
     fcfRatio = Number(latestQ.fcf_ni_ratio ?? 60.0);
@@ -515,7 +531,8 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
     decimals: 1,
     threshold_value: 200,
     threshold_label: '200億門檻',
-    fixed_edges: MARKET_CAP_DISTRIBUTION_EDGES,
+    range_scale: 'auto',
+    target_bins: 7,
   });
 
   const cccDist = buildMetricDistribution(indBench.peer_samples.ccc, {
@@ -681,11 +698,12 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
   const cfoRatios = qData.map((q) => q.cfo_ni_ratio);
   const fcfRatios = qData.map((q) => q.fcf_ni_ratio);
   const gapVals = qData.map((q) => q.gap_billion);
-  const revYoys = qData.map((q) => (q.rev_yoy !== null ? q.rev_yoy : 0.0));
-  const opYoys = qData.map((q) => (q.op_yoy !== null ? q.op_yoy : 0.0));
+  const revYoys = qData.map((q) => (q.rev_yoy !== null && Number.isFinite(q.rev_yoy) ? q.rev_yoy : null));
+  const opYoys = qData.map((q) => (q.op_yoy !== null && Number.isFinite(q.op_yoy) ? q.op_yoy : null));
   const cccSeries = qData.map((q) => q.ccc ?? 60.0);
 
-  const latestOpYoy = opYoys.length > 0 ? opYoys[opYoys.length - 1] : 0.0;
+  const latestOpYoyRaw = opYoys.length > 0 ? opYoys[opYoys.length - 1] : null;
+  const latestOpYoy = latestOpYoyRaw !== null ? latestOpYoyRaw : 0.0;
   const opGrowthStrong = latestOpYoy >= 50.0 || revenueGrowthRate >= 0.2;
 
   const checklist = [

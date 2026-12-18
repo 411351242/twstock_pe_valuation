@@ -1,18 +1,90 @@
 /* ─── 估值主結果渲染、圖表引擎、階段公式與情境敏感度試算 ─── */
 
+function renderQualityWarnings(d) {
+  const banner = document.getElementById('quality-warnings-banner');
+  if (!banner) return;
+  const warnings = Array.isArray(d?.quality_warnings) ? d.quality_warnings : [];
+  if (!warnings.length) {
+    banner.innerHTML = '';
+    banner.className = 'quality-warnings-banner hidden';
+    return;
+  }
+
+  const hasDanger = warnings.some((w) => w.severity === 'danger');
+  const hasWarning = warnings.some((w) => w.severity === 'warning');
+  const sevLabel = (sev) => (sev === 'danger' ? '警示' : sev === 'warning' ? '注意' : '說明');
+
+  banner.className = `quality-warnings-banner${hasDanger ? ' has-danger' : hasWarning ? ' has-warning' : ''}`;
+  banner.innerHTML = `
+    <div class="qw-header">
+      <span>盈餘品質與估值規則提示 (${warnings.length})</span>
+    </div>
+    <div class="qw-list">
+      ${warnings
+        .map((w) => {
+          const sev = w.severity === 'danger' || w.severity === 'warning' ? w.severity : 'info';
+          return `
+            <div class="qw-item ${sev}">
+              <span class="qw-severity ${sev}">${sevLabel(sev)}</span>
+              <div class="qw-body">
+                <div class="qw-title">${escapeHtml(w.title || w.code || '提示')}<span class="qw-stage">${escapeHtml(
+            w.stage || ''
+          )}</span></div>
+                <div class="qw-detail">${escapeHtml(w.detail || '')}</div>
+              </div>
+            </div>
+          `;
+        })
+        .join('')}
+    </div>
+  `;
+}
+
+let activeEpsChartMode = 'annual';
+
+function switchEpsChartMode(mode) {
+  activeEpsChartMode = mode === 'quarter' ? 'quarter' : 'annual';
+  document.querySelectorAll('#eps-chart-mode-tabs .ts-tab').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.mode === activeEpsChartMode);
+  });
+  if (currentValuationData) {
+    if (typeof Chart !== 'undefined') {
+      renderEpsTrendChart(currentValuationData, activeEpsChartMode);
+    } else {
+      drawCanvasEPSTrend(currentValuationData);
+    }
+  }
+}
+window.switchEpsChartMode = switchEpsChartMode;
+
 function renderResult(d) {
   currentValuationData = d;
   if (typeof updateWatchlistButtonState === 'function') {
     updateWatchlistButtonState();
   }
+  renderQualityWarnings(d);
 
   const fmt = (v, dp = 2) => (v == null || isNaN(v) ? '—' : Number(v).toFixed(dp));
   const cur = (v) => (v == null || isNaN(v) ? '—' : `$${Number(v).toFixed(1)}`);
 
-  document.getElementById('m-eps-cy').textContent = fmt(d.eps_this_year);
-  document.getElementById('m-eps-ny').textContent = fmt(d.eps_next_year);
-  document.getElementById('m-price-cur').textContent = cur(d.price_current);
-  document.getElementById('m-rr-best').textContent = fmt(d.best_risk_reward);
+  const epsCyEl = document.getElementById('m-eps-cy');
+  if (epsCyEl) epsCyEl.textContent = fmt(d.eps_this_year);
+  const epsNyEl = document.getElementById('m-eps-ny');
+  if (epsNyEl) epsNyEl.textContent = fmt(d.eps_next_year);
+  const priceCurEl = document.getElementById('m-price-cur');
+  if (priceCurEl) priceCurEl.textContent = cur(d.price_current);
+  const mRrEl = document.getElementById('m-rr-best');
+  if (mRrEl) mRrEl.textContent = fmt(d.best_risk_reward);
+
+  const hasQuarters = Array.isArray(d.eps_quarters) && d.eps_quarters.length > 0;
+  const epsTabsEl = document.getElementById('eps-chart-mode-tabs');
+  if (epsTabsEl) {
+    epsTabsEl.classList.toggle('hidden', !hasQuarters);
+    if (!hasQuarters) activeEpsChartMode = 'annual';
+    epsTabsEl.querySelectorAll('.ts-tab').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.mode === activeEpsChartMode);
+    });
+  }
 
   const fe = d.financial_evaluation || {};
   document.getElementById('m-market-cap').textContent = `${fe.market_cap_billion || 0} 億`;
@@ -167,8 +239,14 @@ function renderResult(d) {
   const con = d.price_range_conservative || {};
   const sta = d.price_range_static_pe || {};
   const pc = d.price_current || 0;
-  renderPriceBar('con', con.price_lower, con.price_upper, pc);
-  renderPriceBar('sta', sta.price_lower, sta.price_upper, pc);
+  const priceNums = [con.price_lower, con.price_upper, sta.price_lower, sta.price_upper, pc]
+    .map((v) => Number(v))
+    .filter((v) => Number.isFinite(v) && v > 0);
+  const sharedPriceBounds = priceNums.length
+    ? { min: Math.min(...priceNums), max: Math.max(...priceNums) }
+    : null;
+  renderPriceBar('con', con.price_lower, con.price_upper, pc, sharedPriceBounds);
+  renderPriceBar('sta', sta.price_lower, sta.price_upper, pc, sharedPriceBounds);
 
   renderGauge(d.best_risk_reward);
 
@@ -410,10 +488,13 @@ function calcScenarioOutcome(state, overrideP1 = null, overrideP2 = null) {
   const upside = priceUpper / refPrice - 1;
   const downside = 1 - priceLower / refPrice;
   let rr = 0;
-  if (downside > 0.001) {
-    rr = upside > 0 ? upside / downside : 0;
+  if (upside <= 0) {
+    rr = 0;
+  } else if (downside <= 0) {
+    const effectiveDenom = Math.max(0.02, Math.abs(downside));
+    rr = Math.abs(upside / effectiveDenom);
   } else {
-    rr = upside > 0 ? Math.max(1.0, upside * 15.0) : 0;
+    rr = upside / downside;
   }
 
   return {
@@ -491,7 +572,11 @@ function updateScenarioSimulation() {
                   return `<td class="${isBase ? 'scenario-matrix-cell-base' : ''}">
                     <div style="font-weight:700;color:var(--text);">$${cell.priceLower.toFixed(1)}~$${cell.priceUpper.toFixed(1)}</div>
                     <div style="font-size:11px;color:${
-                      cell.riskReward >= 2 ? 'var(--emerald)' : 'var(--text-soft)'
+                      cell.riskReward >= 2.5
+                        ? 'var(--emerald)'
+                        : cell.riskReward >= 1.5
+                        ? 'var(--orange-lite)'
+                        : 'var(--text-soft)'
                     };">RR ${cell.riskReward.toFixed(2)}x</div>
                   </td>`;
                 })
@@ -527,7 +612,11 @@ function updateScenarioSimulation() {
                   return `<td class="${isBase ? 'scenario-matrix-cell-base' : ''}">
                     <div style="font-weight:700;color:var(--text);">$${cell.priceLower.toFixed(1)}~$${cell.priceUpper.toFixed(1)}</div>
                     <div style="font-size:11px;color:${
-                      cell.riskReward >= 2 ? 'var(--emerald)' : 'var(--text-soft)'
+                      cell.riskReward >= 2.5
+                        ? 'var(--emerald)'
+                        : cell.riskReward >= 1.5
+                        ? 'var(--orange-lite)'
+                        : 'var(--text-soft)'
                     };">RR ${cell.riskReward.toFixed(2)}x</div>
                   </td>`;
                 })
@@ -596,11 +685,16 @@ async function applyScenarioToServer() {
       if (verifyBox) verifyBox.textContent = `無法複驗：${vd.reason}`;
       return;
     }
-    const con = vd.price_range_conservative || {};
+    const winScenario = vd.winning_scenario === 'static_pe' ? 'static_pe' : 'conservative';
+    const winRange =
+      (winScenario === 'static_pe' ? vd.price_range_static_pe : vd.price_range_conservative) ||
+      vd.price_range_conservative ||
+      {};
+    const winRangeLabel = winScenario === 'static_pe' ? '近一年基準區間' : '保守均值區間';
     const cls = vd.classification || {};
     if (verifyBox) {
-      verifyBox.innerHTML = `後端複驗：保守區間 <strong>$${Number(con.price_lower || 0).toFixed(1)} ~ $${Number(
-        con.price_upper || 0
+      verifyBox.innerHTML = `後端複驗：${winRangeLabel} <strong>$${Number(winRange.price_lower || 0).toFixed(1)} ~ $${Number(
+        winRange.price_upper || 0
       ).toFixed(1)}</strong> · 盈虧比 <strong>${Number(vd.best_risk_reward || 0).toFixed(2)}x</strong> · ${
         escapeHtml(cls.label || '—')
       }`;
@@ -976,6 +1070,11 @@ function renderWithChartJS(d) {
   const priceHighs = peTable.map((r) => r.price_high || 0);
   const priceLows = peTable.map((r) => r.price_low || 0);
   const currentPrice = d.price_current || 0;
+  const closePrices = peTable.map((r) => {
+    if (r.avg_close != null && Number(r.avg_close) > 0) return Number(r.avg_close);
+    if (r.price_high && r.price_low) return (Number(r.price_high) + Number(r.price_low)) / 2;
+    return currentPrice;
+  });
 
   if (chartPERiver) {
     try {
@@ -997,6 +1096,17 @@ function renderWithChartJS(d) {
           tension: 0.3,
         },
         {
+          label: '收盤價走勢',
+          data: closePrices.length ? closePrices : [currentPrice],
+          borderColor: '#38bdf8',
+          backgroundColor: 'rgba(56,189,248,0.15)',
+          borderWidth: 2.5,
+          pointRadius: 4,
+          pointHoverRadius: 6,
+          fill: false,
+          tension: 0.25,
+        },
+        {
           label: isPbMode ? '便宜 P/B 通道' : '便宜本益比通道',
           data: priceLows.length ? priceLows : [currentPrice * 0.8],
           borderColor: '#22c55e',
@@ -1005,12 +1115,12 @@ function renderWithChartJS(d) {
           tension: 0.3,
         },
         {
-          label: '目前股價',
+          label: '目前收盤價',
           data: (years.length ? years : ['年度']).map(() => currentPrice),
           borderColor: '#f97316',
           borderDash: [6, 6],
-          pointStyle: 'circle',
-          pointRadius: 5,
+          borderWidth: 1.8,
+          pointRadius: 0,
           fill: false,
         },
       ],
@@ -1146,80 +1256,251 @@ function renderWithChartJS(d) {
     },
   });
 
-  // EPS 歷史與預估（排除與「今年預估」重複的當年度列；PB 模式亦僅取真實 EPS，不以淨值充當 EPS）
-  const currentYear = new Date().getFullYear();
-  const epsSourceRows = isPbMode && d.pb_table ? d.pb_table : (d.pe_table || []);
-  const peRawForEps = epsSourceRows.filter(
-    (r) => Number(r.year) < currentYear && r.eps != null && Number.isFinite(Number(r.eps))
-  );
-  const epsYears = peRawForEps.map((r) => String(r.year));
-  const epsVals = peRawForEps.map((r) => Number(r.eps));
-  if (d.eps_this_year != null && Number.isFinite(Number(d.eps_this_year))) {
-    epsYears.push(`${currentYear} (預估)`);
-    epsVals.push(Number(d.eps_this_year));
-  }
-  if (d.eps_next_year != null && Number.isFinite(Number(d.eps_next_year))) {
-    epsYears.push(`${currentYear + 1} (預估)`);
-    epsVals.push(Number(d.eps_next_year));
-  }
+  renderEpsTrendChart(d, activeEpsChartMode);
 
-  const epsTitleEl = document.getElementById('chart-eps-title');
-  if (epsTitleEl) {
-    if (peRawForEps.length) {
-      epsTitleEl.textContent = `EPS 歷史與預估 (${peRawForEps[0].year}–${currentYear + 1})`;
-    } else {
-      epsTitleEl.textContent = `EPS 預估 (${currentYear}–${currentYear + 1})`;
+  // 同業關鍵指標完整分布直方圖
+  renderIndustryDistributionChart(d, activeDistMetric);
+}
+
+function buildFallbackAnnualEpsHistory(d) {
+  const isPbMode = d.valuation_mode === 'PB';
+  const currentYear = Number(d.revenue_latest_year) || new Date().getFullYear();
+  const epsSourceRows = isPbMode && d.pb_table ? d.pb_table : (d.pe_table || []);
+  const entries = [];
+  for (const r of epsSourceRows) {
+    const yr = Number(r.year);
+    if (yr < currentYear && r.eps != null && Number.isFinite(Number(r.eps))) {
+      const val = Number(r.eps);
+      entries.push({
+        year: yr,
+        label: String(yr),
+        eps: val,
+        actual_eps: val,
+        est_remainder_eps: 0,
+        kind: 'actual',
+        is_estimated: false,
+      });
     }
   }
+  if (d.eps_this_year != null && Number.isFinite(Number(d.eps_this_year))) {
+    const val = Number(d.eps_this_year);
+    entries.push({
+      year: currentYear,
+      label: `${currentYear} (預估)`,
+      eps: val,
+      actual_eps: 0,
+      est_remainder_eps: val,
+      kind: 'est_current',
+      is_estimated: true,
+    });
+  }
+  if (d.eps_next_year != null && Number.isFinite(Number(d.eps_next_year))) {
+    const val = Number(d.eps_next_year);
+    entries.push({
+      year: currentYear + 1,
+      label: `${currentYear + 1} (預估)`,
+      eps: val,
+      actual_eps: 0,
+      est_remainder_eps: val,
+      kind: 'est_next',
+      is_estimated: true,
+    });
+  }
+  return entries.sort((a, b) => a.year - b.year);
+}
+
+function renderEpsTrendChart(d, mode = 'annual') {
+  const numFmt = (v, dp = 2) =>
+    v == null || isNaN(v)
+      ? '—'
+      : Number(v).toLocaleString(undefined, { minimumFractionDigits: dp, maximumFractionDigits: dp });
+
+  const epsTitleEl = document.getElementById('chart-eps-title');
+  const quarters = Array.isArray(d.eps_quarters) ? d.eps_quarters : [];
+  const useQuarter = mode === 'quarter' && quarters.length > 0;
 
   if (chartEPSTrend) {
     try {
       chartEPSTrend.destroy();
     } catch (e) {}
   }
-  const ctxEPS = document.getElementById('chart-eps-trend').getContext('2d');
+  const canvas = document.getElementById('chart-eps-trend');
+  if (!canvas) return;
+  const ctxEPS = canvas.getContext('2d');
+
+  if (useQuarter) {
+    if (epsTitleEl) {
+      epsTitleEl.textContent = `單季 EPS 歷史與預估 (${quarters[0].label}–${quarters[quarters.length - 1].label})`;
+    }
+    const labels = quarters.map((q) => q.label);
+    const actualData = quarters.map((q) => (!q.is_estimated ? Number(q.eps) : 0));
+    const estData = quarters.map((q) => (q.is_estimated ? Number(q.eps) : 0));
+
+    chartEPSTrend = new Chart(ctxEPS, {
+      type: 'bar',
+      data: {
+        labels,
+        datasets: [
+          {
+            label: '實際 EPS',
+            data: actualData,
+            backgroundColor: 'rgba(148, 163, 184, 0.78)',
+            borderColor: '#cbd5e1',
+            borderWidth: 1,
+            borderRadius: 4,
+          },
+          {
+            label: '預估 EPS',
+            data: estData,
+            backgroundColor: 'rgba(249, 115, 22, 0.88)',
+            borderColor: '#fb923c',
+            borderWidth: 1,
+            borderRadius: 4,
+          },
+        ],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: {
+          legend: { position: 'top', labels: { boxWidth: 12, color: '#f4f4f5' } },
+          tooltip: {
+            callbacks: {
+              label: (ctx) => {
+                if (!ctx.raw) return null;
+                return `${ctx.dataset.label}: $${numFmt(ctx.raw, 2)} 元/股`;
+              },
+            },
+          },
+        },
+        scales: {
+          y: {
+            stacked: true,
+            grid: { color: 'rgba(255,255,255,0.05)' },
+            title: { display: true, text: 'EPS (元/股)', color: '#a1a1aa' },
+            ticks: { color: '#a1a1aa', callback: (v) => `$${numFmt(v, 1)}` },
+          },
+          x: {
+            stacked: true,
+            grid: { display: false },
+            ticks: { color: '#a1a1aa', font: { size: 10.5 }, maxRotation: 30, minRotation: 0 },
+          },
+        },
+      },
+    });
+    return;
+  }
+
+  const history =
+    Array.isArray(d.eps_history) && d.eps_history.length > 0
+      ? d.eps_history
+      : buildFallbackAnnualEpsHistory(d);
+
+  if (epsTitleEl) {
+    if (history.length >= 2) {
+      epsTitleEl.textContent = `EPS 歷史與預估 (${history[0].year}–${history[history.length - 1].year})`;
+    } else {
+      epsTitleEl.textContent = 'EPS 歷史與預估';
+    }
+  }
+
+  const labels = history.length ? history.map((h) => h.label) : ['今年 (預估)', '明年 (預估)'];
+  const actualSeries = history.length
+    ? history.map((h) => (h.actual_eps != null ? Number(h.actual_eps) : !h.is_estimated ? Number(h.eps) : 0))
+    : [0, 0];
+  const cyEstSeries = history.length
+    ? history.map((h) =>
+        h.kind === 'est_current' || h.kind === 'fallback_est'
+          ? Number(h.est_remainder_eps != null ? h.est_remainder_eps : h.eps)
+          : 0
+      )
+    : [Number(d.eps_this_year || 0), 0];
+  const nyEstSeries = history.length
+    ? history.map((h) =>
+        h.kind === 'est_next' ? Number(h.est_remainder_eps != null ? h.est_remainder_eps : h.eps) : 0
+      )
+    : [0, Number(d.eps_next_year || 0)];
+
   chartEPSTrend = new Chart(ctxEPS, {
     type: 'bar',
     data: {
-      labels: epsYears.length ? epsYears : ['今年 (預估)', '明年 (預估)'],
+      labels,
       datasets: [
         {
-          label: '每股盈餘 EPS (元/股)',
-          data: epsVals.length ? epsVals : [0, 0],
-          backgroundColor: epsYears.map((y) =>
-            String(y).includes('預') ? 'rgba(249,115,22,0.88)' : 'rgba(161,161,170,0.65)'
-          ),
-          borderRadius: 6,
+          label: '實際',
+          data: actualSeries,
+          backgroundColor: 'rgba(148, 163, 184, 0.78)',
+          borderColor: '#cbd5e1',
+          borderWidth: 1,
+          borderRadius: 5,
+        },
+        {
+          label: '今年預估',
+          data: cyEstSeries,
+          backgroundColor: 'rgba(249, 115, 22, 0.88)',
+          borderColor: '#fb923c',
+          borderWidth: 1,
+          borderRadius: 5,
+        },
+        {
+          label: '明年預估',
+          data: nyEstSeries,
+          backgroundColor: 'rgba(34, 197, 94, 0.85)',
+          borderColor: '#4ade80',
+          borderWidth: 1,
+          borderRadius: 5,
         },
       ],
     },
     options: {
       responsive: true,
       maintainAspectRatio: false,
+      interaction: { mode: 'index', intersect: false },
       plugins: {
         legend: { position: 'top', labels: { boxWidth: 12, color: '#f4f4f5' } },
         tooltip: {
           callbacks: {
             label: (ctx) => {
-              const labelText = String(ctx.label).includes('預') ? '預估 EPS' : '歷史 EPS';
-              return `${labelText}: $${numFmt(ctx.raw, 2)} 元/股`;
+              const row = history[ctx.dataIndex];
+              if (!ctx.raw) return null;
+              if (ctx.datasetIndex === 0 && row?.kind === 'est_current' && row.known_quarters) {
+                return `已公告前 ${row.known_quarters} 季實際: $${numFmt(ctx.raw, 2)} 元/股`;
+              }
+              if (ctx.datasetIndex === 1 && row?.kind === 'est_current' && row.actual_eps > 0) {
+                return `剩餘季度預估: $${numFmt(ctx.raw, 2)} 元/股`;
+              }
+              if (ctx.datasetIndex === 1 && row?.kind === 'fallback_est') {
+                return `推估參考 EPS: $${numFmt(ctx.raw, 2)} 元/股`;
+              }
+              return `${ctx.dataset.label} EPS: $${numFmt(ctx.raw, 2)} 元/股`;
+            },
+            afterBody: (items) => {
+              const idx = items[0]?.dataIndex;
+              const row = idx != null ? history[idx] : null;
+              if (row && row.kind === 'est_current' && row.actual_eps > 0) {
+                return [`全年預估合計: $${numFmt(row.eps, 2)} 元/股`];
+              }
+              return [];
             },
           },
         },
       },
       scales: {
         y: {
+          stacked: true,
           grid: { color: 'rgba(255,255,255,0.05)' },
           title: { display: true, text: 'EPS (元/股)', color: '#a1a1aa' },
           ticks: { color: '#a1a1aa', callback: (v) => `$${numFmt(v, 1)}` },
         },
-        x: { grid: { display: false }, ticks: { color: '#a1a1aa' } },
+        x: {
+          stacked: true,
+          grid: { display: false },
+          ticks: { color: '#a1a1aa' },
+        },
       },
     },
   });
-
-  // 同業關鍵指標完整分布直方圖
-  renderIndustryDistributionChart(d, activeDistMetric);
 }
 
 function drawCanvasPERiver(d) {
@@ -1234,8 +1515,15 @@ function drawCanvasPERiver(d) {
   const highs = peTable.map((r) => r.price_high || d.price_current * 1.2);
   const lows = peTable.map((r) => r.price_low || d.price_current * 0.8);
   const cur = d.price_current || 100;
-  const maxV = Math.max(...highs, cur) * 1.1;
-  const minV = Math.min(...lows, cur) * 0.9;
+  const closes = peTable.map((r) =>
+    r.avg_close != null && Number(r.avg_close) > 0
+      ? Number(r.avg_close)
+      : r.price_high && r.price_low
+      ? (Number(r.price_high) + Number(r.price_low)) / 2
+      : cur
+  );
+  const maxV = Math.max(...highs, ...closes, cur) * 1.1;
+  const minV = Math.min(...lows, ...closes, cur) * 0.9;
 
   const w = cvs.width,
     h = cvs.height,
@@ -1247,6 +1535,16 @@ function drawCanvasPERiver(d) {
   ctx.lineWidth = 3;
   ctx.beginPath();
   highs.forEach((v, i) => {
+    const x = getX(i),
+      y = getY(v);
+    i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+  });
+  ctx.stroke();
+
+  ctx.strokeStyle = '#38bdf8';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  closes.forEach((v, i) => {
     const x = getX(i),
       y = getY(v);
     i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
@@ -1316,25 +1614,37 @@ function drawCanvasEPSTrend(d) {
   cvs.height = 200;
   ctx.clearRect(0, 0, cvs.width, cvs.height);
 
-  const curY = new Date().getFullYear();
-  const labels = [`${curY}(預)`, `${curY + 1}(預)`];
-  const vals = [d.eps_this_year || 0, d.eps_next_year || 0];
+  const history =
+    Array.isArray(d.eps_history) && d.eps_history.length > 0
+      ? d.eps_history
+      : buildFallbackAnnualEpsHistory(d);
+  if (!history.length) return;
+
+  const vals = history.map((h) => Number(h.eps) || 0);
   const w = cvs.width,
     h = cvs.height,
-    padding = 40;
-  const maxE = Math.max(...vals, 10) * 1.2;
-  const barW = 60;
+    padding = 36;
+  const maxE = Math.max(...vals, 1) * 1.2;
+  const slot = (w - 2 * padding) / Math.max(1, history.length);
+  const barW = Math.min(54, Math.max(16, slot - 12));
 
-  vals.forEach((v, i) => {
-    const barH = (v / maxE) * (h - 2 * padding);
-    const x = padding + 50 + i * 120;
+  history.forEach((item, i) => {
+    const v = Number(item.eps) || 0;
+    const barH = (Math.max(0, v) / maxE) * (h - 2 * padding);
+    const x = padding + i * slot + (slot - barW) / 2;
     const y = h - padding - barH;
-    ctx.fillStyle = i === 0 ? 'rgba(161,161,170,0.65)' : 'rgba(249,115,22,0.85)';
+    ctx.fillStyle =
+      item.kind === 'est_next'
+        ? 'rgba(34,197,94,0.85)'
+        : item.is_estimated
+        ? 'rgba(249,115,22,0.88)'
+        : 'rgba(148,163,184,0.78)';
     ctx.fillRect(x, y, barW, barH);
     ctx.fillStyle = '#f4f4f5';
-    ctx.font = '12px Plus Jakarta Sans, sans-serif';
-    ctx.fillText(`$${v.toFixed(1)}`, x + 10, y - 6);
-    ctx.fillText(labels[i], x + 5, h - padding + 16);
+    ctx.font = '11px Plus Jakarta Sans, sans-serif';
+    ctx.fillText(`$${v.toFixed(1)}`, x, y - 5);
+    ctx.fillStyle = '#a1a1aa';
+    ctx.fillText(item.label, x, h - padding + 14);
   });
 }
 
@@ -1373,14 +1683,23 @@ function renderDistributionBenchmarkTrack(key, dist, compFallback, meanFallback,
   const rawComp = dist?.company_value ?? compFallback;
   const hasComp = rawComp != null && Number.isFinite(Number(rawComp));
   const cVal = hasComp ? Number(rawComp) : null;
-  const meanVal = dist?.mean ?? meanFallback ?? 0;
-  const medVal = dist?.median ?? medianFallback ?? 0;
-  const q1 = dist?.q1 ?? Math.min(meanVal, medVal);
-  const q3 = dist?.q3 ?? Math.max(meanVal, medVal);
-  const minVal = dist?.min ?? Math.min(cVal ?? medVal, meanVal, medVal, q1);
-  const maxVal = dist?.max ?? Math.max(cVal ?? medVal, meanVal, medVal, q3);
+  const meanVal = Number(dist?.mean ?? meanFallback ?? 0);
+  const medVal = Number(dist?.median ?? medianFallback ?? 0);
+  const q1 = Number(dist?.q1 ?? Math.min(meanVal, medVal));
+  const q3 = Number(dist?.q3 ?? Math.max(meanVal, medVal));
+  const rawMin = dist?.min != null && Number.isFinite(Number(dist.min)) ? Number(dist.min) : null;
+  const rawMax = dist?.max != null && Number.isFinite(Number(dist.max)) ? Number(dist.max) : null;
+
+  let loBound = rawMin != null ? Math.min(rawMin, q1, meanVal, medVal) : Math.min(q1, meanVal, medVal);
+  let hiBound = rawMax != null ? Math.max(rawMax, q3, meanVal, medVal) : Math.max(q3, meanVal, medVal);
+  if (cVal != null) {
+    loBound = Math.min(loBound, cVal);
+    hiBound = Math.max(hiBound, cVal);
+  }
 
   const isSuperior = cVal == null ? null : higherIsBetter ? cVal >= medVal : cVal <= medVal;
+  const rawLoShow = rawMin != null ? rawMin : loBound;
+  const rawHiShow = rawMax != null ? rawMax : hiBound;
 
   if (numsEl) {
     const rankStr =
@@ -1391,70 +1710,69 @@ function renderDistributionBenchmarkTrack(key, dist, compFallback, meanFallback,
       cVal != null
         ? `<span style="color:${isSuperior ? 'var(--emerald)' : 'var(--rose)'};font-weight:700;">本企業 ${cVal.toFixed(1)}${unit}</span>`
         : `<span style="color:var(--text-muted);font-weight:700;">本企業 N/A</span>`;
-    numsEl.innerHTML = `${compText} · 均 ${Number(meanVal).toFixed(1)}${unit} · 中位 ${Number(medVal).toFixed(1)}${unit}${rankStr}`;
+    const spanText = ` · 全距 ${rawLoShow.toFixed(1)}~${rawHiShow.toFixed(1)}${unit}`;
+    numsEl.innerHTML = `${compText} · 均 ${meanVal.toFixed(1)}${unit} · 中位 ${medVal.toFixed(1)}${unit}${spanText}${rankStr}`;
   }
 
-  // 建立兼顧中位數區間與極端值的可視刻度
-  const iqr = Math.max(2, q3 - q1);
-  let loBound = Math.max(minVal, q1 - 1.8 * iqr);
-  let hiBound = Math.min(maxVal, q3 + 1.8 * iqr);
-  loBound = Math.min(loBound, q1, meanVal, medVal, cVal ?? medVal);
-  hiBound = Math.max(hiBound, q3, meanVal, medVal, cVal ?? medVal);
-  if (Math.abs(hiBound - loBound) < 1) {
-    loBound -= 5;
-    hiBound += 5;
+  // 採用該產業實際全距 [min, max]；僅當全距為零時依數值比例微調
+  if (hiBound - loBound <= 1e-6) {
+    const halfSpan = Math.max(0.5, Math.abs(loBound) * 0.08);
+    loBound -= halfSpan;
+    hiBound += halfSpan;
   }
-  const pad = (hiBound - loBound) * 0.08;
-  loBound -= pad;
-  hiBound += pad;
   const span = hiBound - loBound || 1;
-  const toPct = (v) => Math.max(2, Math.min(98, ((v - loBound) / span) * 100));
+  const toPct = (v) => Math.max(2, Math.min(98, 2 + ((v - loBound) / span) * 96));
 
   const q1Pct = toPct(q1);
   const q3Pct = toPct(q3);
   const meanPct = toPct(meanVal);
   const medPct = toPct(medVal);
   const cPct = cVal != null ? toPct(cVal) : null;
+  const tagAlignClass = (pct) => (pct < 12 ? ' edge-left' : pct > 88 ? ' edge-right' : '');
 
-  // 同業樣本點位置（依據 bins 內代表樣本與 bin 分布）
-  const peerTicks = [];
-  if (dist?.bins) {
-    dist.bins.forEach((b) => {
-      if (b.peers_sample && b.peers_sample.length) {
-        b.peers_sample.forEach((p) => {
-          peerTicks.push({ pct: toPct(p.value), title: `${p.stock_id} ${p.name}: ${p.value}${unit}` });
-        });
-      }
-    });
-  }
+  // 繪製產業內全部同業樣本點（無 5 筆截斷，亦不被 IQR 上下限裁切）
+  const peerSource =
+    Array.isArray(dist?.peer_points) && dist.peer_points.length
+      ? dist.peer_points
+      : (dist?.bins || []).flatMap((b) => (Array.isArray(b.peers_sample) ? b.peers_sample : []));
+  const peerTicks = peerSource.map((p) => ({
+    pct: toPct(Number(p.value)),
+    title: `${p.stock_id} ${p.name}: ${Number(p.value).toFixed(1)}${unit}`,
+  }));
 
+  trackEl.title = `產業全距 ${rawLoShow.toFixed(1)} ~ ${rawHiShow.toFixed(1)}${unit}`;
   trackEl.innerHTML = `
     <div class="dist-iqr-band" style="left:${q1Pct.toFixed(1)}%;width:${Math.max(2, q3Pct - q1Pct).toFixed(1)}%;" title="同業 P25~P75: ${q1.toFixed(1)}~${q3.toFixed(1)}${unit}"></div>
     ${peerTicks.map((pt) => `<span class="dist-peer-dot" style="left:${pt.pct.toFixed(1)}%;" title="${escapeHtml(pt.title)}"></span>`).join('')}
-    <div class="dist-ref-line mean" style="left:${meanPct.toFixed(1)}%;" title="產業平均: ${Number(meanVal).toFixed(1)}${unit}">
-      <span class="dist-ref-tag mean">均 ${Number(meanVal).toFixed(1)}</span>
+    <div class="dist-ref-line mean" style="left:${meanPct.toFixed(1)}%;" title="產業平均: ${meanVal.toFixed(1)}${unit}">
+      <span class="dist-ref-tag mean${tagAlignClass(meanPct)}">均 ${meanVal.toFixed(1)}</span>
     </div>
-    <div class="dist-ref-line median" style="left:${medPct.toFixed(1)}%;" title="產業中位數: ${Number(medVal).toFixed(1)}${unit}">
-      <span class="dist-ref-tag median">中位 ${Number(medVal).toFixed(1)}</span>
+    <div class="dist-ref-line median" style="left:${medPct.toFixed(1)}%;" title="產業中位數: ${medVal.toFixed(1)}${unit}">
+      <span class="dist-ref-tag median${tagAlignClass(medPct)}">中位 ${medVal.toFixed(1)}</span>
     </div>
     ${cPct != null ? `<div class="dist-company-pin ${isSuperior ? 'superior' : 'inferior'}" style="left:${cPct.toFixed(1)}%;" title="本企業: ${cVal.toFixed(1)}${unit}"></div>` : ''}
   `;
 }
 
-function renderPriceBar(key, lo, hi, cur) {
+function renderPriceBar(key, lo, hi, cur, sharedBounds = null) {
   const fmt = (v) => (v == null || isNaN(v) ? '—' : Number(v).toFixed(1));
   const rangeTxtEl = document.getElementById(`lbl-${key}-range`);
   if (rangeTxtEl) rangeTxtEl.textContent = `${fmt(lo)} ~ ${fmt(hi)} 元`;
 
   if (!lo || !hi || !cur) return;
 
-  const margin = (hi - lo) * 0.25 || 10;
-  const vizMin = Math.max(0, lo - margin);
-  const vizMax = hi + margin;
+  const loAll = sharedBounds ? Math.min(sharedBounds.min, lo, cur) : Math.min(lo, cur);
+  const hiAll = sharedBounds ? Math.max(sharedBounds.max, hi, cur) : Math.max(hi, cur);
+  const dataSpan = hiAll - loAll;
+  const margin = dataSpan > 0 ? dataSpan * 0.12 : Math.max(1, hiAll * 0.1);
+  const vizMin = Math.max(0, loAll - margin);
+  const vizMax = hiAll + margin;
   const range = vizMax - vizMin || 1;
 
-  const leftPct = Math.max(0, ((lo - vizMin) / range) * 100).toFixed(1);
-  const widthPct = Math.min(100 - leftPct, Math.max(12, ((hi - lo) / range) * 100)).toFixed(1);
+  const leftNum = Math.max(2, Math.min(96, ((lo - vizMin) / range) * 100));
+  const rightNum = Math.max(leftNum + 3, Math.min(98, ((hi - vizMin) / range) * 100));
+  const leftPct = leftNum.toFixed(1);
+  const widthPct = Math.max(3, rightNum - leftNum).toFixed(1);
   const curPct = Math.max(2, Math.min(98, ((cur - vizMin) / range) * 100)).toFixed(1);
 
   const fillEl = document.getElementById(`fill-${key}`);
@@ -1488,7 +1806,7 @@ function renderGauge(rr) {
   const rrEl = document.getElementById('g-rr-value');
   if (rrEl) {
     rrEl.textContent = rr == null || !isFinite(rr) ? '99.0' : Number(rr).toFixed(2);
-    rrEl.style.color = val >= 3 ? 'var(--emerald)' : val >= 2 ? 'var(--orange-lite)' : 'var(--rose)';
+    rrEl.style.color = val >= 3 ? 'var(--emerald)' : val >= 1.5 ? 'var(--orange-lite)' : 'var(--rose)';
   }
 }
 
@@ -1520,9 +1838,13 @@ function renderValuationStages(d) {
     const con = d.price_range_conservative || {};
     const sta = d.price_range_static_pe || {};
     const rrCon = d.rr_conservative || {};
+    const rrSta = d.rr_static_pe || {};
+    const winScenario = d.winning_scenario === 'static_pe' ? 'static_pe' : 'conservative';
+    const winRr = d.rr_winning || (winScenario === 'static_pe' ? rrSta : rrCon);
+    const winLabel = winScenario === 'static_pe' ? '近一年不動' : '保守均值';
     const curPrice = d.price_current || 0;
     const cashDiv = d.cash_div || 0;
-    const refPrice = rrCon.ref_price != null ? rrCon.ref_price : curPrice - cashDiv;
+    const refPrice = winRr.ref_price != null ? winRr.ref_price : curPrice - cashDiv;
     const navCur = d.nav_per_share || 0;
     const navNext = d.nav_next_year || navCur;
     const bvpsGrowth = d.bvps_growth_rate || 0;
@@ -1533,6 +1855,7 @@ function renderValuationStages(d) {
         : d.nav_source === 'mops_equity'
         ? 'MOPS 季報權益換算'
         : 'BWIBBU PB 反推';
+    const divNote = d.dividend_status_label || '';
 
     container.innerHTML = `
       <div class="stage-card">
@@ -1571,9 +1894,10 @@ function renderValuationStages(d) {
         <div class="formula-box">P_ref = P_cur - CashDiv, RR = Upside / Downside</div>
         <div class="var-grid">
           <div class="var-row"><span class="var-name"><span class="var-symbol">P_ref</span>參考價 (扣息 $${fmt(cashDiv)})</span><span class="var-val">${cur(refPrice)}</span></div>
-          <div class="var-row"><span class="var-name"><span class="var-symbol">Up / Down</span>上檔 / 下檔空間</span><span class="var-val">${pct(rrCon.upside)} / ${pct(rrCon.downside)}</span></div>
+          <div class="var-row"><span class="var-name"><span class="var-symbol">Up / Down</span>上檔 / 下檔 (${winLabel})</span><span class="var-val">${pct(winRr.upside)} / ${pct(winRr.downside)}</span></div>
           <div class="var-row"><span class="var-name"><span class="var-symbol">RR</span>最佳盈虧比</span><span class="var-val highlight">${fmt(d.best_risk_reward)} (${cls.label || '—'})</span></div>
         </div>
+        ${divNote ? `<div class="stage-note-row">${escapeHtml(divNote)}</div>` : ''}
       </div>
     `;
     return;
@@ -1582,6 +1906,7 @@ function renderValuationStages(d) {
   const mTrend = d.monthly_trend || [];
   const currentMonth =
     d.revenue_latest_month || (mTrend.length ? parseInt(String(mTrend[0].data_ym || '').slice(-2), 10) || 6 : 6);
+  const revYearLabel = d.revenue_latest_year ? `${d.revenue_latest_year} 年 · ` : '';
   const estRev = d.est_annual_revenue || 0;
   const ytdRev = d.revenue_ytd || (currentMonth > 0 ? (estRev / 12) * currentMonth : estRev);
   const estMethodMap = {
@@ -1595,18 +1920,37 @@ function renderValuationStages(d) {
 
   const avgMargin = d.avg_net_margin || 0;
   const estAnnualNi = d.est_annual_net_income || 0;
+  const estAnnualNiAdj = d.est_annual_net_income_adjusted ?? estAnnualNi;
   const estQuarterlyNi = estAnnualNi / 4;
   const quartersUsed = d.quarters_used || 4;
   const marginSource = d.margin_source || 'income_statement';
 
   const shares = d.shares_outstanding || 0;
   const knownQuarters = d.known_quarters || 0;
+  const knownSourceLabel =
+    d.known_quarters_source === 'manual'
+      ? '手動指定'
+      : d.known_quarters_source === 'auto_income'
+      ? '自動帶入損益表'
+      : '';
+  const knownEpsSum = Array.isArray(d.known_quarters_eps)
+    ? d.known_quarters_eps.reduce((acc, v) => acc + (Number(v) || 0), 0)
+    : null;
+  const prefShares = Number(d.company_history?.preferred_shares || 0);
   const epsCY = d.eps_this_year || 0;
 
   const growthRate = d.revenue_growth_rate || 0;
-  const latestYoY = mTrend.length ? parseFloat(mTrend[0].rev_yoy_pct) || 0 : 0;
+  const geoMeanGrowth = d.geo_mean_growth ?? growthRate;
+  const latestMonthYoyDec =
+    d.latest_month_yoy != null
+      ? Number(d.latest_month_yoy)
+      : mTrend.length
+      ? (parseFloat(mTrend[0].rev_yoy_pct) || 0) / 100
+      : 0;
+  const growthWindowLabel =
+    d.growth_window_label || `近 ${d.growth_months_used || Math.min(6, mTrend.length) || 6} 個月`;
 
-  const estNextNi = d.est_next_net_income || estAnnualNi * (1 + growthRate);
+  const estNextNi = d.est_next_net_income || estAnnualNiAdj * (1 + growthRate);
   const epsNY = d.eps_next_year || 0;
 
   const peTable = d.pe_table || [];
@@ -1618,18 +1962,25 @@ function renderValuationStages(d) {
   const peLowLast = peLows.length ? peLows[peLows.length - 1] : 0;
   const peGrowth = d.pe_growth || 0;
   const epsGrowth = d.eps_growth || 0;
+  const step61Note = d.pe_eps_growth_note || '';
+  const step61IsWarn = d.pe_eps_growth_status === 'warning';
 
   const con = d.price_range_conservative || {};
   const sta = d.price_range_static_pe || {};
 
   const curPrice = d.price_current || 0;
   const cashDiv = d.cash_div || 0;
-  const refPrice = curPrice - cashDiv;
   const rrCon = d.rr_conservative || {};
-  const upside = rrCon.upside != null ? rrCon.upside : con.price_upper ? con.price_upper / refPrice - 1 : 0;
-  const downside = rrCon.downside != null ? rrCon.downside : con.price_lower ? 1 - con.price_lower / refPrice : 0;
+  const rrSta = d.rr_static_pe || {};
+  const winScenario = d.winning_scenario === 'static_pe' ? 'static_pe' : 'conservative';
+  const winRr = d.rr_winning || (winScenario === 'static_pe' ? rrSta : rrCon);
+  const winScenarioLabel = winScenario === 'static_pe' ? '近一年不動' : '保守均值';
+  const refPrice = winRr.ref_price != null ? winRr.ref_price : curPrice - cashDiv;
+  const upside = winRr.upside != null ? winRr.upside : 0;
+  const downside = winRr.downside != null ? winRr.downside : 0;
   const bestRR = d.best_risk_reward || 0;
   const cls = d.classification || {};
+  const divNote = d.dividend_status_label || (d.is_already_ex_div ? '已除息年度，參考價不重複扣息' : '');
 
   container.innerHTML = `
     <div class="stage-card">
@@ -1643,7 +1994,7 @@ function renderValuationStages(d) {
       }</div>
       <div class="var-grid">
         <div class="var-row">
-          <span class="var-name"><span class="var-symbol">R_ytd</span>累計營收 (${d.revenue_latest_ym || ''})</span>
+          <span class="var-name"><span class="var-symbol">R_ytd</span>累計營收 (${revYearLabel}${d.revenue_latest_ym || ''})</span>
           <span class="var-val">${(ytdRev / 1e5).toFixed(2)} 億元</span>
         </div>
         <div class="var-row">
@@ -1681,10 +2032,19 @@ function renderValuationStages(d) {
       <div class="formula-box">${knownQuarters > 0 ? 'ÊPS_cy = ∑EPS_k + (NÎ_q × 1000 / S) × (4 - k)' : 'ÊPS_cy = (NÎ_cy × 1000) / S'}</div>
       <div class="var-grid">
         <div class="var-row"><span class="var-name"><span class="var-symbol">S</span>流通股數</span><span class="var-val">${(shares / 1e8).toFixed(2)} 億股</span></div>
-        <div class="var-row"><span class="var-name"><span class="var-symbol">k</span>已公告季數</span><span class="var-val">${knownQuarters} 季</span></div>
-        <div class="var-row"><span class="var-name"><span class="var-symbol">Mode</span>推算模式</span><span class="var-val">${marginSource === 'income_statement' ? '損益表推估' : 'BWIBBU 推估'}</span></div>
+        <div class="var-row"><span class="var-name"><span class="var-symbol">k</span>已公告季數</span><span class="var-val">${knownQuarters} 季${knownSourceLabel ? ` (${knownSourceLabel})` : ''}</span></div>
+        ${
+          knownQuarters > 0 && knownEpsSum != null
+            ? `<div class="var-row"><span class="var-name"><span class="var-symbol">∑EPS_k</span>已公告累計 EPS</span><span class="var-val">${fmt(knownEpsSum)} 元</span></div>`
+            : `<div class="var-row"><span class="var-name"><span class="var-symbol">Mode</span>推算模式</span><span class="var-val">${marginSource === 'income_statement' ? '損益表推估' : marginSource === 'scenario_override' ? '情境參數覆寫' : 'BWIBBU 推估'}</span></div>`
+        }
         <div class="var-row"><span class="var-name"><span class="var-symbol">ÊPS_cy</span>今年預估 EPS</span><span class="var-val highlight">${fmt(epsCY)} 元</span></div>
       </div>
+      ${
+        prefShares > 0
+          ? `<div class="stage-note-row warn">注意：流通在外含特別股 ${(prefShares / 1e4).toFixed(0)} 萬股，普通股盈餘須考量特別股股利分配</div>`
+          : ''
+      }
     </div>
 
     <div class="stage-card">
@@ -1695,9 +2055,9 @@ function renderValuationStages(d) {
       <div class="stage-title">預估明年營收成長率</div>
       <div class="formula-box">g = min( ∏(1 + g_j)^(1/m) - 1, g_latest )</div>
       <div class="var-grid">
-        <div class="var-row"><span class="var-name"><span class="var-symbol">m</span>採計月數</span><span class="var-val">近 ${d.growth_months_used || Math.min(6, mTrend.length) || 6} 個月</span></div>
-        <div class="var-row"><span class="var-name"><span class="var-symbol">g_geo</span>幾何平均年增率</span><span class="var-val">${pct(growthRate)}</span></div>
-        <div class="var-row"><span class="var-name"><span class="var-symbol">g_latest</span>最新單月 YoY</span><span class="var-val">${latestYoY ? (latestYoY > 0 ? '+' : '') + latestYoY.toFixed(2) + '%' : '—'}</span></div>
+        <div class="var-row"><span class="var-name"><span class="var-symbol">區間</span>採計窗口</span><span class="var-val">${escapeHtml(growthWindowLabel)}</span></div>
+        <div class="var-row"><span class="var-name"><span class="var-symbol">g_geo</span>幾何平均年增率</span><span class="var-val">${pct(geoMeanGrowth)}</span></div>
+        <div class="var-row"><span class="var-name"><span class="var-symbol">g_latest</span>最新單月 YoY</span><span class="var-val">${pct(latestMonthYoyDec)}</span></div>
         <div class="var-row"><span class="var-name"><span class="var-symbol">g</span>保守成長率</span><span class="var-val highlight">${pct(growthRate)}</span></div>
       </div>
     </div>
@@ -1708,8 +2068,9 @@ function renderValuationStages(d) {
         <span class="stage-target-var">ÊPS_ny</span>
       </div>
       <div class="stage-title">預估明年淨利與 EPS</div>
-      <div class="formula-box">NÎ_ny = NÎ_cy × (1 + g), ÊPS_ny = (NÎ_ny × 1000) / S</div>
+      <div class="formula-box">NÎ_ny = NÎ_cy_adj × (1 + g), ÊPS_ny = (NÎ_ny × 1000) / S</div>
       <div class="var-grid">
+        <div class="var-row"><span class="var-name"><span class="var-symbol">NÎ_cy_adj</span>銜接今年稅後淨利</span><span class="var-val">${(estAnnualNiAdj / 1e5).toFixed(2)} 億元</span></div>
         <div class="var-row"><span class="var-name"><span class="var-symbol">1 + g</span>成長乘數</span><span class="var-val">${(1 + growthRate).toFixed(4)}</span></div>
         <div class="var-row"><span class="var-name"><span class="var-symbol">NÎ_ny</span>預估明年淨利</span><span class="var-val">${(estNextNi / 1e5).toFixed(2)} 億元</span></div>
         <div class="var-row"><span class="var-name"><span class="var-symbol">ÊPS_ny</span>明年預估 EPS</span><span class="var-val highlight">${fmt(epsNY)} 元</span></div>
@@ -1729,6 +2090,7 @@ function renderValuationStages(d) {
         <div class="var-row"><span class="var-name"><span class="var-symbol">PE_last</span>近一年 PE 區間</span><span class="var-val">${fmt(peLowLast)} ~ ${fmt(peHighLast)} 倍</span></div>
         <div class="var-row"><span class="var-name"><span class="var-symbol">Δ_pe / Δ_eps</span>PE / EPS 動能</span><span class="var-val">${pct(peGrowth)} / ${pct(epsGrowth)}</span></div>
       </div>
+      ${step61Note ? `<div class="stage-note-row${step61IsWarn ? ' warn' : ''}">${escapeHtml(step61Note)}</div>` : ''}
     </div>
 
     <div class="stage-card">
@@ -1755,9 +2117,10 @@ function renderValuationStages(d) {
       <div class="var-grid">
         <div class="var-row"><span class="var-name"><span class="var-symbol">P_cur (Div)</span>目前股價 (現金股利)</span><span class="var-val">${cur(curPrice)} (${cur(cashDiv)})</span></div>
         <div class="var-row"><span class="var-name"><span class="var-symbol">P_ref</span>扣除股利參考價</span><span class="var-val">${cur(refPrice)}</span></div>
-        <div class="var-row"><span class="var-name"><span class="var-symbol">Up / Down</span>上檔 / 下檔空間</span><span class="var-val">${pct(upside)} / ${pct(downside)}</span></div>
+        <div class="var-row"><span class="var-name"><span class="var-symbol">Up / Down</span>上檔 / 下檔 (${winScenarioLabel})</span><span class="var-val">${pct(upside)} / ${pct(downside)}</span></div>
         <div class="var-row"><span class="var-name"><span class="var-symbol">RR</span>最佳盈虧比</span><span class="var-val highlight">${fmt(bestRR)} (${cls.label || '—'})</span></div>
       </div>
+      ${divNote ? `<div class="stage-note-row">${escapeHtml(divNote)}</div>` : ''}
     </div>
   `;
 }

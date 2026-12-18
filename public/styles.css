@@ -370,10 +370,10 @@ a:focus-visible {
   color: var(--text-muted);
 }
 
-/* ─── Hero Metrics Grid (4 Key Valuation Numbers) ─── */
+/* ─── Hero Metrics Grid (2 Key EPS Numbers) ─── */
 .metrics-hero-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
   margin-bottom: 12px;
 }
@@ -544,6 +544,64 @@ a:focus-visible {
   font-weight: 500;
   color: var(--text-muted);
   font-family: var(--font-mono);
+}
+
+.river-price-summary {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 10px;
+  background: var(--bg-inset);
+  border: 1px solid rgba(249, 115, 22, 0.35);
+  border-radius: 7px;
+}
+
+.river-price-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.river-price-value {
+  font-size: 15px;
+  font-weight: 800;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--orange-lite);
+}
+
+.eps-summary-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.eps-summary-chip {
+  gap: 6px;
+}
+
+.eps-summary-chip.pos {
+  border-color: rgba(34, 197, 94, 0.35);
+}
+
+.river-price-value.eps-ny {
+  color: var(--emerald);
+}
+
+.eps-unit {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.eps-mode-tabs {
+  padding: 2px;
+}
+
+.eps-mode-tabs .ts-tab {
+  padding: 2px 8px;
+  font-size: 11px;
 }
 
 .empty-hint {
@@ -783,7 +841,7 @@ a:focus-visible {
 .dist-peer-dot {
   position: absolute;
   top: 50%;
-  width: 4px;
+  width: 3px;
   height: 10px;
   border-radius: 2px;
   background: rgba(161, 161, 170, 0.35);
@@ -832,6 +890,15 @@ a:focus-visible {
   top: 100%;
   margin-top: 3px;
   color: #f4f4f5;
+}
+.dist-ref-tag.edge-left {
+  left: 0;
+  transform: none;
+}
+.dist-ref-tag.edge-right {
+  left: auto;
+  right: 0;
+  transform: none;
 }
 
 .dist-company-pin {
@@ -984,7 +1051,7 @@ a:focus-visible {
   align-items: center;
   justify-content: center;
   transition: all 0.5s var(--transition);
-  overflow: hidden;
+  overflow: visible;
   padding: 0 6px;
 }
 
@@ -2791,7 +2858,9 @@ footer a {
   .nav-status-meta {
     display: none;
   }
-  .metrics-hero-grid,
+  .metrics-hero-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .sh-metrics-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
