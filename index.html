@@ -5,7 +5,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>台股估值與市場掃描系統</title>
-  <meta name="description" content="台股個股本益比 / 淨值比估值、歷史趨勢圖表、集保股權籌碼、全市場掃描與自選觀察清單。" />
+  <meta name="description" content="台股個股本益比 / 淨值比估值、歷史趨勢圖表、集保股權籌碼、市場掃描與自選觀察清單。" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
@@ -17,7 +17,7 @@
       document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"><\/script>');
     }
   </script>
-  <link rel="stylesheet" href="./public/styles.css?v=20261218f" />
+  <link rel="stylesheet" href="./public/styles.css?v=20261218g" />
 </head>
 
 <body>
@@ -35,7 +35,7 @@
       <nav class="nav-tabs" id="main-nav-tabs" aria-label="主功能分頁">
         <button type="button" class="nav-tab active" data-tab="single" onclick="switchTab('single')">個股估值</button>
         <button type="button" class="nav-tab" data-tab="shareholding" onclick="switchTab('shareholding')">股權籌碼</button>
-        <button type="button" class="nav-tab" data-tab="scan" onclick="switchTab('scan')">全市場掃描</button>
+        <button type="button" class="nav-tab" data-tab="scan" onclick="switchTab('scan')">市場掃描</button>
         <button type="button" class="nav-tab" data-tab="watchlist" onclick="switchTab('watchlist')">自選清單 <span id="watchlist-nav-count"></span></button>
       </nav>
 
@@ -141,18 +141,36 @@
             </div>
             <div class="rr-gauge-wrap">
               <div class="rr-gauge">
-                <svg viewBox="0 0 200 110">
-                  <path d="M 20 100 A 80 80 0 0 1 180 100" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="16"
-                    stroke-linecap="round" />
-                  <path id="gauge-arc" d="M 20 100 A 80 80 0 0 1 180 100" fill="none" stroke="url(#gaugeGrad)"
-                    stroke-width="16" stroke-linecap="round" stroke-dasharray="251.3" stroke-dashoffset="251.3" />
+                <svg viewBox="0 0 220 116" aria-label="盈虧比儀表板">
                   <defs>
                     <linearGradient id="gaugeGrad" x1="0%" y1="0%" x2="100%" y2="0%">
                       <stop offset="0%" stop-color="#ef4444" />
-                      <stop offset="50%" stop-color="#facc15" />
-                      <stop offset="100%" stop-color="#38bdf8" />
+                      <stop offset="28%" stop-color="#f97316" />
+                      <stop offset="55%" stop-color="#facc15" />
+                      <stop offset="100%" stop-color="#22c55e" />
                     </linearGradient>
                   </defs>
+                  <path d="M 34 102 A 76 76 0 0 1 186 102" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="12"
+                    stroke-linecap="round" />
+                  <path id="gauge-arc" d="M 34 102 A 76 76 0 0 1 186 102" fill="none" stroke="url(#gaugeGrad)"
+                    stroke-width="12" stroke-linecap="round" stroke-dasharray="238.8" stroke-dashoffset="238.8" />
+                  <!-- 刻度與 1.5x 門檻線 -->
+                  <line x1="44" y1="102" x2="49" y2="102" class="rr-gauge-tick" />
+                  <line x1="63.3" y1="55.3" x2="49.2" y2="41.2" class="rr-gauge-tick threshold" />
+                  <line x1="110" y1="36" x2="110" y2="41" class="rr-gauge-tick" />
+                  <line x1="156.7" y1="55.3" x2="153.1" y2="58.9" class="rr-gauge-tick" />
+                  <line x1="176" y1="102" x2="171" y2="102" class="rr-gauge-tick" />
+                  <text x="16" y="106" text-anchor="middle" class="rr-gauge-scale">0</text>
+                  <text x="38" y="34" text-anchor="middle" class="rr-gauge-scale threshold">1.5</text>
+                  <text x="110" y="15" text-anchor="middle" class="rr-gauge-scale">3</text>
+                  <text x="181" y="34" text-anchor="middle" class="rr-gauge-scale">4.5</text>
+                  <text x="204" y="106" text-anchor="middle" class="rr-gauge-scale">6+</text>
+                  <!-- 儀表板指針 -->
+                  <g id="gauge-needle" class="rr-gauge-needle">
+                    <polygon points="110,33 106.5,105 113.5,105" fill="#f8fafc" />
+                  </g>
+                  <circle cx="110" cy="102" r="7.5" fill="#09090b" stroke="rgba(255,255,255,0.28)" stroke-width="1.5" />
+                  <circle id="gauge-pivot-dot" cx="110" cy="102" r="3.8" fill="#fb923c" />
                 </svg>
                 <div class="rr-label">
                   <div class="rr-value" id="g-rr-value">—</div>
@@ -613,9 +631,9 @@
       </div>
     </div>
 
-    <!-- ─── TAB 3: 全市場掃描 ─── -->
+    <!-- ─── TAB 3: 市場掃描 ─── -->
     <div id="tab-scan" class="hidden">
-      <section class="toolbar-panel" aria-label="全市場掃描條件">
+      <section class="toolbar-panel" aria-label="市場掃描條件">
         <div class="scan-action-bar">
           <button type="button" class="btn-primary scan-primary-btn" id="btn-scan-start" onclick="runScan('full', false)">
             <span id="scan-btn-icon"></span><span id="scan-btn-text">開始掃描</span>
@@ -800,11 +818,11 @@
 
   </main>
 
-  <!-- 全市場同步與排程 Modal -->
+  <!-- 市場同步與排程 Modal -->
   <div id="mops-batch-modal" class="modal-overlay hidden">
     <div class="modal-card">
       <div class="modal-header">
-        <div class="modal-title">全市場資料同步與排程</div>
+        <div class="modal-title">市場資料同步與排程</div>
         <button type="button" class="modal-close-btn" aria-label="關閉" onclick="closeMasterSyncModal()">&times;</button>
       </div>
       <div class="modal-body">
@@ -869,7 +887,7 @@
         <div class="modal-controls-row">
           <span class="card-meta">執行紀錄</span>
           <div class="card-actions-inline">
-            <button type="button" class="btn-primary btn-compact" id="btn-start-mops-batch" onclick="startMasterMarketSync()">全市場同步</button>
+            <button type="button" class="btn-primary btn-compact" id="btn-start-mops-batch" onclick="startMasterMarketSync()">市場同步</button>
             <button type="button" class="btn-danger btn-compact" id="btn-stop-mops-batch" onclick="stopMasterMarketSync()" disabled>停止</button>
           </div>
         </div>
@@ -904,8 +922,8 @@
 
   <script src="./public/js/core.js?v=20261217c"></script>
   <script src="./public/js/shareholding.js?v=20261218e"></script>
-  <script src="./public/js/financials.js?v=20261218f"></script>
-  <script src="./public/js/valuation.js?v=20261218f"></script>
+  <script src="./public/js/financials.js?v=20261218g"></script>
+  <script src="./public/js/valuation.js?v=20261218g"></script>
   <script src="./public/js/scanner.js?v=20261217c"></script>
   <script src="./public/js/watchlist.js?v=20261217c"></script>
 </body>

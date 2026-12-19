@@ -850,11 +850,22 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
           ? 'P/B 淨值倍數上下檔比例，整合高點回撤 20% 停損、大股東出貨與向上空間 ≤ 5% 風控'
           : 'P/E 倍數上下檔空間與盈虧比，整合高點回撤 20% 停損、大股東出貨與向上空間 ≤ 5% 風控',
       passed: bestRiskReward >= 1.5,
-      detail: `盈虧比 ${bestRiskReward.toFixed(2)} | 上檔空間 ${upside >= 0 ? '+' : ''}${(upside * 100).toFixed(1)}% vs ${downside > 0 ? `下檔風險 -${(downside * 100).toFixed(1)}%` : `低於下限 +${(Math.abs(downside) * 100).toFixed(1)}% 安全墊`}`,
+      detail: (() => {
+        const upPct = upside * 100;
+        const downPct = downside * 100;
+        const fmtPct = (v: number) => (Math.abs(v) > 0 && Math.abs(v) < 0.1 ? v.toFixed(2) : v.toFixed(1));
+        const downText =
+          downside > 0
+            ? `下檔風險 -${fmtPct(downPct)}%`
+            : downside < 0
+              ? `低於下限 +${fmtPct(Math.abs(downPct))}% 安全墊`
+              : '下檔風險 0.0%';
+        return `盈虧比 ${bestRiskReward.toFixed(2)} | 上檔空間 ${upPct >= 0 ? '+' : ''}${fmtPct(upPct)}% vs ${downText}`;
+      })(),
       chart_type: 'risk_reward_bar',
       chart_data: {
-        upside_pct: roundTo(upside * 100, 1),
-        downside_pct: roundTo(downside * 100, 1),
+        upside_pct: roundTo(upside * 100, 2),
+        downside_pct: roundTo(downside * 100, 2),
         best_rr: roundTo(bestRiskReward, 2),
         threshold_rr: 1.5,
       },

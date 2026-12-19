@@ -1,4 +1,4 @@
-/* ─── 全市場掃描真實進度、快取載入、篩選排序與 CSV 匯出 ─── */
+/* ─── 市場掃描真實進度、快取載入、篩選排序與 CSV 匯出 ─── */
 let scanSortBy = 'best_risk_reward';
 let scanSortDir = 'desc';
 let scanSearchTimer = null;
@@ -448,7 +448,7 @@ async function checkDbStatus() {
                 _syncPollInterval = null;
                 await checkDbStatus();
                 await loadCompaniesData();
-                showAlert('全市場資料同步完成', 'success');
+                showAlert('市場資料同步完成', 'success');
               }
             }, 3000);
           }
@@ -465,7 +465,7 @@ async function checkDbStatus() {
   }
 }
 
-/* ─── 全市場資料同步、排程控制與單股即時更新 ─── */
+/* ─── 市場資料同步、排程控制與單股即時更新 ─── */
 let _masterSyncPollInterval = null;
 
 function openMasterSyncModal() {
@@ -489,7 +489,7 @@ function closeMasterSyncModal() {
 
 async function startMasterMarketSync() {
   if (typeof isOfflineSnapshotMode === 'function' && isOfflineSnapshotMode()) {
-    showAlert('離線快照模式無法啟動全市場背景同步，請先設定自架後端網址', 'warning');
+    showAlert('離線快照模式無法啟動市場背景同步，請先設定自架後端網址', 'warning');
     return;
   }
   const btnStart = document.getElementById('btn-start-mops-batch');
@@ -505,9 +505,9 @@ async function startMasterMarketSync() {
     });
     const json = await resp.json();
     if (!resp.ok || json.error) {
-      throw new Error(json.error || '啟動全市場更新失敗');
+      throw new Error(json.error || '啟動市場更新失敗');
     }
-    showAlert('已啟動全市場背景同步', 'success');
+    showAlert('已啟動市場背景同步', 'success');
     if (!_masterSyncPollInterval) {
       _masterSyncPollInterval = setInterval(pollMasterSyncStatus, 1000);
     }
@@ -584,7 +584,7 @@ async function pollMasterSyncStatus() {
       }
     }
   } catch (e) {
-    console.warn('輪詢全市場同步狀態失敗', e);
+    console.warn('輪詢市場同步狀態失敗', e);
   }
 }
 

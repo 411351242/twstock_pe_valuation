@@ -17,7 +17,7 @@ function renderQualityWarnings(d) {
   banner.className = `quality-warnings-banner${hasDanger ? ' has-danger' : hasWarning ? ' has-warning' : ''}`;
   banner.innerHTML = `
     <div class="qw-header">
-      <span>盈餘品質與估值規則提示 (${warnings.length})</span>
+      <span>盈餘品質與估值規則提示</span>
     </div>
     <div class="qw-list">
       ${warnings
@@ -2030,15 +2030,28 @@ function renderPriceBar(key, lo, hi, cur, sharedBounds = null) {
 }
 
 function renderGauge(rr) {
-  const safe = (v) => (v == null || isNaN(v) || !isFinite(v) ? 0 : v);
-  const val = Math.min(safe(rr), 6);
+  const safe = (v) => (v == null || isNaN(v) || !isFinite(v) ? 0 : Number(v));
+  const rawVal = Math.max(0, safe(rr));
+  const val = Math.min(rawVal, 6);
   const ratio = val / 6;
+  const arcLen = 238.8;
   const arc = document.getElementById('gauge-arc');
-  if (arc) arc.style.strokeDashoffset = (251.3 * (1 - ratio)).toFixed(1);
+  if (arc) arc.style.strokeDashoffset = (arcLen * (1 - ratio)).toFixed(1);
+
+  const angleDeg = -90 + ratio * 180;
+  const needle = document.getElementById('gauge-needle');
+  if (needle) {
+    needle.style.transform = `rotate(${angleDeg.toFixed(1)}deg)`;
+  }
+
+  const tierColor = val >= 3 ? 'var(--emerald)' : val >= 1.5 ? 'var(--orange-lite)' : 'var(--rose)';
+  const pivotDot = document.getElementById('gauge-pivot-dot');
+  if (pivotDot) pivotDot.style.fill = tierColor;
+
   const rrEl = document.getElementById('g-rr-value');
   if (rrEl) {
     rrEl.textContent = rr == null || !isFinite(rr) ? '99.0' : Number(rr).toFixed(2);
-    rrEl.style.color = val >= 3 ? 'var(--emerald)' : val >= 1.5 ? 'var(--orange-lite)' : 'var(--rose)';
+    rrEl.style.color = tierColor;
   }
 }
 

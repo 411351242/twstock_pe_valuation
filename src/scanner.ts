@@ -461,7 +461,7 @@ async function computeMarketScanBucket(
       current_stock: '',
       current_name: '',
       passed_count: 0,
-      status_text: `開始多工作業掃描全市場共 ${totalCount} 檔上市公司...`,
+      status_text: `開始多工作業掃描市場共 ${totalCount} 檔上市公司...`,
       step: 1,
       results: [],
       total_scanned: 0,
@@ -602,7 +602,7 @@ export async function runFullMarketScan(
 
     const doneMsg = cacheHit
       ? `⚡ 已命中快取結果 (v${bucket.data_version}, ${elapsedMs}ms)：${bucket.total_scanned} 檔中篩選出 ${filtered.length} 檔（盈虧比 >= ${rrThreshold}）`
-      : `全市場掃描完成 (${elapsedMs}ms)：共 ${bucket.total_scanned} 檔掃描，${filtered.length} 檔通過評估（盈虧比 >= ${rrThreshold}）`;
+      : `市場掃描完成 (${elapsedMs}ms)：共 ${bucket.total_scanned} 檔掃描，${filtered.length} 檔通過評估（盈虧比 >= ${rrThreshold}）`;
 
     scanState.is_scanning = false;
     scanState.percent = 100.0;

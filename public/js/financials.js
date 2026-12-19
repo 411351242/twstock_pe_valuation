@@ -451,18 +451,39 @@ function renderChecklist(items, fullData) {
     } else if (c.id === 9) {
       const upRaw = Number(d.upside_pct ?? 0);
       const downRaw = Number(d.downside_pct ?? 0);
+      const fmtMag = (v) => (Math.abs(v) > 0 && Math.abs(v) < 0.1 ? Math.abs(v).toFixed(2) : Math.abs(v).toFixed(1));
+
       const downMag = Math.max(0, downRaw);
       const upMag = Math.max(0, upRaw);
       const totalMag = downMag + upMag;
-      const downPctShare = totalMag > 0 ? Math.round((downMag / totalMag) * 1000) / 10 : 0;
-      const upPctShare = totalMag > 0 ? Math.max(0, Math.round((100 - downPctShare) * 10) / 10) : 0;
+      const downPctShare = totalMag > 0 ? Math.round((downMag / totalMag) * 1000) / 10 : downRaw < 0 ? 0 : upRaw < 0 ? 100 : 0;
+      const upPctShare = totalMag > 0 ? Math.max(0, Math.round((100 - downPctShare) * 10) / 10) : upRaw < 0 ? 0 : downRaw < 0 ? 100 : 0;
 
-      const downLabelVal = downMag > 0 ? `下行空間 -${downMag.toFixed(1)}%` : '下行空間 0.0%';
-      const upLabelVal = upMag > 0 ? `上行空間 +${upMag.toFixed(1)}%` : '上行空間 0.0%';
+      const downLabelVal =
+        downRaw > 0
+          ? `下行空間 -${fmtMag(downRaw)}%`
+          : downRaw < 0
+            ? `低於下限 +${fmtMag(downRaw)}%`
+            : '下行空間 0.0%';
+      const upLabelVal =
+        upRaw > 0
+          ? `上行空間 +${fmtMag(upRaw)}%`
+          : upRaw < 0
+            ? `高於上限 -${fmtMag(upRaw)}%`
+            : '上行空間 0.0%';
 
       const thresholdRr = Number(d.threshold_rr ?? 1.5);
       const downThresholdShare = Math.round((1 / (1 + thresholdRr)) * 1000) / 10;
       const upThresholdShare = Math.round((100 - downThresholdShare) * 10) / 10;
+      const downBarText =
+        downPctShare >= 14 ? `${downPctShare.toFixed(0)}%` : '';
+      const upBarText =
+        upPctShare >= 14
+          ? downRaw < 0 && upRaw > 0
+            ? `安全墊 +${fmtMag(downRaw)}% · 上行 +${fmtMag(upRaw)}%`
+            : `${upPctShare.toFixed(0)}%`
+          : '';
+      const hasValidBar = totalMag > 0 || downRaw < 0 || upRaw < 0;
 
       innerVisualHtml = `
         <div class="rr-meter-container">
@@ -480,13 +501,13 @@ function renderChecklist(items, fullData) {
           </div>
 
           <div class="rr-combined-wrap">
-            <div class="rr-combined-track" title="下行空間 ${downPctShare.toFixed(1)}% vs 上行空間 ${upPctShare.toFixed(1)}%">
-              ${totalMag > 0 ? `
+            <div class="rr-combined-track" title="${downLabelVal} vs ${upLabelVal}">
+              ${hasValidBar ? `
                 <div class="rr-seg-downside" style="width:${downPctShare}%;">
-                  ${downPctShare >= 14 ? `<span>${downPctShare.toFixed(0)}%</span>` : ''}
+                  ${downBarText ? `<span>${downBarText}</span>` : ''}
                 </div>
                 <div class="rr-seg-upside${downPctShare > 0 && upPctShare > 0 ? ' has-seam' : ''}" style="width:${upPctShare}%;">
-                  ${upPctShare >= 14 ? `<span>${upPctShare.toFixed(0)}%</span>` : ''}
+                  ${upBarText ? `<span>${upBarText}</span>` : ''}
                 </div>
               ` : `<div class="rr-seg-empty">無有效價差區間</div>`}
             </div>
