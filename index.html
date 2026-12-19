@@ -17,7 +17,7 @@
       document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"><\/script>');
     }
   </script>
-  <link rel="stylesheet" href="./public/styles.css?v=20261219f" />
+  <link rel="stylesheet" href="./public/styles.css?v=20261219j" />
 </head>
 
 <body>
@@ -260,153 +260,11 @@
           </div>
         </div>
 
-        <!-- 營運動能與同業分布 -->
+        <!-- 營運動能與 ROE 杜邦拆解 -->
         <div class="two-col">
           <div class="card">
             <div class="card-title" id="chart-monthly-rev-title">近 12 月營收與年增率</div>
             <div class="chart-box"><canvas id="chart-monthly-rev"></canvas></div>
-          </div>
-
-          <div class="card">
-            <div class="card-title card-title-between card-title-wrap">
-              <span id="chart-dist-title">同業關鍵指標分布</span>
-              <div class="dist-metric-tabs" id="dist-metric-tabs" role="tablist" aria-label="同業分布指標切換">
-                <button type="button" class="dist-tab active" data-metric="net_margin" onclick="switchIndustryDistMetric('net_margin')">淨利率</button>
-                <button type="button" class="dist-tab" data-metric="gross_margin" onclick="switchIndustryDistMetric('gross_margin')">毛利率</button>
-                <button type="button" class="dist-tab" data-metric="op_expense_ratio" onclick="switchIndustryDistMetric('op_expense_ratio')">營費率</button>
-                <button type="button" class="dist-tab" data-metric="rd_ratio" onclick="switchIndustryDistMetric('rd_ratio')">研發率</button>
-                <button type="button" class="dist-tab" data-metric="op_conversion_rate" onclick="switchIndustryDistMetric('op_conversion_rate')">營益轉化</button>
-                <button type="button" class="dist-tab" data-metric="roe" onclick="switchIndustryDistMetric('roe')">ROE</button>
-                <button type="button" class="dist-tab" data-metric="cfo_ratio" onclick="switchIndustryDistMetric('cfo_ratio')">CFO比</button>
-                <button type="button" class="dist-tab" data-metric="ccc" onclick="switchIndustryDistMetric('ccc')">CCC</button>
-                <button type="button" class="dist-tab" data-metric="dso" onclick="switchIndustryDistMetric('dso')">DSO</button>
-                <button type="button" class="dist-tab" data-metric="dol" onclick="switchIndustryDistMetric('dol')">DOL</button>
-                <button type="button" class="dist-tab" data-metric="market_cap" onclick="switchIndustryDistMetric('market_cap')">總市值</button>
-              </div>
-            </div>
-            <div class="dist-stat-strip" id="dist-stat-strip">
-              <div class="dist-stat-cell">
-                <span class="dist-stat-lbl">本企業</span>
-                <span class="dist-stat-val hi" id="dist-stat-company">—</span>
-              </div>
-              <div class="dist-stat-cell">
-                <span class="dist-stat-lbl">產業平均</span>
-                <span class="dist-stat-val" id="dist-stat-mean">—</span>
-              </div>
-              <div class="dist-stat-cell">
-                <span class="dist-stat-lbl">產業中位數</span>
-                <span class="dist-stat-val" id="dist-stat-median">—</span>
-              </div>
-              <div class="dist-stat-cell">
-                <span class="dist-stat-lbl">位階 / 樣本</span>
-                <span class="dist-stat-val" id="dist-stat-rank">—</span>
-              </div>
-            </div>
-            <div class="chart-box chart-box-dist"><canvas id="chart-industry-compare"></canvas></div>
-            <div id="dist-sparse-note" class="dist-sparse-note hidden"></div>
-          </div>
-        </div>
-
-        <!-- 同業基準與杜邦拆解 -->
-        <div class="two-col">
-          <div class="card">
-            <div class="card-title card-title-between">
-              <span>同業基準對照（分布區間與位階）</span>
-              <span id="benchmark-source-badge" class="card-meta"></span>
-            </div>
-
-            <div class="benchmark-dist-row" id="bm-dist-gross_margin">
-              <div class="benchmark-dist-head">
-                <span class="benchmark-dist-name">毛利率 <span class="bm-rule-hint">&gt;10%</span></span>
-                <span class="benchmark-dist-nums" id="bm-nums-gross_margin">—</span>
-              </div>
-              <div class="dist-track" id="bm-track-gross_margin"></div>
-            </div>
-
-            <div class="benchmark-dist-row" id="bm-dist-op_expense_ratio">
-              <div class="benchmark-dist-head">
-                <span class="benchmark-dist-name">營業費用率 <span class="bm-rule-hint">&lt;20%</span></span>
-                <span class="benchmark-dist-nums" id="bm-nums-op_expense_ratio">—</span>
-              </div>
-              <div class="dist-track" id="bm-track-op_expense_ratio"></div>
-            </div>
-
-            <div class="benchmark-dist-row" id="bm-dist-op_conversion_rate">
-              <div class="benchmark-dist-head">
-                <span class="benchmark-dist-name">營業淨利轉化率 <span class="bm-rule-hint">&gt;60%</span></span>
-                <span class="benchmark-dist-nums" id="bm-nums-op_conversion_rate">—</span>
-              </div>
-              <div class="dist-track" id="bm-track-op_conversion_rate"></div>
-            </div>
-
-            <div class="benchmark-dist-row" id="bm-dist-net_margin">
-              <div class="benchmark-dist-head">
-                <span class="benchmark-dist-name">稅後淨利率</span>
-                <span class="benchmark-dist-nums" id="bm-nums-net_margin">—</span>
-              </div>
-              <div class="dist-track" id="bm-track-net_margin"></div>
-            </div>
-
-            <div class="benchmark-dist-row" id="bm-dist-roe">
-              <div class="benchmark-dist-head">
-                <span class="benchmark-dist-name">ROE</span>
-                <span class="benchmark-dist-nums" id="bm-nums-roe">—</span>
-              </div>
-              <div class="dist-track" id="bm-track-roe"></div>
-            </div>
-
-            <div class="benchmark-dist-row" id="bm-dist-cfo_ratio">
-              <div class="benchmark-dist-head">
-                <span class="benchmark-dist-name">CFO / 淨利比 <span class="bm-rule-hint">≥50%</span></span>
-                <span class="benchmark-dist-nums" id="bm-nums-cfo_ratio">—</span>
-              </div>
-              <div class="dist-track" id="bm-track-cfo_ratio"></div>
-            </div>
-
-            <div class="bm-subgroup-header">存貨與週轉效率（近四季 TTM）</div>
-
-            <div class="benchmark-dist-row" id="bm-dist-inventory_revenue_ratio">
-              <div class="benchmark-dist-head">
-                <span class="benchmark-dist-name">存貨營收比 <span class="bm-rule-hint">越低越精實</span></span>
-                <span class="benchmark-dist-nums" id="bm-nums-inventory_revenue_ratio">—</span>
-              </div>
-              <div class="dist-track" id="bm-track-inventory_revenue_ratio"></div>
-            </div>
-
-            <div class="benchmark-dist-row" id="bm-dist-ap_turnover">
-              <div class="benchmark-dist-head">
-                <span class="benchmark-dist-name">應付帳款週轉率 <span class="bm-rule-hint">越低付款期越長</span></span>
-                <span class="benchmark-dist-nums" id="bm-nums-ap_turnover">—</span>
-              </div>
-              <div class="dist-track" id="bm-track-ap_turnover"></div>
-            </div>
-
-            <div class="benchmark-dist-row" id="bm-dist-inv_turnover">
-              <div class="benchmark-dist-head">
-                <span class="benchmark-dist-name">存貨銷售週轉率 <span class="bm-rule-hint">越高越快</span></span>
-                <span class="benchmark-dist-nums" id="bm-nums-inv_turnover">—</span>
-              </div>
-              <div class="dist-track" id="bm-track-inv_turnover"></div>
-            </div>
-
-            <div class="benchmark-dist-row" id="bm-dist-ar_turnover">
-              <div class="benchmark-dist-head">
-                <span class="benchmark-dist-name">應收帳款週轉率 <span class="bm-rule-hint">越高收現越快</span></span>
-                <span class="benchmark-dist-nums" id="bm-nums-ar_turnover">—</span>
-              </div>
-              <div class="dist-track" id="bm-track-ar_turnover"></div>
-            </div>
-
-            <div class="bm-rd-note" id="bm-rd-note"></div>
-
-            <div class="chart-guide-badge">
-              <span><span class="marker-legend-box iqr"></span>同業 P25~P75</span>
-              <span><span class="marker-legend-line mean"></span>產業平均</span>
-              <span><span class="marker-legend-line median"></span>產業中位數</span>
-              <span><span class="dot-legend gold"></span>本企業 (優)</span>
-              <span><span class="dot-legend red"></span>本企業 (劣)</span>
-              <span><span class="dot-legend neutral"></span>同業個股</span>
-            </div>
           </div>
 
           <div class="card">
@@ -466,6 +324,117 @@
               </div>
 
               <div class="dupont-compare-note" id="dp-compare-summary"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 同業基準對照（純同業分布區間與位階，含門檻指標已移至財務指標檢核） -->
+        <div class="card" id="card-peer-benchmarks">
+          <div class="card-title card-title-between">
+            <span>同業基準對照（分布區間與位階）</span>
+            <span id="benchmark-source-badge" class="card-meta"></span>
+          </div>
+
+          <div class="chart-guide-badge bm-legend-top">
+            <span><span class="marker-legend-box iqr"></span>同業 P25~P75</span>
+            <span><span class="marker-legend-line mean"></span>產業平均</span>
+            <span><span class="marker-legend-line median"></span>產業中位數</span>
+            <span><span class="dot-legend gold"></span>本企業 (優)</span>
+            <span><span class="dot-legend red"></span>本企業 (劣)</span>
+            <span><span class="dot-legend neutral"></span>同業個股</span>
+          </div>
+
+          <div class="bm-subgroup-header bm-subgroup-first">獲利、研發與槓桿</div>
+          <div class="bm-grid">
+            <div class="benchmark-dist-row" id="bm-dist-rd_ratio">
+              <div class="benchmark-dist-head">
+                <span class="benchmark-dist-name">研發費用率</span>
+                <span class="benchmark-dist-nums" id="bm-nums-rd_ratio">—</span>
+              </div>
+              <div class="dist-track" id="bm-track-rd_ratio"></div>
+            </div>
+
+            <div class="benchmark-dist-row" id="bm-dist-rd_ratio_delta">
+              <div class="benchmark-dist-head">
+                <span class="benchmark-dist-name">研發費用率增量 <span class="bm-rule-hint">較前2年均值增減</span></span>
+                <span class="benchmark-dist-nums" id="bm-nums-rd_ratio_delta">—</span>
+              </div>
+              <div class="dist-track" id="bm-track-rd_ratio_delta"></div>
+            </div>
+
+            <div class="benchmark-dist-row" id="bm-dist-net_margin">
+              <div class="benchmark-dist-head">
+                <span class="benchmark-dist-name">稅後淨利率</span>
+                <span class="benchmark-dist-nums" id="bm-nums-net_margin">—</span>
+              </div>
+              <div class="dist-track" id="bm-track-net_margin"></div>
+            </div>
+
+            <div class="benchmark-dist-row" id="bm-dist-non_op_ratio">
+              <div class="benchmark-dist-head">
+                <span class="benchmark-dist-name">業外佔比 <span class="bm-rule-hint">越低越聚焦本業</span></span>
+                <span class="benchmark-dist-nums" id="bm-nums-non_op_ratio">—</span>
+              </div>
+              <div class="dist-track" id="bm-track-non_op_ratio"></div>
+            </div>
+
+            <div class="benchmark-dist-row" id="bm-dist-roe">
+              <div class="benchmark-dist-head">
+                <span class="benchmark-dist-name">ROE</span>
+                <span class="benchmark-dist-nums" id="bm-nums-roe">—</span>
+              </div>
+              <div class="dist-track" id="bm-track-roe"></div>
+            </div>
+
+            <div class="benchmark-dist-row" id="bm-dist-dol">
+              <div class="benchmark-dist-head">
+                <span class="benchmark-dist-name">營運槓桿 (DOL)</span>
+                <span class="benchmark-dist-nums" id="bm-nums-dol">—</span>
+              </div>
+              <div class="dist-track" id="bm-track-dol"></div>
+            </div>
+          </div>
+
+          <div class="bm-subgroup-header">存貨與週轉效率（近四季 TTM）</div>
+          <div class="bm-grid">
+            <div class="benchmark-dist-row" id="bm-dist-inventory_revenue_ratio">
+              <div class="benchmark-dist-head">
+                <span class="benchmark-dist-name">存貨營收比 <span class="bm-rule-hint">越低越精實</span></span>
+                <span class="benchmark-dist-nums" id="bm-nums-inventory_revenue_ratio">—</span>
+              </div>
+              <div class="dist-track" id="bm-track-inventory_revenue_ratio"></div>
+            </div>
+
+            <div class="benchmark-dist-row" id="bm-dist-ap_turnover">
+              <div class="benchmark-dist-head">
+                <span class="benchmark-dist-name">應付帳款週轉率 <span class="bm-rule-hint">越低付款期越長</span></span>
+                <span class="benchmark-dist-nums" id="bm-nums-ap_turnover">—</span>
+              </div>
+              <div class="dist-track" id="bm-track-ap_turnover"></div>
+            </div>
+
+            <div class="benchmark-dist-row" id="bm-dist-inv_turnover">
+              <div class="benchmark-dist-head">
+                <span class="benchmark-dist-name">存貨銷售週轉率 <span class="bm-rule-hint">越高越快</span></span>
+                <span class="benchmark-dist-nums" id="bm-nums-inv_turnover">—</span>
+              </div>
+              <div class="dist-track" id="bm-track-inv_turnover"></div>
+            </div>
+
+            <div class="benchmark-dist-row" id="bm-dist-ar_turnover">
+              <div class="benchmark-dist-head">
+                <span class="benchmark-dist-name">應收帳款週轉率 <span class="bm-rule-hint">越高收現越快</span></span>
+                <span class="benchmark-dist-nums" id="bm-nums-ar_turnover">—</span>
+              </div>
+              <div class="dist-track" id="bm-track-ar_turnover"></div>
+            </div>
+
+            <div class="benchmark-dist-row" id="bm-dist-ccc">
+              <div class="benchmark-dist-head">
+                <span class="benchmark-dist-name">現金轉換循環 (CCC) <span class="bm-rule-hint">越短越好</span></span>
+                <span class="benchmark-dist-nums" id="bm-nums-ccc">—</span>
+              </div>
+              <div class="dist-track" id="bm-track-ccc"></div>
             </div>
           </div>
         </div>
@@ -957,8 +926,8 @@
 
   <script src="./public/js/core.js?v=20261219a"></script>
   <script src="./public/js/shareholding.js?v=20261219a"></script>
-  <script src="./public/js/financials.js?v=20261219f"></script>
-  <script src="./public/js/valuation.js?v=20261219f"></script>
+  <script src="./public/js/financials.js?v=20261219i"></script>
+  <script src="./public/js/valuation.js?v=20261219j"></script>
   <script src="./public/js/scanner.js?v=20261219a"></script>
   <script src="./public/js/watchlist.js?v=20261219a"></script>
 </body>

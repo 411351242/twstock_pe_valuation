@@ -659,6 +659,15 @@ a:focus-visible {
   border-top: 1px solid var(--border);
 }
 
+.chart-guide-badge.bm-legend-top {
+  margin-top: 0;
+  margin-bottom: 14px;
+  padding-top: 0;
+  padding-bottom: 10px;
+  border-top: none;
+  border-bottom: 1px solid var(--border);
+}
+
 .dot-legend {
   display: inline-block;
   width: 8px;
@@ -769,7 +778,43 @@ a:focus-visible {
 /* ─── Multi-Metric Peer Distribution Tracks (同業基準對照) ─── */
 .benchmark-dist-row {
   margin-top: 4px;
-  margin-bottom: 16px;
+  margin-bottom: 24px;
+  min-width: 0;
+}
+
+.bm-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 26px;
+}
+
+@media (max-width: 960px) {
+  .bm-grid {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+}
+
+.bm-subgroup-first {
+  margin-top: 4px;
+  padding-top: 0;
+  border-top: none;
+}
+
+.bm-thresh-status {
+  display: inline-block;
+  margin-left: 6px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.bm-thresh-status.pass {
+  color: #34d399;
+}
+
+.bm-thresh-status.fail {
+  color: #f87171;
 }
 
 .benchmark-dist-head {
@@ -777,8 +822,34 @@ a:focus-visible {
   justify-content: space-between;
   align-items: baseline;
   gap: 8px;
-  margin-bottom: 14px;
+  margin-bottom: 16px;
   flex-wrap: wrap;
+}
+
+.benchmark-dist-row.has-threshold .benchmark-dist-head {
+  margin-bottom: 36px;
+}
+
+.cm-thresh-section {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cm-bm-row {
+  margin-top: 2px;
+  margin-bottom: 18px;
+}
+
+.cm-bm-row:last-of-type {
+  margin-bottom: 16px;
+}
+
+.cm-bm-row .benchmark-dist-nums {
+  font-size: 10.5px;
 }
 
 .benchmark-dist-name {
@@ -874,6 +945,32 @@ a:focus-visible {
   background: #c084fc;
 }
 
+.dist-thresh-band.fail {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: rgba(239, 68, 68, 0.08);
+  border-radius: 6px;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.dist-ref-line.threshold {
+  width: 0;
+  top: 0;
+  bottom: 0;
+  border-left: 1.5px dashed rgba(248, 113, 113, 0.85);
+  background: transparent;
+  z-index: 5;
+}
+
+.marker-legend-line.threshold {
+  width: 10px;
+  height: 0;
+  border-top: 2px dashed rgba(248, 113, 113, 0.85);
+  background: transparent;
+}
+
 .dist-ref-tag {
   position: absolute;
   left: 50%;
@@ -898,6 +995,12 @@ a:focus-visible {
   top: 100%;
   margin-top: 3px;
   color: #c084fc;
+}
+.dist-ref-tag.threshold {
+  bottom: 100%;
+  margin-bottom: 18px;
+  color: #f87171;
+  border-color: rgba(248, 113, 113, 0.35);
 }
 .dist-ref-tag.edge-left {
   left: 0;

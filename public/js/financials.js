@@ -39,6 +39,15 @@ function buildCheckMergedPanelHtml(cardId, chartData, fullData) {
             <div class="cm-pair-val">${psTxt}</div>
           </div>
         </div>
+        <div class="cm-thresh-section">
+          <div class="benchmark-dist-row cm-bm-row" id="bm-dist-market_cap">
+            <div class="benchmark-dist-head">
+              <span class="benchmark-dist-name">總市值 <span class="bm-rule-hint" id="bm-rule-market_cap">≥200億</span><span class="bm-thresh-status" id="bm-tstat-market_cap"></span></span>
+              <span class="benchmark-dist-nums" id="bm-nums-market_cap">—</span>
+            </div>
+            <div class="dist-track" id="bm-track-market_cap"></div>
+          </div>
+        </div>
       </div>
     `;
   }
@@ -47,9 +56,7 @@ function buildCheckMergedPanelHtml(cardId, chartData, fullData) {
     if (!s2) return '';
     const opChecks = s2.operational_checks || [];
     const profitRows = s4?.profitability_and_expense || [];
-    const pickKeys = ['gross_margin', 'op_expense_ratio', 'op_conversion_rate', 'non_op_ratio'];
-    const shortName = { gross_margin: '毛利率', op_expense_ratio: '營費率', op_conversion_rate: '營益轉化', non_op_ratio: '業外佔比' };
-    const picked = pickKeys.map(k => profitRows.find(r => r.key === k)).filter(Boolean);
+    const nonOpRow = profitRows.find(r => r.key === 'non_op_ratio');
     const periodTag = s1?.periods_summary
       ? `${escapeHtml(s1.periods_summary.current_label)} vs 基期`
       : (spec?.has_3y_baseline ? '3年滾動比較' : `${spec?.quarters_available || 0}季`);
@@ -86,17 +93,30 @@ function buildCheckMergedPanelHtml(cardId, chartData, fullData) {
             `;
           }).join('')}
         </div>
-        ${picked.length ? `
-          <div class="cm-mini-grid-4">
-            ${picked.map(row => `
-              <div class="cm-mini-cell">
-                <div class="cm-mini-lbl">${shortName[row.key] || escapeHtml(row.label)}</div>
-                <div class="cm-mini-val ${row.status === 'pass' ? 'pos' : row.status === 'fail' ? 'neg' : ''}">${escapeHtml(row.company_display)}</div>
-                <div class="cm-mini-sub">中位 ${Number(row.peer_median).toFixed(1)}%</div>
-              </div>
-            `).join('')}
+        <div class="cm-thresh-section">
+          <div class="benchmark-dist-row cm-bm-row" id="bm-dist-gross_margin">
+            <div class="benchmark-dist-head">
+              <span class="benchmark-dist-name">毛利率 <span class="bm-rule-hint" id="bm-rule-gross_margin">&gt;10%</span><span class="bm-thresh-status" id="bm-tstat-gross_margin"></span></span>
+              <span class="benchmark-dist-nums" id="bm-nums-gross_margin">—</span>
+            </div>
+            <div class="dist-track" id="bm-track-gross_margin"></div>
           </div>
-        ` : ''}
+          <div class="benchmark-dist-row cm-bm-row" id="bm-dist-op_expense_ratio">
+            <div class="benchmark-dist-head">
+              <span class="benchmark-dist-name">營業費用率 <span class="bm-rule-hint" id="bm-rule-op_expense_ratio">&lt;20%</span><span class="bm-thresh-status" id="bm-tstat-op_expense_ratio"></span></span>
+              <span class="benchmark-dist-nums" id="bm-nums-op_expense_ratio">—</span>
+            </div>
+            <div class="dist-track" id="bm-track-op_expense_ratio"></div>
+          </div>
+          <div class="benchmark-dist-row cm-bm-row" id="bm-dist-op_conversion_rate">
+            <div class="benchmark-dist-head">
+              <span class="benchmark-dist-name">營業淨利轉化率 <span class="bm-rule-hint" id="bm-rule-op_conversion_rate">&gt;60%</span><span class="bm-thresh-status" id="bm-tstat-op_conversion_rate"></span></span>
+              <span class="benchmark-dist-nums" id="bm-nums-op_conversion_rate">—</span>
+            </div>
+            <div class="dist-track" id="bm-track-op_conversion_rate"></div>
+          </div>
+          ${nonOpRow ? `<div class="cm-note-line">業外佔比 ${escapeHtml(nonOpRow.company_display)}（同業中位 ${Number(nonOpRow.peer_median).toFixed(1)}%）</div>` : ''}
+        </div>
       </div>
     `;
   }
@@ -187,6 +207,15 @@ function buildCheckMergedPanelHtml(cardId, chartData, fullData) {
             </div>
           </div>
         ` : ''}
+        <div class="cm-thresh-section">
+          <div class="benchmark-dist-row cm-bm-row" id="bm-dist-cfo_ratio">
+            <div class="benchmark-dist-head">
+              <span class="benchmark-dist-name">CFO / 淨利比 <span class="bm-rule-hint" id="bm-rule-cfo_ratio">≥50%</span><span class="bm-thresh-status" id="bm-tstat-cfo_ratio"></span></span>
+              <span class="benchmark-dist-nums" id="bm-nums-cfo_ratio">—</span>
+            </div>
+            <div class="dist-track" id="bm-track-cfo_ratio"></div>
+          </div>
+        </div>
       </div>
     `;
   }
@@ -458,6 +487,16 @@ function buildCheckMergedPanelHtml(cardId, chartData, fullData) {
             ccc: peerCcc,
             deltaTxt: '',
           })}
+        </div>
+
+        <div class="cm-thresh-section">
+          <div class="benchmark-dist-row cm-bm-row" id="bm-dist-dso">
+            <div class="benchmark-dist-head">
+              <span class="benchmark-dist-name">應收帳款天數 (DSO) <span class="bm-rule-hint" id="bm-rule-dso">${escapeHtml(s3?.business_model === 'B2C' ? 'B2C ≤14天' : 'B2B ≤90天')}</span><span class="bm-thresh-status" id="bm-tstat-dso"></span></span>
+              <span class="benchmark-dist-nums" id="bm-nums-dso">—</span>
+            </div>
+            <div class="dist-track" id="bm-track-dso"></div>
+          </div>
         </div>
 
         <div class="ccc-footnote">

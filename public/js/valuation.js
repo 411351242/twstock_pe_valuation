@@ -146,13 +146,13 @@ function renderResult(d) {
 
   const ind = fe.industry_comparison || {};
   const dists = ind.distributions || {};
+  const specSec3 = d.spec_evaluation?.section3_characteristics || {};
   const specSec4 = d.spec_evaluation?.section4_industry_comparison || {};
-  renderDistributionBenchmarkTrack('gross_margin', dists.gross_margin, ind.company_gross_margin, ind.industry_gross_margin_mean, ind.industry_gross_margin_median, '%', true);
-  renderDistributionBenchmarkTrack('op_expense_ratio', dists.op_expense_ratio, ind.company_op_expense_ratio, ind.industry_op_expense_ratio_mean, ind.industry_op_expense_ratio_median, '%', false);
-  renderDistributionBenchmarkTrack('op_conversion_rate', dists.op_conversion_rate, ind.company_op_conversion_rate, ind.industry_op_conversion_rate_mean, ind.industry_op_conversion_rate_median, '%', true);
-  renderDistributionBenchmarkTrack('net_margin', dists.net_margin, ind.company_net_margin, ind.industry_net_margin_mean ?? ind.industry_net_margin, ind.industry_net_margin_median ?? ind.industry_net_margin, '%', true);
-  renderDistributionBenchmarkTrack('roe', dists.roe, ind.company_roe, ind.industry_roe_mean ?? ind.industry_roe, ind.industry_roe_median ?? ind.industry_roe, '%', true);
-  renderDistributionBenchmarkTrack('cfo_ratio', dists.cfo_ratio, ind.company_cfo_ratio, ind.industry_cfo_ratio_mean ?? ind.industry_cfo_ratio, ind.industry_cfo_ratio_median ?? ind.industry_cfo_ratio, '%', true);
+  const dsoThresh = specSec3.business_model === 'B2C' ? 14 : 90;
+
+  renderDistributionBenchmarkTrack('rd_ratio', dists.rd_ratio, ind.company_rd_ratio, ind.industry_rd_ratio_mean, ind.industry_rd_ratio_median, '%', true, 2);
+  renderDistributionBenchmarkTrack('net_margin', dists.net_margin, ind.company_net_margin, ind.industry_net_margin_mean ?? ind.industry_net_margin, ind.industry_net_margin_median ?? ind.industry_net_margin, '%', true, 1);
+  renderDistributionBenchmarkTrack('roe', dists.roe, ind.company_roe, ind.industry_roe_mean ?? ind.industry_roe, ind.industry_roe_median ?? ind.industry_roe, '%', true, 1);
 
   const effRowsAll = Array.isArray(specSec4.efficiency_and_turnover) ? specSec4.efficiency_and_turnover : [];
   const findEff = (k) => effRowsAll.find((r) => r.key === k) || null;
@@ -160,29 +160,40 @@ function renderResult(d) {
   const effApTurn = findEff('ap_turnover');
   const effInvTurn = findEff('inv_turnover');
   const effArTurn = findEff('ar_turnover');
+  const effDso = findEff('dso');
+  const effCcc = findEff('ccc');
   renderDistributionBenchmarkTrack('inventory_revenue_ratio', dists.inventory_revenue_ratio, ind.company_inventory_revenue_ratio ?? effInvRev?.company_value, ind.industry_inventory_revenue_ratio_mean ?? effInvRev?.peer_mean, ind.industry_inventory_revenue_ratio_median ?? effInvRev?.peer_median, '%', false, 1);
   renderDistributionBenchmarkTrack('ap_turnover', dists.ap_turnover, ind.company_ap_turnover ?? effApTurn?.company_value, ind.industry_ap_turnover_mean ?? effApTurn?.peer_mean, ind.industry_ap_turnover_median ?? effApTurn?.peer_median, 'x', false, 2);
   renderDistributionBenchmarkTrack('inv_turnover', dists.inv_turnover, ind.company_inv_turnover ?? effInvTurn?.company_value, ind.industry_inv_turnover_mean ?? effInvTurn?.peer_mean, ind.industry_inv_turnover_median ?? effInvTurn?.peer_median, 'x', true, 2);
   renderDistributionBenchmarkTrack('ar_turnover', dists.ar_turnover, ind.company_ar_turnover ?? effArTurn?.company_value, ind.industry_ar_turnover_mean ?? effArTurn?.peer_mean, ind.industry_ar_turnover_median ?? effArTurn?.peer_median, 'x', true, 2);
+  renderDistributionBenchmarkTrack('ccc', dists.ccc, effCcc?.company_value, effCcc?.peer_mean, effCcc?.peer_median, '天', false, 1);
 
-  const bmRdNoteEl = document.getElementById('bm-rd-note');
-  if (bmRdNoteEl) {
-    const rdComp = specSec4.rd_delta_comparison;
-    const profitRows = specSec4.profitability_and_expense || [];
-    const nonOpRow = profitRows.find((r) => r.key === 'non_op_ratio');
-    const parts = [];
-    if (rdComp) {
-      const coRd = rdComp.company_rd_ratio_curr != null ? `${Number(rdComp.company_rd_ratio_curr).toFixed(2)}%` : 'N/A';
-      const peerRd = rdComp.peer_rd_ratio_median != null ? `${Number(rdComp.peer_rd_ratio_median).toFixed(2)}%` : '—';
-      const rdDelta = rdComp.company_rd_ratio_delta_pct != null ? `${rdComp.company_rd_ratio_delta_pct >= 0 ? '+' : ''}${Number(rdComp.company_rd_ratio_delta_pct).toFixed(1)}%` : (rdComp.company_na_label || 'N/A');
-      parts.push(`<span>研發率 <b>${coRd}</b> (同業中位 ${peerRd}) · 增量 <b>${rdDelta}</b></span>`);
-    }
-    if (nonOpRow) {
-      parts.push(`<span>業外佔比 <b>${nonOpRow.company_display}</b> (同業中位 ${Number(nonOpRow.peer_median).toFixed(2)}%)</span>`);
-    }
-    bmRdNoteEl.innerHTML = parts.join('<span class="bm-rd-sep" aria-hidden="true"> · </span>');
-    bmRdNoteEl.classList.toggle('hidden', parts.length === 0);
-  }
+  const levObj = specSec4.leverage || {};
+  renderDistributionBenchmarkTrack('dol', dists.dol, ind.company_dol ?? levObj.dol, ind.industry_dol_mean ?? levObj.dol_peer_mean, ind.industry_dol_median ?? levObj.dol_peer_median, 'x', true, 2);
+
+  const rdComp = specSec4.rd_delta_comparison || {};
+  const profitRows = specSec4.profitability_and_expense || [];
+  const nonOpRow = profitRows.find((r) => r.key === 'non_op_ratio') || {};
+  renderDistributionBenchmarkTrack(
+    'rd_ratio_delta',
+    dists.rd_ratio_delta,
+    ind.company_rd_ratio_delta ?? rdComp.company_rd_ratio_delta_pct,
+    ind.industry_rd_ratio_delta_mean ?? rdComp.peer_rd_delta_mean,
+    ind.industry_rd_ratio_delta_median ?? rdComp.peer_rd_delta_median,
+    '%',
+    true,
+    1
+  );
+  renderDistributionBenchmarkTrack(
+    'non_op_ratio',
+    dists.non_op_ratio,
+    ind.company_non_op_ratio ?? nonOpRow.company_value,
+    ind.industry_non_op_ratio_mean ?? nonOpRow.peer_mean,
+    ind.industry_non_op_ratio_median ?? nonOpRow.peer_median,
+    '%',
+    false,
+    2
+  );
 
   const bmSrcBadge = document.getElementById('benchmark-source-badge');
   if (bmSrcBadge) {
@@ -278,6 +289,17 @@ function renderResult(d) {
   }
 
   renderChecklist(fe.checklist || [], d);
+
+  // 渲染已移至財務指標檢核卡片內的 6 項門檻分布軌道
+  const dsoRuleEl = document.getElementById('bm-rule-dso');
+  if (dsoRuleEl) dsoRuleEl.textContent = specSec3.business_model === 'B2C' ? 'B2C ≤14天' : 'B2B ≤90天';
+  renderDistributionBenchmarkTrack('market_cap', dists.market_cap, ind.company_market_cap, ind.industry_market_cap_mean ?? ind.industry_market_cap, ind.industry_market_cap_median ?? ind.industry_market_cap, '億', true, 0, 200, '200億');
+  renderDistributionBenchmarkTrack('gross_margin', dists.gross_margin, ind.company_gross_margin, ind.industry_gross_margin_mean, ind.industry_gross_margin_median, '%', true, 1, 10, '10%');
+  renderDistributionBenchmarkTrack('op_expense_ratio', dists.op_expense_ratio, ind.company_op_expense_ratio, ind.industry_op_expense_ratio_mean, ind.industry_op_expense_ratio_median, '%', false, 1, 20, '20%');
+  renderDistributionBenchmarkTrack('op_conversion_rate', dists.op_conversion_rate, ind.company_op_conversion_rate, ind.industry_op_conversion_rate_mean, ind.industry_op_conversion_rate_median, '%', true, 1, 60, '60%');
+  renderDistributionBenchmarkTrack('cfo_ratio', dists.cfo_ratio, ind.company_cfo_ratio, ind.industry_cfo_ratio_mean ?? ind.industry_cfo_ratio, ind.industry_cfo_ratio_median ?? ind.industry_cfo_ratio, '%', true, 1, 50, '50%');
+  renderDistributionBenchmarkTrack('dso', dists.dso, ind.company_dso ?? effDso?.company_value, ind.industry_dso_mean ?? effDso?.peer_mean, ind.industry_dso_median ?? effDso?.peer_median, '天', false, 1, dsoThresh, `${dsoThresh}天`);
+
   renderValuationStages(d);
   initScenarioSimulator(d);
 }
@@ -1910,9 +1932,10 @@ function drawCanvasIndustryCompare(d) {
   });
 }
 
-function renderDistributionBenchmarkTrack(key, dist, compFallback, meanFallback, medianFallback, unit, higherIsBetter = true, decimals = 1) {
+function renderDistributionBenchmarkTrack(key, dist, compFallback, meanFallback, medianFallback, unit, higherIsBetter = true, decimals = 1, thresholdFallback = null, thresholdShortLabel = null) {
   const numsEl = document.getElementById(`bm-nums-${key}`);
   const trackEl = document.getElementById(`bm-track-${key}`);
+  const tstatEl = document.getElementById(`bm-tstat-${key}`);
   if (!trackEl) return;
 
   const fmt = (v) => Number(v).toFixed(decimals);
@@ -1926,16 +1949,40 @@ function renderDistributionBenchmarkTrack(key, dist, compFallback, meanFallback,
   const rawMin = dist?.min != null && Number.isFinite(Number(dist.min)) ? Number(dist.min) : null;
   const rawMax = dist?.max != null && Number.isFinite(Number(dist.max)) ? Number(dist.max) : null;
 
+  const rawThresh = dist?.threshold_value != null && Number.isFinite(Number(dist.threshold_value))
+    ? Number(dist.threshold_value)
+    : thresholdFallback != null && Number.isFinite(Number(thresholdFallback))
+      ? Number(thresholdFallback)
+      : null;
+
+  const rowEl = document.getElementById(`bm-dist-${key}`);
+  if (rowEl) rowEl.classList.toggle('has-threshold', rawThresh != null);
+
   let loBound = rawMin != null ? Math.min(rawMin, q1, meanVal, medVal) : Math.min(q1, meanVal, medVal);
   let hiBound = rawMax != null ? Math.max(rawMax, q3, meanVal, medVal) : Math.max(q3, meanVal, medVal);
   if (cVal != null) {
     loBound = Math.min(loBound, cVal);
     hiBound = Math.max(hiBound, cVal);
   }
+  if (rawThresh != null) {
+    loBound = Math.min(loBound, rawThresh);
+    hiBound = Math.max(hiBound, rawThresh);
+  }
 
   const isSuperior = cVal == null ? null : higherIsBetter ? cVal >= medVal : cVal <= medVal;
   const rawLoShow = rawMin != null ? rawMin : loBound;
   const rawHiShow = rawMax != null ? rawMax : hiBound;
+
+  if (tstatEl) {
+    if (rawThresh != null && cVal != null) {
+      const threshPassed = higherIsBetter ? cVal >= rawThresh : cVal <= rawThresh;
+      tstatEl.className = `bm-thresh-status ${threshPassed ? 'pass' : 'fail'}`;
+      tstatEl.textContent = threshPassed ? '達標' : '未達標';
+    } else {
+      tstatEl.className = 'bm-thresh-status';
+      tstatEl.textContent = '';
+    }
+  }
 
   if (numsEl) {
     const rankStr =
@@ -1963,8 +2010,21 @@ function renderDistributionBenchmarkTrack(key, dist, compFallback, meanFallback,
   const q3Pct = toPct(q3);
   const meanPct = toPct(meanVal);
   const medPct = toPct(medVal);
+  const threshPct = rawThresh != null ? toPct(rawThresh) : null;
   const cPct = cVal != null ? toPct(cVal) : null;
   const tagAlignClass = (pct) => (pct < 12 ? ' edge-left' : pct > 88 ? ' edge-right' : '');
+
+  const threshZoneHtml =
+    threshPct != null
+      ? `<div class="dist-thresh-band fail" style="${higherIsBetter ? `left:0%;width:${threshPct.toFixed(1)}%;` : `left:${threshPct.toFixed(1)}%;width:${Math.max(0, 100 - threshPct).toFixed(1)}%;`}" aria-hidden="true"></div>`
+      : '';
+  const threshLineLabel = thresholdShortLabel || `${fmt(rawThresh)}${unit}`;
+  const threshLineHtml =
+    threshPct != null
+      ? `<div class="dist-ref-line threshold" style="left:${threshPct.toFixed(1)}%;" title="檢測門檻: ${higherIsBetter ? '≥' : '≤'} ${fmt(rawThresh)}${unit}">
+           <span class="dist-ref-tag threshold${tagAlignClass(threshPct)}">門檻 ${escapeHtml(threshLineLabel)}</span>
+         </div>`
+      : '';
 
   // 繪製產業內全部同業樣本點（無 5 筆截斷，亦不被 IQR 上下限裁切）
   const peerSource =
@@ -1976,10 +2036,12 @@ function renderDistributionBenchmarkTrack(key, dist, compFallback, meanFallback,
     title: `${p.stock_id} ${p.name}: ${fmt(p.value)}${unit}`,
   }));
 
-  trackEl.title = `產業全距 ${fmt(rawLoShow)} ~ ${fmt(rawHiShow)}${unit}`;
+  trackEl.title = `產業全距 ${fmt(rawLoShow)} ~ ${fmt(rawHiShow)}${unit}${rawThresh != null ? ` · 檢測門檻 ${higherIsBetter ? '≥' : '≤'}${fmt(rawThresh)}${unit}` : ''}`;
   trackEl.innerHTML = `
+    ${threshZoneHtml}
     <div class="dist-iqr-band" style="left:${q1Pct.toFixed(1)}%;width:${Math.max(2, q3Pct - q1Pct).toFixed(1)}%;" title="同業 P25~P75: ${fmt(q1)}~${fmt(q3)}${unit}"></div>
     ${peerTicks.map((pt) => `<span class="dist-peer-dot" style="left:${pt.pct.toFixed(1)}%;" title="${escapeHtml(pt.title)}"></span>`).join('')}
+    ${threshLineHtml}
     <div class="dist-ref-line mean" style="left:${meanPct.toFixed(1)}%;" title="產業平均: ${fmt(meanVal)}${unit}">
       <span class="dist-ref-tag mean${tagAlignClass(meanPct)}">均 ${fmt(meanVal)}</span>
     </div>

@@ -559,6 +559,8 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
     ? roundTo(Math.max(0, estGrossMargin - estOpMargin), 1)
     : null;
   let ttmRdRatioVal: number | null = null;
+  let ttmRdRatioDeltaVal: number | null = null;
+  let ttmNonOpRatioVal: number | null = null;
   let ttmOpConvRateVal: number | null =
     estGrossMargin > 0 ? roundTo((estOpMargin / estGrossMargin) * 100, 1) : null;
   let ttmDsoVal: number | null = Number.isFinite(dsoDays) ? roundTo(dsoDays, 1) : null;
@@ -577,6 +579,8 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
     if (revTtm > 0) {
       ttmGrossMarginVal = roundTo((gpTtm / revTtm) * 100, 1);
       ttmOpExRatioVal = roundTo((opexTtm / revTtm) * 100, 1);
+      const nonOpTtm = ttmQ.reduce((s, q) => s + q.standalone_non_op, 0) * scale;
+      ttmNonOpRatioVal = roundTo((nonOpTtm / revTtm) * 100, 2);
       if (ttmQ.every((q) => q.standalone_rd_expenses !== null)) {
         const rdTtm = ttmQ.reduce((s, q) => s + (q.standalone_rd_expenses ?? 0), 0) * scale;
         ttmRdRatioVal = roundTo((rdTtm / revTtm) * 100, 2);
@@ -601,6 +605,33 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
       }
       if (arEnd > 0) {
         ttmArTurnoverVal = roundTo(revTtm / arEnd, 2);
+      }
+    }
+    if (normDesc.length >= 12) {
+      const b0 = normDesc.slice(0, 4);
+      const b1 = normDesc.slice(4, 8);
+      const b2 = normDesc.slice(8, 12);
+      const rev0 = b0.reduce((s, q) => s + q.standalone_revenue, 0);
+      const rev1 = b1.reduce((s, q) => s + q.standalone_revenue, 0);
+      const rev2 = b2.reduce((s, q) => s + q.standalone_revenue, 0);
+      if (
+        rev0 > 0 &&
+        rev1 > 0 &&
+        rev2 > 0 &&
+        b0.every((q) => q.standalone_rd_expenses !== null) &&
+        b1.every((q) => q.standalone_rd_expenses !== null) &&
+        b2.every((q) => q.standalone_rd_expenses !== null)
+      ) {
+        const r0 = b0.reduce((s, q) => s + (q.standalone_rd_expenses ?? 0), 0) / rev0;
+        const r1v = b1.reduce((s, q) => s + (q.standalone_rd_expenses ?? 0), 0) / rev1;
+        const r2v = b2.reduce((s, q) => s + (q.standalone_rd_expenses ?? 0), 0) / rev2;
+        const rBase = (r1v + r2v) / 2;
+        if (rBase > 0) {
+          const deltaPct = ((r0 - rBase) / rBase) * 100;
+          if (Number.isFinite(deltaPct) && deltaPct >= -95 && deltaPct <= 250) {
+            ttmRdRatioDeltaVal = roundTo(deltaPct, 1);
+          }
+        }
       }
     }
     if (normDesc.length >= 8) {
@@ -968,6 +999,12 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
       company_rd_ratio: ttmRdRatioVal,
       industry_rd_ratio_mean: indBench.spec_metrics.rd_ratio.mean,
       industry_rd_ratio_median: indBench.spec_metrics.rd_ratio.median,
+      company_rd_ratio_delta: ttmRdRatioDeltaVal,
+      industry_rd_ratio_delta_mean: indBench.spec_metrics.rd_ratio_delta.mean,
+      industry_rd_ratio_delta_median: indBench.spec_metrics.rd_ratio_delta.median,
+      company_non_op_ratio: ttmNonOpRatioVal,
+      industry_non_op_ratio_mean: indBench.spec_metrics.non_op_ratio.mean,
+      industry_non_op_ratio_median: indBench.spec_metrics.non_op_ratio.median,
       company_op_conversion_rate: ttmOpConvRateVal,
       industry_op_conversion_rate_mean: indBench.spec_metrics.op_conversion_rate.mean,
       industry_op_conversion_rate_median: indBench.spec_metrics.op_conversion_rate.median,
@@ -1046,6 +1083,30 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
           company_stock_id: stockId,
           company_name: compDisplayName,
           company_value: ttmArTurnoverVal,
+          decimals: 2,
+          target_bins: 8,
+        }),
+        rd_ratio_delta: buildMetricDistribution(indBench.peer_samples.rd_ratio_delta ?? [], {
+          metric_key: 'rd_ratio_delta',
+          label: '研發費用率增量',
+          unit: '%',
+          higher_is_better: true,
+          total_peers: indBench.peer_count,
+          company_stock_id: stockId,
+          company_name: compDisplayName,
+          company_value: ttmRdRatioDeltaVal,
+          decimals: 1,
+          target_bins: 8,
+        }),
+        non_op_ratio: buildMetricDistribution(indBench.peer_samples.non_op_ratio ?? [], {
+          metric_key: 'non_op_ratio',
+          label: '業外佔比',
+          unit: '%',
+          higher_is_better: false,
+          total_peers: indBench.peer_count,
+          company_stock_id: stockId,
+          company_name: compDisplayName,
+          company_value: ttmNonOpRatioVal,
           decimals: 2,
           target_bins: 8,
         }),

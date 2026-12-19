@@ -1193,6 +1193,8 @@ export interface DynamicBenchmarkResult extends IndustryBenchmark {
     ap_turnover: PeerSample[];
     inv_turnover: PeerSample[];
     ar_turnover: PeerSample[];
+    rd_ratio_delta: PeerSample[];
+    non_op_ratio: PeerSample[];
   };
   spec_metrics: Record<SpecBenchmarkMetricKey, SpecBenchmarkStat>;
 }
@@ -1242,6 +1244,8 @@ export function getDynamicIndustryBenchmark(industryCodeInput: string): DynamicB
   const apTurnoverSamples: PeerSample[] = [];
   const invTurnoverSamples: PeerSample[] = [];
   const arTurnoverSamples: PeerSample[] = [];
+  const rdRatioDeltaSamples: PeerSample[] = [];
+  const nonOpRatioSamples: PeerSample[] = [];
   const opMargins: number[] = [];
   const pbs: number[] = [];
   const pes: number[] = [];
@@ -1346,7 +1350,10 @@ export function getDynamicIndustryBenchmark(industryCodeInput: string): DynamicB
           }
         }
         const nonOpR = (ttmNonOp / ttmRev) * 100;
-        if (nonOpR >= -80 && nonOpR <= 80) specCollector.non_op_ratio.push(nonOpR);
+        if (nonOpR >= -80 && nonOpR <= 80) {
+          specCollector.non_op_ratio.push(nonOpR);
+          nonOpRatioSamples.push({ stock_id: sid, name: pname, value: nonOpR });
+        }
 
         const invEnd = Number(latestM.inventories ?? 0);
         const arEnd = Number(latestM.accounts_receivable ?? 0);
@@ -1430,7 +1437,10 @@ export function getDynamicIndustryBenchmark(industryCodeInput: string): DynamicB
           const rBase = (r1v + r2v) / 2;
           if (rBase > 0) {
             const deltaPct = ((r0 - rBase) / rBase) * 100;
-            if (deltaPct >= -90 && deltaPct <= 200) specCollector.rd_ratio_delta.push(deltaPct);
+            if (deltaPct >= -90 && deltaPct <= 200) {
+              specCollector.rd_ratio_delta.push(deltaPct);
+              rdRatioDeltaSamples.push({ stock_id: sid, name: pname, value: deltaPct });
+            }
           }
         }
       }
@@ -1680,6 +1690,8 @@ export function getDynamicIndustryBenchmark(industryCodeInput: string): DynamicB
       ap_turnover: apTurnoverSamples,
       inv_turnover: invTurnoverSamples,
       ar_turnover: arTurnoverSamples,
+      rd_ratio_delta: rdRatioDeltaSamples,
+      non_op_ratio: nonOpRatioSamples,
     },
     spec_metrics,
   };
