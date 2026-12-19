@@ -120,7 +120,6 @@ npm start
 - **環境變數**：可參考 `.env.example` 設定執行期參數（無需任何外部 API Key）：
   - `PORT`：HTTP 伺服器連接埠（預設 `3000`）
   - `NODE_ENV`：`development` 或 `production`
-  - `DB_FILENAME`：置於 `data/` 目錄下的 SQLite 檔名（預設 `market_cache.sqlite`）
 - **冷啟動初始化**：首次啟動若 `data/market_cache.sqlite` 不存在或為空，系統會優先由 `data/twse_data.json` 匯入種子資料，否則自動透過背景排程從 TWSE 即時補齊全市場資料集。
 - **自動化與效能設計**：
   1. **盤後即時收盤價優先鏈**：`fetchLatestDailyBwibbu` 優先採用 `www.twse.com.tw` RWD 盤後端點取得當日最新收盤價與 PE/PB，並具備日期防倒退保護及 OpenAPI / `STOCK_DAY_ALL` 備援。

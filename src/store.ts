@@ -338,7 +338,7 @@ export function cleanJsonData(obj: unknown): unknown {
 }
 
 class MemoryStore {
-  public readonly db = new MarketDatabase(process.env.DB_FILENAME || 'market_cache.sqlite');
+  public readonly db = new MarketDatabase('market_cache.sqlite');
   companies = new Map<string, CompanyRow>();
   monthlyRevenues = new Map<string, MonthlyRevenueRow[]>();
   incomeStatements = new Map<string, IncomeStatementRow[]>();
