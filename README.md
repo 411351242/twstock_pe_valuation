@@ -99,10 +99,10 @@ npm start
 | `/api/valuation/:stock_id` | GET | 指定標的 PE/PB 估值與 9 大財務診斷 |
 | `/api/valuation` | POST | 自訂或情境覆寫參數估值計算與後端複驗 |
 | `/api/mops/report/:stock_id` | GET | 歷史季度 MOPS iXBRL 四大報表與審計意見 |
-| `/api/stock/sync/:stock_id` | ALL | 即時同步單一標的 MOPS 季報與行情（相容別名：`/api/mops/sync/:stock_id`） |
-| `/api/market/sync/start` | POST | 背景啟動全市場行情與季報更新（相容別名：`/api/mops/batch/start`） |
-| `/api/market/sync/status` | GET | 查詢全市場背景批次同步進度與紀錄（相容別名：`/api/mops/batch/status`） |
-| `/api/market/sync/stop` | POST | 安全中斷進行中的全市場背景同步（相容別名：`/api/mops/batch/stop`） |
+| `/api/stock/sync/:stock_id` | ALL | 即時同步單一標的 MOPS 季報與行情 |
+| `/api/market/sync/start` | POST | 背景啟動全市場行情與季報更新 |
+| `/api/market/sync/status` | GET | 查詢全市場背景批次同步進度與紀錄 |
+| `/api/market/sync/stop` | POST | 安全中斷進行中的全市場背景同步 |
 | `/api/scan/start` | ALL | 啟動全市場掃描背景任務（或直接回傳命中的快取分桶） |
 | `/api/scan/status` | GET | 查詢全市場掃描進度與多維篩選 / 排序結果 |
 | `/api/scan/full` | GET | 同步等待並回傳完整全市場掃描結果 |
@@ -117,9 +117,7 @@ npm start
 
 ## 環境設定與資料初始化
 
-- **環境變數**：可參考 `.env.example` 設定執行期參數（無需任何外部 API Key）：
-  - `PORT`：HTTP 伺服器連接埠（預設 `3000`）
-  - `NODE_ENV`：`development` 或 `production`
+- **環境設定**：本專案無需任何外部 API Key 或 `.env` 檔，啟動時預設監聽 `PORT=3000`（可依需求於執行環境指定 `PORT`）。
 - **冷啟動初始化**：首次啟動若 `data/market_cache.sqlite` 不存在或為空，系統會優先由 `data/twse_data.json` 匯入種子資料，否則自動透過背景排程從 TWSE 即時補齊全市場資料集。
 - **自動化與效能設計**：
   1. **盤後即時收盤價優先鏈**：`fetchLatestDailyBwibbu` 優先採用 `www.twse.com.tw` RWD 盤後端點取得當日最新收盤價與 PE/PB，並具備日期防倒退保護及 OpenAPI / `STOCK_DAY_ALL` 備援。

@@ -522,8 +522,8 @@ export function createApp(): Express {
     return ok(res, rows);
   });
 
-  // 個股同步與全市場批次同步（主路徑為 /api/stock/sync 與 /api/market/sync/*，並保留舊版 /api/mops/* 別名）
-  app.all(['/api/stock/sync/:stock_id', '/api/mops/sync/:stock_id'], async (req: Request, res: Response) => {
+  // 個股同步與全市場批次同步
+  app.all('/api/stock/sync/:stock_id', async (req: Request, res: Response) => {
     const sid = validateStockParam(req, res);
     if (!sid) return;
     try {
@@ -535,7 +535,7 @@ export function createApp(): Express {
     }
   });
 
-  app.post(['/api/market/sync/start', '/api/mops/batch/start'], (req: Request, res: Response) => {
+  app.post('/api/market/sync/start', (req: Request, res: Response) => {
     const payload = (req.body || {}) as Record<string, any>;
     let validatedIds: string[] | null = null;
     if (payload.stock_ids !== undefined && payload.stock_ids !== null) {
@@ -560,11 +560,11 @@ export function createApp(): Express {
     return ok(res, { message: '全市場一鍵全自動更新已成功在背景啟動' });
   });
 
-  app.get(['/api/market/sync/status', '/api/mops/batch/status'], (_req: Request, res: Response) => {
+  app.get('/api/market/sync/status', (_req: Request, res: Response) => {
     return ok(res, getCrawlerStatus());
   });
 
-  app.post(['/api/market/sync/stop', '/api/mops/batch/stop'], (_req: Request, res: Response) => {
+  app.post('/api/market/sync/stop', (_req: Request, res: Response) => {
     stopBatchMopsCrawler();
     return ok(res, { message: '已發送停止指令，全市場更新將安全中斷' });
   });
