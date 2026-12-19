@@ -58,10 +58,34 @@ function toggleScanSort(field) {
   applyScanFilters();
 }
 
+async function buildReadOnlyScanPayload() {
+  const includePb = Boolean(document.getElementById('scan-include-pb')?.checked)
+    || document.getElementById('scan-filter-mode')?.value === 'PB';
+  const rel = includePb ? 'scan_all.json' : 'scan_pe.json';
+  const allRows = await fetchPublishedJson(rel);
+  const filtered = filterAndSortPublishedRows(allRows, getScanQueryParams());
+  const m = publishedManifest || {};
+  return {
+    benchmark_date: m.benchmark_date_iso || '',
+    cache_hit: true,
+    read_only_published: true,
+    total_scanned: includePb ? Number(m.total_scanned || allRows.length) : Number(m.pe_count || allRows.length),
+    skipped_count: Number(m.skipped_count || 0),
+    missing_count: Number(m.missing_count || 0),
+    completed_at: m.computed_at || '',
+    results: filtered,
+  };
+}
+
 async function loadCachedScanIfAvailable() {
   const resultCard = document.getElementById('scan-result-card');
   if (resultCard && !resultCard.classList.contains('hidden')) return;
   try {
+    if (typeof isReadOnlyPublishedMode !== 'undefined' && isReadOnlyPublishedMode) {
+      const payload = await buildReadOnlyScanPayload();
+      renderScanResultsPanel(payload);
+      return;
+    }
     const qs = getScanQueryParams().toString();
     const resp = await fetch(`${API}/scan/status?${qs}`);
     const json = await resp.json();
@@ -75,6 +99,11 @@ async function loadCachedScanIfAvailable() {
 
 async function applyScanFilters() {
   try {
+    if (typeof isReadOnlyPublishedMode !== 'undefined' && isReadOnlyPublishedMode) {
+      const payload = await buildReadOnlyScanPayload();
+      renderScanResultsPanel(payload);
+      return;
+    }
     const qs = getScanQueryParams().toString();
     const resp = await fetch(`${API}/scan/status?${qs}`);
     const json = await resp.json();
@@ -95,6 +124,25 @@ async function applyScanFilters() {
 }
 
 async function exportScanCsv() {
+  if (typeof isReadOnlyPublishedMode !== 'undefined' && isReadOnlyPublishedMode) {
+    try {
+      const payload = await buildReadOnlyScanPayload();
+      const csv = formatPublishedScanCsv(payload.results || []);
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const dateStamp = (payload.benchmark_date || new Date().toISOString().slice(0, 10)).replace(/-/g, '');
+      a.download = `twse_valuation_scan_${dateStamp}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) {
+      showAlert(`匯出失敗：${e.message}`, 'error');
+    }
+    return;
+  }
   const qs = getScanQueryParams();
   try {
     const resp = await fetch(`${API}/scan/export?${qs.toString()}`);
@@ -165,7 +213,7 @@ function renderScanResultsPanel(data) {
   if (badgeEl) {
     const parts = [];
     if (data.benchmark_date) parts.push(`基準日 ${data.benchmark_date}`);
-    parts.push(data.cache_hit ? '快取' : '即時');
+    parts.push(data.read_only_published ? '唯讀發布' : (data.cache_hit ? '快取' : '即時'));
     if (typeof data.missing_count === 'number' && data.missing_count > 0) {
       parts.push(`缺漏 ${data.missing_count}`);
     }
@@ -230,6 +278,20 @@ async function runScan(mode, force = false) {
   const barFill = document.getElementById('scan-bar-fill');
   const countText = document.getElementById('scan-count-text');
   const statusText = document.getElementById('scan-status-text');
+
+  if (typeof isReadOnlyPublishedMode !== 'undefined' && isReadOnlyPublishedMode) {
+    if (force) {
+      showAlert('唯讀發布模式無法強制重算，目前顯示最新每日發布結果', 'warning');
+      return;
+    }
+    try {
+      const payload = await buildReadOnlyScanPayload();
+      renderScanResultsPanel(payload);
+    } catch (e) {
+      showAlert(`載入發布結果失敗：${e.message}`, 'error');
+    }
+    return;
+  }
 
   btnStart.disabled = true;
   btnText.textContent = force ? '重算中...' : '掃描中...';
@@ -384,6 +446,16 @@ async function loadSchedulerStatus() {
   const line = document.getElementById('scheduler-status-line');
   const btnRunNow = document.getElementById('btn-scheduler-run-now');
   const btnStartBatch = document.getElementById('btn-start-mops-batch');
+  if (typeof isReadOnlyPublishedMode !== 'undefined' && isReadOnlyPublishedMode) {
+    if (chk) { chk.checked = false; chk.disabled = true; }
+    if (btnRunNow) btnRunNow.disabled = true;
+    if (btnStartBatch) btnStartBatch.disabled = true;
+    if (line) {
+      const bd = publishedManifest?.benchmark_date_iso || '';
+      line.textContent = `唯讀發布模式${bd ? ` · 基準日 ${bd}` : ''} · 每日盤後由排程自動更新`;
+    }
+    return null;
+  }
   if (chk) chk.disabled = false;
   if (btnRunNow) btnRunNow.disabled = false;
   if (btnStartBatch) btnStartBatch.disabled = false;
@@ -405,6 +477,10 @@ async function loadSchedulerStatus() {
 }
 
 async function toggleAutoScheduler(enabled) {
+  if (typeof isReadOnlyPublishedMode !== 'undefined' && isReadOnlyPublishedMode) {
+    showAlert('唯讀發布模式無法變更排程', 'warning');
+    return;
+  }
   try {
     const resp = await fetch(`${API}/scheduler/config`, {
       method: 'POST',
@@ -422,6 +498,10 @@ async function toggleAutoScheduler(enabled) {
 }
 
 async function triggerSchedulerNow() {
+  if (typeof isReadOnlyPublishedMode !== 'undefined' && isReadOnlyPublishedMode) {
+    showAlert('唯讀發布模式無法執行即時同步', 'warning');
+    return;
+  }
   const btn = document.getElementById('btn-scheduler-run-now');
   if (btn) btn.disabled = true;
   try {
@@ -451,6 +531,13 @@ async function triggerSchedulerNow() {
 
 async function checkDbStatus() {
   const badge = document.getElementById('db-status-badge');
+  if (typeof isReadOnlyPublishedMode !== 'undefined' && isReadOnlyPublishedMode && publishedManifest) {
+    if (badge) {
+      badge.textContent = `${publishedManifest.companies_count} 檔 · 唯讀發布 ${publishedManifest.benchmark_date_iso}`;
+    }
+    await loadSchedulerStatus();
+    return;
+  }
 
   try {
     const [resp, sched] = await Promise.all([
@@ -502,7 +589,9 @@ function openMasterSyncModal() {
   if (modal) modal.classList.remove('hidden');
   if (typeof updateApiConnectionPanelUi === 'function') updateApiConnectionPanelUi();
   loadSchedulerStatus();
-  pollMasterSyncStatus();
+  if (!(typeof isReadOnlyPublishedMode !== 'undefined' && isReadOnlyPublishedMode)) {
+    pollMasterSyncStatus();
+  }
 }
 
 function closeMasterSyncModal() {
@@ -515,6 +604,10 @@ function closeMasterSyncModal() {
 }
 
 async function startMasterMarketSync() {
+  if (typeof isReadOnlyPublishedMode !== 'undefined' && isReadOnlyPublishedMode) {
+    showAlert('唯讀發布模式無法啟動後端同步', 'warning');
+    return;
+  }
   const btnStart = document.getElementById('btn-start-mops-batch');
   const btnStop = document.getElementById('btn-stop-mops-batch');
   if (btnStart) btnStart.disabled = true;
@@ -613,6 +706,10 @@ async function pollMasterSyncStatus() {
 
 // 選中標的一鍵即時同步 MOPS 財報與即時行情
 async function syncActiveStockData() {
+  if (typeof isReadOnlyPublishedMode !== 'undefined' && isReadOnlyPublishedMode) {
+    showAlert('唯讀發布模式無法即時同步財報', 'warning');
+    return;
+  }
   const sid = document.getElementById('input-stock-id').value.trim();
   if (!sid) {
     showAlert('請先輸入或選擇欲同步之股票代號', 'warning');

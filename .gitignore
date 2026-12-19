@@ -1,6 +1,8 @@
 # Dependencies & build output
 node_modules/
 dist/
+dist-pages/
+public/published/
 coverage/
 
 # Runtime SQLite WAL database files (regenerated from data/twse_data.json or live TWSE API)

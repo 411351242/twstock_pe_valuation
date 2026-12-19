@@ -878,6 +878,11 @@ async function openMopsReportModal() {
   const container = document.getElementById('mops-statements-table-container');
 
   if (titleEl) titleEl.textContent = `${sid} MOPS 四大財務報表`;
+  if (typeof isReadOnlyPublishedMode !== 'undefined' && isReadOnlyPublishedMode) {
+    if (container) container.innerHTML = '<div class="empty-cell">唯讀發布模式不提供即時 MOPS 明細查詢</div>';
+    if (modal) modal.classList.remove('hidden');
+    return;
+  }
   if (container) container.innerHTML = '<div class="empty-cell">載入中...</div>';
   if (modal) modal.classList.remove('hidden');
 

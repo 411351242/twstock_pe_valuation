@@ -19,6 +19,10 @@ function getRecordsForCurrentScale(d) {
 
 
 async function loadShareholdingData(forceRefresh = false) {
+  if (typeof isReadOnlyPublishedMode !== 'undefined' && isReadOnlyPublishedMode) {
+    showAlert('唯讀發布模式不提供即時集保籌碼查詢', 'warning');
+    return;
+  }
   const stockId = document.getElementById('input-stock-id').value.trim();
   if (!stockId) return;
 

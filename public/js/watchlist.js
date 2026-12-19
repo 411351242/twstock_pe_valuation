@@ -26,6 +26,13 @@ function updateWatchlistButtonState() {
 }
 
 async function loadWatchlist() {
+  if (typeof isReadOnlyPublishedMode !== 'undefined' && isReadOnlyPublishedMode) {
+    watchlistItems = [];
+    updateWatchlistButtonState();
+    const tbody = document.getElementById('watchlist-table-body');
+    if (tbody) tbody.innerHTML = '<tr><td colspan="9" class="empty-cell">唯讀發布模式不支援後端自選清單</td></tr>';
+    return;
+  }
   try {
     const resp = await fetch(`${API}/watchlist`);
     const json = await resp.json();
@@ -59,6 +66,10 @@ async function toggleActiveStockWatchlist() {
 }
 
 async function saveWatchlistStock(stockId, note = '', targetBuyPrice = null) {
+  if (typeof isReadOnlyPublishedMode !== 'undefined' && isReadOnlyPublishedMode) {
+    showAlert('唯讀發布模式無法變更自選清單', 'warning');
+    return;
+  }
   const sid = String(stockId || '').trim();
   if (!sid) return;
   try {
@@ -112,6 +123,10 @@ async function editWatchlistEntryPrompt(stockId) {
 }
 
 async function removeWatchlistStock(stockId) {
+  if (typeof isReadOnlyPublishedMode !== 'undefined' && isReadOnlyPublishedMode) {
+    showAlert('唯讀發布模式無法變更自選清單', 'warning');
+    return;
+  }
   const sid = String(stockId || '').trim();
   if (!sid) return;
   try {

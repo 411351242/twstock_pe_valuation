@@ -41,9 +41,53 @@ function resolveDefaultApiBase() {
 
 let API = resolveDefaultApiBase();
 let isBackendConnected = true;
+let isReadOnlyPublishedMode = false;
+let publishedManifest = null;
+const _publishedJsonCache = new Map();
+
+function isValidPublishedManifest(m) {
+  if (!m || typeof m !== 'object') return false;
+  if (Number(m.schema_version) !== 2) return false;
+  if (m.market !== 'TWSE') return false;
+  if (m.source !== 'strict_full_market_publish') return false;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(m.benchmark_date_iso || ''))) return false;
+  const missCount = Number(m.missing_count ?? 999);
+  const missRatio = Number(m.missing_ratio ?? 1);
+  if (!Number.isFinite(missCount) || !Number.isFinite(missRatio)) return false;
+  if (missCount > 50 || missRatio > 0.05) return false;
+  return true;
+}
+
+async function fetchPublishedJson(relPath) {
+  if (_publishedJsonCache.has(relPath)) return _publishedJsonCache.get(relPath);
+  const resp = await fetch(`./public/published/${relPath}`, { cache: 'no-store' });
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  const data = await resp.json();
+  _publishedJsonCache.set(relPath, data);
+  return data;
+}
+
+async function detectReadOnlyPublishedBundle() {
+  try {
+    const resp = await fetch('./public/published/manifest.json', { cache: 'no-store' });
+    if (!resp.ok) return false;
+    const ct = (resp.headers.get('content-type') || '').toLowerCase();
+    if (!ct.includes('application/json')) return false;
+    const manifest = await resp.json();
+    if (!isValidPublishedManifest(manifest)) return false;
+    publishedManifest = manifest;
+    isReadOnlyPublishedMode = true;
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 async function detectApiConnectionMode() {
   API = resolveDefaultApiBase();
+  isReadOnlyPublishedMode = false;
+  publishedManifest = null;
+  _publishedJsonCache.clear();
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 3500);
@@ -61,6 +105,7 @@ async function detectApiConnectionMode() {
     return true;
   } catch {
     isBackendConnected = false;
+    await detectReadOnlyPublishedBundle();
     return false;
   }
 }
@@ -73,7 +118,9 @@ function updateApiConnectionPanelUi() {
     input.value = stored ? stored.replace(/\/api$/, '') : '';
   }
   if (line) {
-    if (!isBackendConnected) {
+    if (isReadOnlyPublishedMode && publishedManifest) {
+      line.textContent = `唯讀發布模式 · 基準日 ${publishedManifest.benchmark_date_iso}`;
+    } else if (!isBackendConnected) {
       line.textContent = stored
         ? `後端連線失敗：${stored.replace(/\/api$/, '')}`
         : '後端連線失敗';
@@ -83,6 +130,105 @@ function updateApiConnectionPanelUi() {
         : '已連線至本機後端';
     }
   }
+}
+
+function filterAndSortPublishedRows(rows, params) {
+  const rrThreshold = Number.isFinite(Number(params.get('rr_threshold')))
+    ? Number(params.get('rr_threshold'))
+    : 1.5;
+  const indFilter = String(params.get('industry') || '').trim();
+  const modeFilter = String(params.get('mode') || 'ALL').toUpperCase();
+  const searchFilter = String(params.get('search') || '').trim().toLowerCase();
+  const minGrowthRaw = params.get('min_growth');
+  const minGrowth = minGrowthRaw !== null && minGrowthRaw !== '' && Number.isFinite(Number(minGrowthRaw))
+    ? Number(minGrowthRaw)
+    : null;
+  const allowedTiers = new Set(
+    String(params.get('tier') || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => /^\d+$/.test(s))
+      .map(Number)
+  );
+
+  const filtered = (Array.isArray(rows) ? rows : []).filter((r) => {
+    const rr = Number(r.best_risk_reward ?? r['最佳盈虧比'] ?? 0);
+    if (rr < rrThreshold) return false;
+    if (modeFilter === 'PE' || modeFilter === 'PB') {
+      const m = String(r.valuation_mode ?? r['估值模式'] ?? 'PE').toUpperCase();
+      if (m !== modeFilter) return false;
+    }
+    if (indFilter && indFilter !== 'ALL') {
+      const indCode = String(r.industry_code ?? '');
+      const indName = String(r.industry ?? r['產業別'] ?? '');
+      if (indCode !== indFilter && !indName.includes(indFilter)) return false;
+    }
+    if (allowedTiers.size > 0) {
+      const t = Number(r.tier ?? r['分類等級'] ?? 0);
+      if (!allowedTiers.has(t)) return false;
+    }
+    if (minGrowth !== null) {
+      const g = Number(r.revenue_growth_rate ?? r['營收成長率(%)'] ?? -999);
+      if (g < minGrowth) return false;
+    }
+    if (searchFilter) {
+      const sid = String(r.stock_id ?? r['股票代號'] ?? '').toLowerCase();
+      const name = String(r.company_name ?? r['公司名稱'] ?? '').toLowerCase();
+      const ind = String(r.industry ?? r['產業別'] ?? '').toLowerCase();
+      if (!sid.includes(searchFilter) && !name.includes(searchFilter) && !ind.includes(searchFilter)) return false;
+    }
+    return true;
+  });
+
+  const sortBy = params.get('sort_by') || 'best_risk_reward';
+  const sortDir = params.get('sort_dir') === 'asc' ? 1 : -1;
+  filtered.sort((a, b) => {
+    if (sortBy === 'stock_id') {
+      return String(a.stock_id ?? '').localeCompare(String(b.stock_id ?? '')) * sortDir;
+    }
+    const va = Number(a[sortBy] ?? 0);
+    const vb = Number(b[sortBy] ?? 0);
+    if (va !== vb) return (va - vb) * sortDir;
+    return Number(b.best_risk_reward ?? 0) - Number(a.best_risk_reward ?? 0);
+  });
+  return filtered;
+}
+
+function escapePublishedCsvCell(val) {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'number') return Number.isFinite(val) ? String(val) : '';
+  let s = String(val);
+  const trimmedStart = s.trimStart();
+  const isNumericString = /^-?\d+(\.\d+)?$/.test(trimmedStart);
+  if (!isNumericString && trimmedStart.length > 0 && ['=', '+', '-', '@', '\t', '\r'].includes(trimmedStart[0])) {
+    s = `'${s}`;
+  }
+  if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  return s;
+}
+
+function formatPublishedScanCsv(rows) {
+  const headers = [
+    '股票代號', '公司名稱', '產業別', '估值模式', '目前股價', '現金股利',
+    '今年預估EPS', '明年預估EPS', '營收成長率(%)', '平均淨利率(%)',
+    '保守股價下限', '保守股價上限', '不動股價下限', '不動股價上限',
+    '保守盈虧比', '不動盈虧比', '最佳盈虧比', '分類', '分類等級',
+  ];
+  const lines = [headers.map(escapePublishedCsvCell).join(',')];
+  for (const r of rows) {
+    lines.push([
+      r.stock_id ?? r['股票代號'], r.company_name ?? r['公司名稱'], r.industry ?? r['產業別'],
+      r.valuation_mode ?? r['估值模式'] ?? 'PE', r.price_current ?? r['目前股價'], r.cash_div ?? r['現金股利'],
+      r.eps_this_year ?? r['今年預估EPS'], r.eps_next_year ?? r['明年預估EPS'],
+      r.revenue_growth_rate ?? r['營收成長率(%)'], r.avg_net_margin ?? r['平均淨利率(%)'],
+      r.price_lower_con ?? r['股價下限（保守）'], r.price_upper_con ?? r['股價上限（保守）'],
+      r.price_lower_sta ?? r['股價下限（不動）'], r.price_upper_sta ?? r['股價上限（不動）'],
+      r.risk_reward_con ?? r['盈虧比（保守）'], r.risk_reward_sta ?? r['盈虧比（不動）'],
+      r.best_risk_reward ?? r['最佳盈虧比'], r['分類'] ?? r.classification?.label ?? '',
+      r.tier ?? r['分類等級'] ?? '',
+    ].map(escapePublishedCsvCell).join(','));
+  }
+  return '\uFEFF' + lines.join('\r\n');
 }
 
 async function saveCustomApiBase() {
@@ -190,16 +336,24 @@ function switchTab(tab) {
 /* ─── 載入公司資料、產業聯動與模糊搜尋 ─── */
 async function loadCompaniesData() {
   try {
-    const resp = await fetch(`${API}/companies`);
-    const json = await resp.json();
-    if (!resp.ok || !json.data) throw new Error('API 無法取得公司清單');
-    allCompanies = json.data;
+    let data = null;
+    if (isReadOnlyPublishedMode) {
+      data = await fetchPublishedJson('companies.json');
+    } else {
+      const resp = await fetch(`${API}/companies`);
+      const json = await resp.json();
+      if (!resp.ok || !json.data) throw new Error('API 無法取得公司清單');
+      data = json.data;
+    }
+    allCompanies = Array.isArray(data) ? data : [];
     const peEligibleCount = allCompanies.filter((c) => c.valuation_mode !== 'PB').length;
     const countEl = document.getElementById('scan-header-count');
     if (countEl) countEl.textContent = `${peEligibleCount}`;
     const btnTxtEl = document.getElementById('scan-btn-text');
     if (btnTxtEl) {
-      btnTxtEl.textContent = `開始掃描 (${peEligibleCount} 檔)`;
+      btnTxtEl.textContent = isReadOnlyPublishedMode
+        ? `瀏覽發布結果 (${peEligibleCount} 檔)`
+        : `開始掃描 (${peEligibleCount} 檔)`;
     }
     initIndustryDropdown();
   } catch (e) {
@@ -370,6 +524,10 @@ function setLoading(loading) {
 
 // 同步單一標的 MOPS iXBRL 季報並重新觸發估值計算
 async function syncMopsForActiveStock() {
+  if (isReadOnlyPublishedMode) {
+    showAlert('唯讀發布模式無法即時同步 MOPS 財報', 'warning');
+    return;
+  }
   const stockId = (document.getElementById('input-stock-id')?.value || '').trim();
   if (!stockId) {
     showAlert('請先輸入股票代號', 'warning');
@@ -398,13 +556,22 @@ async function runAutoValuation() {
   clearAlert();
 
   try {
-    const resp = await fetch(`${API}/valuation/${encodeURIComponent(stockId)}`);
-    const json = await resp.json();
-
-    if (!resp.ok || json.error) {
-      throw new Error(json.error || `HTTP ${resp.status}`);
+    let data = null;
+    if (isReadOnlyPublishedMode) {
+      try {
+        data = await fetchPublishedJson(`valuations/${encodeURIComponent(stockId)}.json`);
+      } catch {
+        const bDate = publishedManifest?.benchmark_date_iso || '';
+        throw new Error(`此標的不在本期已發布結果中${bDate ? `（基準日 ${bDate}）` : ''}`);
+      }
+    } else {
+      const resp = await fetch(`${API}/valuation/${encodeURIComponent(stockId)}`);
+      const json = await resp.json();
+      if (!resp.ok || json.error) {
+        throw new Error(json.error || `HTTP ${resp.status}`);
+      }
+      data = json.data;
     }
-    const data = json.data;
 
     if (data.status === '跳過' || data.status === '錯誤') {
       const qwBanner = document.getElementById('quality-warnings-banner');
@@ -447,8 +614,8 @@ function clearAlert() {
 window.addEventListener('DOMContentLoaded', async () => {
   await detectApiConnectionMode();
   updateApiConnectionPanelUi();
-  if (!isBackendConnected) {
-    showAlert('後端 API 無法連線，請確認伺服器狀態', 'error');
+  if (!isBackendConnected && !isReadOnlyPublishedMode) {
+    showAlert('後端 API 無法連線，且無已驗證發布資料', 'error');
   }
   await checkDbStatus();
   await loadCompaniesData();

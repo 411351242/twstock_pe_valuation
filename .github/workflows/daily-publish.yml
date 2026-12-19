@@ -1,0 +1,92 @@
+name: Daily Strict Market Publish (GitHub Pages)
+
+on:
+  schedule:
+    # Weekdays at 15:30 Taipei Time (UTC+8) = 07:30 UTC
+    - cron: '30 7 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      sync_mode:
+        description: 'TWSE sync mode (light = daily quotes & revenue, full = all financials)'
+        required: false
+        default: 'light'
+        type: choice
+        options:
+          - light
+          - full
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages-strict-publish
+  cancel-in-progress: false
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Restore SQLite market cache
+        id: restore-sqlite
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            data/market_cache.sqlite
+            data/market_cache.sqlite-wal
+            data/market_cache.sqlite-shm
+          key: twse-sqlite-${{ github.run_id }}
+          restore-keys: |
+            twse-sqlite-
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Assemble static site bundle
+        run: |
+          rm -rf dist-pages
+          mkdir -p dist-pages/public
+          cp index.html .nojekyll dist-pages/
+          cp -r public/js public/styles.css dist-pages/public/
+
+      - name: Run strict full-market publish (aborts deploy if missing > 50 or > 5%)
+        id: strict-publish
+        env:
+          SYNC_MODE: ${{ github.event.inputs.sync_mode || 'light' }}
+        run: npm run pages:publish -- --sync-mode="${SYNC_MODE}" --out="dist-pages/public/published"
+
+      - name: Save SQLite market cache (preserves backfill progress even on abort)
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            data/market_cache.sqlite
+            data/market_cache.sqlite-wal
+            data/market_cache.sqlite-shm
+          key: twse-sqlite-${{ github.run_id }}
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist-pages
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

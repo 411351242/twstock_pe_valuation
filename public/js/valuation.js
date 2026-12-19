@@ -632,6 +632,10 @@ function updateScenarioSimulation() {
 }
 
 async function applyScenarioToServer() {
+  if (typeof isReadOnlyPublishedMode !== 'undefined' && isReadOnlyPublishedMode) {
+    showAlert('唯讀發布模式無法執行後端複驗（試算結果仍可即時預覽）', 'warning');
+    return;
+  }
   if (!scenarioState) return;
   const verifyBox = document.getElementById('scenario-server-verify');
   if (verifyBox) {
