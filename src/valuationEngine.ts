@@ -513,7 +513,7 @@ function step8CalculateRiskReward(
   let rr: number;
   if (upside <= 0) {
     rr = 0.0;
-  } else if (downside <= 0) {
+  } else if (downside < MIN_DOWNSIDE_DENOM) {
     rr = Math.abs(upside / Math.max(MIN_DOWNSIDE_DENOM, Math.abs(downside)));
   } else {
     rr = upside / downside;

@@ -62,16 +62,10 @@ async function loadCachedScanIfAvailable() {
   const resultCard = document.getElementById('scan-result-card');
   if (resultCard && !resultCard.classList.contains('hidden')) return;
   try {
-    if (typeof isOfflineSnapshotMode === 'function' && isOfflineSnapshotMode()) {
-      const snap = await getSnapshotData();
-      const filtered = filterSnapshotScanResults(snap, getScanQueryParams());
-      renderScanResultsPanel(filtered);
-      return;
-    }
     const qs = getScanQueryParams().toString();
     const resp = await fetch(`${API}/scan/status?${qs}`);
     const json = await resp.json();
-    if (resp.ok && json.data && !json.data.is_scanning && (json.data.completed_at || json.data.results?.length > 0)) {
+    if (resp.ok && json.data && !json.data.is_scanning && !json.data.aborted && (json.data.completed_at || json.data.results?.length > 0)) {
       renderScanResultsPanel(json.data);
     }
   } catch (err) {
@@ -81,16 +75,14 @@ async function loadCachedScanIfAvailable() {
 
 async function applyScanFilters() {
   try {
-    if (typeof isOfflineSnapshotMode === 'function' && isOfflineSnapshotMode()) {
-      const snap = await getSnapshotData();
-      const filtered = filterSnapshotScanResults(snap, getScanQueryParams());
-      renderScanResultsPanel(filtered);
-      return;
-    }
     const qs = getScanQueryParams().toString();
     const resp = await fetch(`${API}/scan/status?${qs}`);
     const json = await resp.json();
     if (resp.ok && json.data) {
+      if (json.data.aborted) {
+        renderScanAbortBanner(json.data);
+        return;
+      }
       if (!json.data.completed_at && (!json.data.results || json.data.results.length === 0)) {
         await runScan('full', false);
         return;
@@ -104,18 +96,59 @@ async function applyScanFilters() {
 
 async function exportScanCsv() {
   const qs = getScanQueryParams();
-  if (typeof isOfflineSnapshotMode === 'function' && isOfflineSnapshotMode()) {
-    try {
-      const snap = await getSnapshotData();
-      const filtered = filterSnapshotScanResults(snap, qs);
-      exportSnapshotScanCsv(filtered.results || []);
-      showAlert(`已匯出 ${filtered.results?.length || 0} 筆離線快照 CSV`, 'success');
-    } catch (e) {
-      showAlert(`匯出失敗：${e.message}`, 'error');
+  try {
+    const resp = await fetch(`${API}/scan/export?${qs.toString()}`);
+    if (!resp.ok) {
+      let msg = `匯出失敗 (HTTP ${resp.status})`;
+      try {
+        const json = await resp.json();
+        if (json?.error) msg = json.error;
+      } catch {
+        // ignore non-JSON error body
+      }
+      showAlert(msg, 'error');
+      return;
     }
-    return;
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const dateStamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    a.download = `twse_valuation_scan_${dateStamp}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (e) {
+    showAlert(`匯出失敗：${e.message}`, 'error');
   }
-  window.location.href = `${API}/scan/export?${qs.toString()}`;
+}
+
+function renderScanAbortBanner(data) {
+  const progressCard = document.getElementById('scan-progress-card');
+  const statusText = document.getElementById('scan-status-text');
+  const countText = document.getElementById('scan-count-text');
+  const barFill = document.getElementById('scan-bar-fill');
+  const resultCard = document.getElementById('scan-result-card');
+  const code = data?.error_code ? `[${data.error_code}] ` : '';
+  const reason = data?.abort_reason || data?.error || '批次中止並回滾';
+  if (progressCard) progressCard.classList.remove('hidden');
+  if (barFill) {
+    barFill.style.width = '100%';
+    barFill.style.background = '#ef4444';
+  }
+  if (countText) {
+    const miss = Number(data?.missing_count || 0);
+    const tot = Number(data?.total_scanned || data?.total || 0);
+    countText.textContent = tot > 0 ? `缺漏 ${miss}/${tot}` : '中止';
+  }
+  if (statusText) statusText.textContent = `${code}${reason}`;
+  if (resultCard && !resultCard.classList.contains('hidden')) {
+    const badgeEl = document.getElementById('scan-cache-badge');
+    if (badgeEl && !badgeEl.textContent.includes('已保留')) {
+      badgeEl.textContent = `${badgeEl.textContent} · 保留前一版`.trim();
+    }
+  }
 }
 
 function renderScanResultsPanel(data) {
@@ -127,14 +160,19 @@ function renderScanResultsPanel(data) {
   const rr = document.getElementById('scan-filter-rr')?.value ?? '1.5';
 
   if (titleEl) {
-    titleEl.textContent = `掃描排行 · ${results.length} / ${data.total_scanned || results.length} 檔 (盈虧比 >= ${rr})`;
+    titleEl.textContent = `${results.length} / ${data.total_scanned || results.length} 檔（盈虧比 ≥ ${rr}x）`;
   }
   if (badgeEl) {
-    const hitLabel = data.cache_hit ? '快取' : '即時';
-    const ver = data.data_version ? `v${data.data_version}` : '';
-    const ms = typeof data.duration_ms === 'number' ? `${data.duration_ms}ms` : '';
-    const ts = data.completed_at ? ` · ${data.completed_at}` : '';
-    badgeEl.textContent = `${hitLabel} ${ver} ${ms}${ts}`.trim();
+    const parts = [];
+    if (data.benchmark_date) parts.push(`基準日 ${data.benchmark_date}`);
+    parts.push(data.cache_hit ? '快取' : '即時');
+    if (typeof data.missing_count === 'number' && data.missing_count > 0) {
+      parts.push(`缺漏 ${data.missing_count}`);
+    }
+    if (typeof data.skipped_count === 'number' && data.skipped_count > 0) {
+      parts.push(`跳過 ${data.skipped_count}`);
+    }
+    badgeEl.textContent = parts.join(' · ');
   }
 
   if (!results.length) {
@@ -198,15 +236,39 @@ async function runScan(mode, force = false) {
   btnIcon.innerHTML = '<span class="spinner"></span>';
 
   progressCard.classList.remove('hidden');
+  barFill.style.background = '';
+  barFill.style.width = '0%';
+  countText.textContent = '0%';
+  statusText.textContent = '準備中';
   if (force) resultCard.classList.add('hidden');
   setScanStep(1);
 
   if (!allCompanies || allCompanies.length === 0) {
     await loadCompaniesData();
   }
-  const totalStocks = allCompanies.length || 1000;
+  const totalStocks = allCompanies.length || 0;
 
   if (scanProgressTimer) clearInterval(scanProgressTimer);
+
+  const resetScanButton = (totFallback) => {
+    btnStart.disabled = false;
+    const peCount = allCompanies.filter(c => c.valuation_mode !== 'PB').length;
+    const pbChecked = document.getElementById('scan-include-pb')?.checked;
+    const labelCount = pbChecked ? allCompanies.length : (peCount || totFallback || 0);
+    btnText.textContent = labelCount > 0 ? `重新掃描 (${labelCount} 檔)` : '重新掃描';
+    btnIcon.textContent = '';
+  };
+
+  const abortScanUi = (data) => {
+    if (scanProgressTimer) {
+      clearInterval(scanProgressTimer);
+      scanProgressTimer = null;
+    }
+    renderScanAbortBanner(data);
+    const code = data?.error_code ? `[${data.error_code}] ` : '';
+    showAlert(`掃描中止並回滾：${code}${data?.abort_reason || data?.error || '異常中止'}`, 'error');
+    resetScanButton(totalStocks);
+  };
 
   const finishScanUi = (data) => {
     if (scanProgressTimer) {
@@ -214,39 +276,35 @@ async function runScan(mode, force = false) {
       scanProgressTimer = null;
     }
     const tot = data.total_scanned || data.total || totalStocks;
+    barFill.style.background = '';
     barFill.style.width = '100%';
     countText.textContent = `${tot} / ${tot} (100%)`;
-    statusText.textContent = data.status_text || `完成 (${tot} 檔)`;
+    statusText.textContent = data.benchmark_date ? `基準日 ${data.benchmark_date}` : `完成 (${tot} 檔)`;
     setScanStep(4, true);
 
     renderScanResultsPanel(data);
     const results = data.results || [];
     const hitNote = data.cache_hit ? '（快取）' : '';
-    showAlert(`掃描完成${hitNote}：評估 ${tot} 檔，篩出 ${results.length} 檔`, 'success');
-
-    btnStart.disabled = false;
-    const peCount = allCompanies.filter(c => c.valuation_mode !== 'PB').length;
-    const pbChecked = document.getElementById('scan-include-pb')?.checked;
-    btnText.textContent = pbChecked
-      ? `重新掃描 (${allCompanies.length} 檔)`
-      : `重新掃描 (${peCount || tot} 檔)`;
-    btnIcon.textContent = '';
+    showAlert(`掃描完成${hitNote}：${tot} 檔，符合 ${results.length} 檔`, 'success');
+    resetScanButton(tot);
   };
 
   try {
-    if (typeof isOfflineSnapshotMode === 'function' && isOfflineSnapshotMode()) {
-      const snap = await getSnapshotData();
-      const filtered = filterSnapshotScanResults(snap, getScanQueryParams());
-      finishScanUi(filtered);
-      return;
-    }
-
     const qs = getScanQueryParams(force ? { force: '1' } : {}).toString();
     const startResp = await fetch(`${API}/scan/start?${qs}`, { method: 'POST' });
     const startJson = await startResp.json();
 
     if (!startResp.ok || startJson.error) {
+      if (startJson.data?.aborted) {
+        abortScanUi(startJson.data);
+        return;
+      }
       throw new Error(startJson.error || '啟動掃描失敗');
+    }
+
+    if (startJson.data?.aborted) {
+      abortScanUi(startJson.data);
+      return;
     }
 
     if (startJson.data && !startJson.data.is_scanning && startJson.data.completed_at) {
@@ -262,6 +320,10 @@ async function runScan(mode, force = false) {
 
         if (statusResp.ok && statusJson.data) {
           const data = statusJson.data;
+          if (data.aborted) {
+            abortScanUi(data);
+            return;
+          }
           const cur = data.current || 0;
           const tot = data.total || totalStocks;
           const pct = typeof data.percent === 'number' ? data.percent : (tot > 0 ? (cur / tot) * 100 : 0);
@@ -282,7 +344,10 @@ async function runScan(mode, force = false) {
     }, 350);
 
   } catch (e) {
-    if (scanProgressTimer) clearInterval(scanProgressTimer);
+    if (scanProgressTimer) {
+      clearInterval(scanProgressTimer);
+      scanProgressTimer = null;
+    }
     showAlert(`掃描失敗：${e.message}`, 'error');
     btnStart.disabled = false;
     btnText.textContent = '開始掃描';
@@ -319,16 +384,6 @@ async function loadSchedulerStatus() {
   const line = document.getElementById('scheduler-status-line');
   const btnRunNow = document.getElementById('btn-scheduler-run-now');
   const btnStartBatch = document.getElementById('btn-start-mops-batch');
-  if (typeof isOfflineSnapshotMode === 'function' && isOfflineSnapshotMode()) {
-    if (chk) {
-      chk.checked = false;
-      chk.disabled = true;
-    }
-    if (btnRunNow) btnRunNow.disabled = true;
-    if (btnStartBatch) btnStartBatch.disabled = true;
-    if (line) line.textContent = '離線快照模式 · 請於上方設定自架後端網址以啟用排程與即時同步';
-    return null;
-  }
   if (chk) chk.disabled = false;
   if (btnRunNow) btnRunNow.disabled = false;
   if (btnStartBatch) btnStartBatch.disabled = false;
@@ -350,10 +405,6 @@ async function loadSchedulerStatus() {
 }
 
 async function toggleAutoScheduler(enabled) {
-  if (typeof isOfflineSnapshotMode === 'function' && isOfflineSnapshotMode()) {
-    showAlert('離線快照模式無法變更後端排程', 'warning');
-    return;
-  }
   try {
     const resp = await fetch(`${API}/scheduler/config`, {
       method: 'POST',
@@ -371,10 +422,6 @@ async function toggleAutoScheduler(enabled) {
 }
 
 async function triggerSchedulerNow() {
-  if (typeof isOfflineSnapshotMode === 'function' && isOfflineSnapshotMode()) {
-    showAlert('離線快照模式無法執行即時同步，請先設定自架後端網址', 'warning');
-    return;
-  }
   const btn = document.getElementById('btn-scheduler-run-now');
   if (btn) btn.disabled = true;
   try {
@@ -404,24 +451,6 @@ async function triggerSchedulerNow() {
 
 async function checkDbStatus() {
   const badge = document.getElementById('db-status-badge');
-  if (typeof isOfflineSnapshotMode === 'function' && isOfflineSnapshotMode()) {
-    try {
-      const snap = await getSnapshotData();
-      await loadSchedulerStatus();
-      const cnt = snap.meta?.companies_count || (snap.companies || []).length || 0;
-      const qdRaw = snap.meta?.last_quote_date;
-      const qdLabel = qdRaw && String(qdRaw).length === 8
-        ? `${qdRaw.slice(0, 4)}-${qdRaw.slice(4, 6)}-${qdRaw.slice(6, 8)}`
-        : (snap.meta?.generated_at || '');
-      if (badge) {
-        badge.textContent = `${cnt} 檔 · 離線快照 ${qdLabel}`.trim();
-      }
-      if (typeof updateApiConnectionPanelUi === 'function') updateApiConnectionPanelUi();
-    } catch {
-      if (badge) badge.textContent = '離線快照模式';
-    }
-    return;
-  }
 
   try {
     const [resp, sched] = await Promise.all([
@@ -473,9 +502,7 @@ function openMasterSyncModal() {
   if (modal) modal.classList.remove('hidden');
   if (typeof updateApiConnectionPanelUi === 'function') updateApiConnectionPanelUi();
   loadSchedulerStatus();
-  if (!(typeof isOfflineSnapshotMode === 'function' && isOfflineSnapshotMode())) {
-    pollMasterSyncStatus();
-  }
+  pollMasterSyncStatus();
 }
 
 function closeMasterSyncModal() {
@@ -488,10 +515,6 @@ function closeMasterSyncModal() {
 }
 
 async function startMasterMarketSync() {
-  if (typeof isOfflineSnapshotMode === 'function' && isOfflineSnapshotMode()) {
-    showAlert('離線快照模式無法啟動市場背景同步，請先設定自架後端網址', 'warning');
-    return;
-  }
   const btnStart = document.getElementById('btn-start-mops-batch');
   const btnStop = document.getElementById('btn-stop-mops-batch');
   if (btnStart) btnStart.disabled = true;
@@ -590,10 +613,6 @@ async function pollMasterSyncStatus() {
 
 // 選中標的一鍵即時同步 MOPS 財報與即時行情
 async function syncActiveStockData() {
-  if (typeof isOfflineSnapshotMode === 'function' && isOfflineSnapshotMode()) {
-    showAlert('目前為離線快照模式，請點擊右上角「資料同步」設定自架後端網址以同步最新財報', 'warning');
-    return;
-  }
   const sid = document.getElementById('input-stock-id').value.trim();
   if (!sid) {
     showAlert('請先輸入或選擇欲同步之股票代號', 'warning');

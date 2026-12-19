@@ -1,6 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { filterAndSortScanResults, formatScanResultsCsv } from '../src/scanner.js';
+import {
+  SCAN_CACHE_TTL_MS,
+  buildScanCacheKey,
+  executeStrictMarketScan,
+  filterAndSortScanResults,
+  formatScanResultsCsv,
+  validateBenchmarkDate,
+  type ScanCacheBucket,
+} from '../src/scanner.js';
 import { HostRateLimiter } from '../src/httpClient.js';
 import {
   decideScheduledSyncMode,
@@ -297,4 +305,257 @@ test('decideScheduledSyncMode and shouldRecordSchedulerRun handle tiered sync an
   assert.equal(shouldRecordSchedulerRun({ critical_quote_ok: true }), true);
   assert.equal(shouldRecordSchedulerRun({ critical_quote_ok: false }), false);
 });
+
+function makeMockEvalResult(stockId: string, rr = 2.0): Record<string, unknown> {
+  return {
+    status: '完成',
+    stock_id: stockId,
+    company_name: `公司${stockId}`,
+    industry: '半導體業',
+    valuation_mode: 'PE',
+    price_current: 100,
+    cash_div: 2,
+    eps_this_year: 5,
+    eps_next_year: 6,
+    revenue_growth_rate: 0.2,
+    avg_net_margin: 0.25,
+    price_range_conservative: { price_lower: 90, price_upper: 120 },
+    price_range_static_pe: { price_lower: 90, price_upper: 120 },
+    rr_conservative: { upside: 0.22, downside: 0.08, risk_reward: rr, ref_price: 98 },
+    rr_static_pe: { upside: 0.22, downside: 0.08, risk_reward: rr, ref_price: 98 },
+    winning_scenario: 'conservative',
+    best_risk_reward: rr,
+    classification: { label: '第三類：盈虧比大，財務指標幾乎符合', tier: 3 },
+  };
+}
+
+function makeTargets(count: number) {
+  return Array.from({ length: count }, (_, i) => ({
+    stock_id: String(1000 + i),
+    company_name: `測試${i}`,
+    short_name: `測試${i}`,
+    industry_name: '半導體業',
+    industry_code: '24',
+    shares_outstanding: 100_000_000,
+  }));
+}
+
+test('buildScanCacheKey and validateBenchmarkDate enforce composite keys and reject invalid/future/regressed dates', () => {
+  assert.equal(buildScanCacheKey('twse', 2, '20261218', false), 'TWSE:v2:20261218:PE');
+  assert.equal(buildScanCacheKey('TWSE', 2, '20261218', true), 'TWSE:v2:20261218:ALL');
+
+  const now = Date.parse('2026-12-18T12:00:00Z');
+  assert.equal(validateBenchmarkDate('20261218', '20261217', now).valid, true);
+  assert.equal(validateBenchmarkDate('20261218', '20261218', now).valid, true);
+  assert.equal(validateBenchmarkDate('', null, now).valid, false);
+  assert.equal(validateBenchmarkDate('20260230', null, now).valid, false); // invalid calendar date
+  assert.equal(validateBenchmarkDate('20261225', null, now).valid, false); // future
+  assert.equal(validateBenchmarkDate('20261217', '20261218', now).valid, false); // regressed
+});
+
+test('executeStrictMarketScan supports 24h TTL cache hit, cross-date invalidation, and incremental missing-only backfill', async () => {
+  const mem = new Map<string, ScanCacheBucket>();
+  let curNow = Date.parse('2026-12-18T10:00:00Z');
+  let curBench = '20261218';
+  const completeSet = new Set(['1000', '1001']);
+  const backfilled: string[] = [];
+  const evaluated: string[] = [];
+  const writes: ScanCacheBucket[] = [];
+  const targets = makeTargets(2);
+
+  const deps = {
+    getTargets: () => targets,
+    getBenchmarkDate: () => curBench,
+    getPrevBenchmarkDate: () => null,
+    setLastBenchmarkDate: () => {},
+    isStockComplete: (sid: string) => completeSet.has(sid),
+    backfillStock: async (sid: string) => {
+      backfilled.push(sid);
+      completeSet.add(sid);
+    },
+    evaluateStock: (p: { stock_id: string }) => {
+      evaluated.push(p.stock_id);
+      return makeMockEvalResult(p.stock_id, 2.5);
+    },
+    readCache: (key: string) => {
+      const b = mem.get(key);
+      if (!b) return null;
+      if (b.benchmark_date !== curBench) return null;
+      if (curNow > b.expires_at_ms) return null;
+      return b;
+    },
+    writeCache: (b: ScanCacheBucket) => {
+      mem.set(b.cache_key, b);
+      writes.push(b);
+    },
+    nowMs: () => curNow,
+    sleepMs: async () => {},
+    ttlMs: SCAN_CACHE_TTL_MS,
+  };
+
+  // 1) Initial full run publishes cache
+  const run1 = await executeStrictMarketScan({ include_pb: false, rr_threshold: 1.5 }, deps);
+  assert.equal(run1.aborted, false);
+  assert.equal(run1.cache_hit, false);
+  assert.equal(run1.total_scanned, 2);
+  assert.equal(evaluated.length, 2);
+  assert.equal(writes.length, 1);
+
+  // 2) Within 24h same benchmark date -> instant cache hit, zero recomputation
+  evaluated.length = 0;
+  curNow += 23 * 60 * 60 * 1000;
+  const run2 = await executeStrictMarketScan({ include_pb: false, rr_threshold: 1.5 }, deps);
+  assert.equal(run2.cache_hit, true);
+  assert.equal(evaluated.length, 0);
+
+  // 3) Beyond 24h TTL -> cache invalidated, full recompute
+  curNow += 2 * 60 * 60 * 1000;
+  const run3 = await executeStrictMarketScan({ include_pb: false, rr_threshold: 1.5 }, deps);
+  assert.equal(run3.cache_hit, false);
+  assert.equal(evaluated.length, 2);
+
+  // 4) Same-day cache with 1 missing target -> ONLY missing target is backfilled & recomputed
+  const key = buildScanCacheKey('TWSE', 2, '20261218', false);
+  const existing = mem.get(key)!;
+  mem.set(key, {
+    ...existing,
+    missing_count: 1,
+    missing_ids: ['1001'],
+    all_evaluated: existing.all_evaluated.filter((r) => r.stock_id === '1000'),
+  });
+  completeSet.delete('1001');
+  backfilled.length = 0;
+  evaluated.length = 0;
+  const run4 = await executeStrictMarketScan({ include_pb: false, rr_threshold: 1.5 }, deps);
+  assert.equal(run4.aborted, false);
+  assert.deepEqual(backfilled, ['1001']);
+  assert.deepEqual(evaluated, ['1001']);
+  assert.equal(run4.total_scanned, 2);
+});
+
+test('executeStrictMarketScan retries with backoff up to 3 attempts and aborts/rolls back on missing threshold, DB failure limit, and timeout', async () => {
+  const attempts = new Map<string, number>();
+  const sleeps: number[] = [];
+  let writeCalls = 0;
+
+  // Case A: Recovers on attempt 3
+  const recovered = await executeStrictMarketScan(
+    { rr_threshold: 1.0 },
+    {
+      getTargets: () => makeTargets(1),
+      getBenchmarkDate: () => '20261218',
+      getPrevBenchmarkDate: () => null,
+      setLastBenchmarkDate: () => {},
+      isStockComplete: () => true,
+      evaluateStock: ({ stock_id }) => {
+        const n = (attempts.get(stock_id) ?? 0) + 1;
+        attempts.set(stock_id, n);
+        if (n < 3) throw new Error('transient network error');
+        return makeMockEvalResult(stock_id, 2.0);
+      },
+      readCache: () => null,
+      writeCache: () => {
+        writeCalls += 1;
+      },
+      nowMs: () => Date.parse('2026-12-18T10:00:00Z'),
+      sleepMs: async (ms) => {
+        sleeps.push(ms);
+      },
+      retryBaseMs: 100,
+    }
+  );
+  assert.equal(recovered.aborted, false);
+  assert.equal(attempts.get('1000'), 3);
+  assert.equal(sleeps.length, 2);
+  assert.ok(sleeps[1] >= sleeps[0], 'Backoff delay should grow exponentially');
+  assert.equal(writeCalls, 1);
+
+  // Case B: Missing ratio > 5% -> aborts & does NOT publish cache
+  writeCalls = 0;
+  const missAbort = await executeStrictMarketScan(
+    { rr_threshold: 1.0 },
+    {
+      getTargets: () => makeTargets(10),
+      getBenchmarkDate: () => '20261218',
+      getPrevBenchmarkDate: () => null,
+      setLastBenchmarkDate: () => {},
+      isStockComplete: () => true,
+      evaluateStock: ({ stock_id }) => {
+        if (stock_id === '1000') throw new Error('missing financials');
+        return makeMockEvalResult(stock_id, 2.0);
+      },
+      readCache: () => null,
+      writeCache: () => {
+        writeCalls += 1;
+      },
+      nowMs: () => Date.parse('2026-12-18T10:00:00Z'),
+      sleepMs: async () => {},
+      abortMissingCount: 50,
+      abortMissingRatio: 0.05,
+      backfillConcurrency: 1,
+    }
+  );
+  assert.equal(missAbort.aborted, true);
+  assert.equal(missAbort.error_code, 'MISSING_THRESHOLD_EXCEEDED');
+  assert.equal(writeCalls, 0, 'Must never publish degraded cache after abort');
+
+  // Case C: Consecutive DB failures >= limit -> aborts & rolls back
+  writeCalls = 0;
+  const dbAbort = await executeStrictMarketScan(
+    { rr_threshold: 1.0 },
+    {
+      getTargets: () => makeTargets(5),
+      getBenchmarkDate: () => '20261218',
+      getPrevBenchmarkDate: () => null,
+      setLastBenchmarkDate: () => {},
+      isStockComplete: () => true,
+      evaluateStock: () => {
+        throw new Error('SQLITE_BUSY: database is locked');
+      },
+      readCache: () => null,
+      writeCache: () => {
+        writeCalls += 1;
+      },
+      nowMs: () => Date.parse('2026-12-18T10:00:00Z'),
+      sleepMs: async () => {},
+      dbConsecutiveFailLimit: 5,
+      abortMissingCount: 100,
+      abortMissingRatio: 1.0,
+      backfillConcurrency: 1,
+    }
+  );
+  assert.equal(dbAbort.aborted, true);
+  assert.equal(dbAbort.error_code, 'DB_FAILURE_LIMIT');
+  assert.equal(writeCalls, 0);
+
+  // Case D: Batch timeout -> aborts & rolls back
+  let fakeClock = Date.parse('2026-12-18T10:00:00Z');
+  writeCalls = 0;
+  const timeoutAbort = await executeStrictMarketScan(
+    { rr_threshold: 1.0 },
+    {
+      getTargets: () => makeTargets(3),
+      getBenchmarkDate: () => '20261218',
+      getPrevBenchmarkDate: () => null,
+      setLastBenchmarkDate: () => {},
+      isStockComplete: () => true,
+      evaluateStock: ({ stock_id }) => {
+        fakeClock += 10 * 60 * 1000;
+        return makeMockEvalResult(stock_id, 2.0);
+      },
+      readCache: () => null,
+      writeCache: () => {
+        writeCalls += 1;
+      },
+      nowMs: () => fakeClock,
+      sleepMs: async () => {},
+      batchTimeoutMs: 15 * 60 * 1000,
+      backfillConcurrency: 1,
+    }
+  );
+  assert.equal(timeoutAbort.aborted, true);
+  assert.equal(timeoutAbort.error_code, 'BATCH_TIMEOUT');
+  assert.equal(writeCalls, 0);
+});
+
 

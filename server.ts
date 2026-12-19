@@ -104,12 +104,6 @@ export function parseScanFilterQuery(q: Record<string, any>): ScanFilterOptions 
 
   const sortDir: 'asc' | 'desc' = String(q.sort_dir ?? 'desc').toLowerCase() === 'asc' ? 'asc' : 'desc';
 
-  const rawMax = q.max_stocks !== undefined && q.max_stocks !== '' ? Number(q.max_stocks) : undefined;
-  const maxStocks =
-    rawMax !== undefined && Number.isInteger(rawMax) && rawMax >= 1 && rawMax <= 2500
-      ? rawMax
-      : undefined;
-
   return {
     rr_threshold: rrThreshold,
     industry: q.industry ? String(q.industry).trim().slice(0, 64) : undefined,
@@ -122,7 +116,6 @@ export function parseScanFilterQuery(q: Record<string, any>): ScanFilterOptions 
     sort_dir: sortDir,
     include_pb: parseBoolParam(q.include_pb) || mode === 'PB',
     force: parseBoolParam(q.force),
-    max_stocks: maxStocks,
   };
 }
 
@@ -463,7 +456,7 @@ export function createApp(): Express {
     const filters = parseScanFilterQuery(req.query as Record<string, any>);
     if (!filters.force && !isScannerRunning()) {
       const cached = getCachedScanBucket(Boolean(filters.include_pb));
-      if (cached) {
+      if (cached && cached.missing_count === 0) {
         await runFullMarketScan(filters);
         return ok(res, getScanStatus(filters));
       }
@@ -483,15 +476,24 @@ export function createApp(): Express {
   app.get('/api/scan/full', async (req: Request, res: Response) => {
     const filters = parseScanFilterQuery(req.query as Record<string, any>);
     const data = await runFullMarketScan(filters);
+    if (data.aborted) {
+      return res.status(503).json({
+        success: false,
+        error: data.abort_reason || '掃描中止並已回滾',
+        error_code: data.error_code,
+        data,
+      });
+    }
     return ok(res, data);
   });
 
-  app.get('/api/scan/export', async (req: Request, res: Response) => {
+  app.get('/api/scan/export', (req: Request, res: Response) => {
     const filters = parseScanFilterQuery(req.query as Record<string, any>);
-    const cached = !filters.force ? getCachedScanBucket(Boolean(filters.include_pb)) : null;
-    const rows = cached
-      ? filterAndSortScanResults(cached.all_evaluated, filters)
-      : (await runFullMarketScan(filters)).results;
+    const cached = getCachedScanBucket(Boolean(filters.include_pb));
+    if (!cached || cached.missing_count > 0) {
+      return err(res, '尚未完成同基準日全市場掃描，請先執行掃描後再匯出', 409);
+    }
+    const rows = filterAndSortScanResults(cached.all_evaluated, filters);
 
     const csvContent = formatScanResultsCsv(rows);
     const dateStamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');

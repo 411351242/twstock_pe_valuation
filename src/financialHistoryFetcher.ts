@@ -375,10 +375,12 @@ export function prefetchIndustryPeersIfSparse(industryCode: string, excludeStock
 
 export async function ensureComprehensiveFinancialHistory(
   stockId: string,
-  forceRefresh = false
+  forceRefresh = false,
+  opts: { includeShareholding?: boolean } = {}
 ): Promise<void> {
   const sid = stockId.trim();
   if (!sid) return;
+  const includeShareholding = opts.includeShareholding !== false;
 
   const inFlight = inFlightComprehensive.get(sid);
   if (inFlight) return inFlight;
@@ -391,7 +393,7 @@ export async function ensureComprehensiveFinancialHistory(
   const hasAllDesired =
     upgradedCount >= minUpgradedTarget && hasFreshLatestMopsQuarter(existingMops, minUpgradedTarget);
   const existingPrices = store.annualPrices.get(sid) ?? [];
-  const hasShareholding = store.shareholding.has(sid);
+  const hasShareholding = !includeShareholding || store.shareholding.has(sid);
 
   if (
     !forceRefresh &&
@@ -422,7 +424,7 @@ export async function ensureComprehensiveFinancialHistory(
         ensureMonthlyRevenueHistory(sid, forceRefresh),
         mopsNeed ? fetchMopsHistoryForStock(sid, fetchQuarters, forceRefresh, 4) : Promise.resolve(),
         ensureAnnualPriceHistory(sid, desiredPriceYears, forceRefresh),
-        !hasShareholding
+        includeShareholding && !store.shareholding.has(sid)
           ? getShareholdingData(sid).catch(() => undefined)
           : Promise.resolve(),
       ]);

@@ -4,6 +4,12 @@ import http from 'node:http';
 import { AddressInfo } from 'node:net';
 import { createApp } from '../server.js';
 import { store } from '../src/store.js';
+import {
+  SCAN_CACHE_SCHEMA_VERSION,
+  SCAN_CACHE_TTL_MS,
+  SCAN_MARKET,
+  buildScanCacheKey,
+} from '../src/scanner.js';
 
 async function withServer(fn: (baseUrl: string) => Promise<void>): Promise<void> {
   const app = createApp();
@@ -174,17 +180,96 @@ test('HTTP API watchlist and scheduler endpoints validate inputs and preserve us
   });
 });
 
-test('HTTP API scan export serves UTF-8 BOM CSV headers cleanly', async () => {
-  await withServer(async (baseUrl) => {
-    const resp = await fetch(`${baseUrl}/api/scan/export?rr_threshold=2.0`);
-    assert.equal(resp.status, 200);
-    const ct = resp.headers.get('content-type') || '';
-    const cd = resp.headers.get('content-disposition') || '';
-    assert.ok(ct.includes('text/csv'));
-    assert.ok(cd.includes('attachment'));
-    const buf = new Uint8Array(await resp.arrayBuffer());
-    assert.deepEqual(Array.from(buf.slice(0, 3)), [0xef, 0xbb, 0xbf]);
-    const body = new TextDecoder('utf-8').decode(buf.slice(3));
-    assert.ok(body.includes('股票代號'));
-  });
+test('HTTP API scan export serves UTF-8 BOM CSV headers cleanly and blocks uncached degraded exports', async () => {
+  const benchYmd = /^\d{8}$/.test(store.lastQuoteDate || '')
+    ? store.lastQuoteDate
+    : new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const cacheKey = buildScanCacheKey(SCAN_MARKET, SCAN_CACHE_SCHEMA_VERSION, benchYmd, false);
+  const prevRow = store.db.getScanCache(cacheKey);
+  const prevQuoteDate = store.lastQuoteDate;
+
+  try {
+    store.lastQuoteDate = benchYmd;
+    store.db.deleteScanCacheKey(cacheKey);
+
+    await withServer(async (baseUrl) => {
+      // Without valid same-day cache -> 409 (never hangs or exports degraded results)
+      const uncached = await fetch(`${baseUrl}/api/scan/export?rr_threshold=2.0`);
+      assert.equal(uncached.status, 409);
+
+      // Seed valid v2 same-day full-market cache row
+      const nowMs = Date.now();
+      const iso = `${benchYmd.slice(0, 4)}-${benchYmd.slice(4, 6)}-${benchYmd.slice(6, 8)}`;
+      const payload = {
+        schema_version: SCAN_CACHE_SCHEMA_VERSION,
+        market: SCAN_MARKET,
+        benchmark_date: benchYmd,
+        benchmark_date_iso: iso,
+        include_pb: false,
+        data_version: store.dataVersion,
+        computed_at: new Date(nowMs).toISOString().slice(0, 19).replace('T', ' '),
+        computed_at_ms: nowMs,
+        expires_at: new Date(nowMs + SCAN_CACHE_TTL_MS).toISOString().slice(0, 19).replace('T', ' '),
+        expires_at_ms: nowMs + SCAN_CACHE_TTL_MS,
+        total_scanned: 1,
+        evaluated_count: 1,
+        skipped_count: 0,
+        backfilled_count: 0,
+        missing_count: 0,
+        missing_ratio: 0,
+        missing_ids: [],
+        rows: [
+          {
+            stock_id: '2330',
+            company_name: '台積電',
+            industry: '半導體業',
+            industry_code: '24',
+            valuation_mode: 'PE',
+            price_current: 1000,
+            cash_div: 18,
+            eps_this_year: 45,
+            eps_next_year: 54,
+            revenue_growth_rate: 25,
+            avg_net_margin: 39,
+            price_lower_con: 900,
+            price_upper_con: 1400,
+            price_lower_sta: 920,
+            price_upper_sta: 1450,
+            risk_reward_con: 2.5,
+            risk_reward_sta: 2.8,
+            best_risk_reward: 2.8,
+            tier: 3,
+            classification: { label: '第三類：盈虧比大，財務指標幾乎符合', tier: 3 },
+          },
+        ],
+      };
+      store.db.saveScanCache({
+        cache_key: cacheKey,
+        data_version: store.dataVersion,
+        include_pb: false,
+        total_scanned: 1,
+        payload_json: JSON.stringify(payload),
+        computed_at: payload.computed_at,
+      });
+
+      const resp = await fetch(`${baseUrl}/api/scan/export?rr_threshold=2.0`);
+      assert.equal(resp.status, 200);
+      const ct = resp.headers.get('content-type') || '';
+      const cd = resp.headers.get('content-disposition') || '';
+      assert.ok(ct.includes('text/csv'));
+      assert.ok(cd.includes('attachment'));
+      const buf = new Uint8Array(await resp.arrayBuffer());
+      assert.deepEqual(Array.from(buf.slice(0, 3)), [0xef, 0xbb, 0xbf]);
+      const body = new TextDecoder('utf-8').decode(buf.slice(3));
+      assert.ok(body.includes('股票代號'));
+      assert.ok(body.includes('2330'));
+    });
+  } finally {
+    store.lastQuoteDate = prevQuoteDate;
+    if (prevRow) {
+      store.db.saveScanCache(prevRow);
+    } else {
+      store.db.deleteScanCacheKey(cacheKey);
+    }
+  }
 });

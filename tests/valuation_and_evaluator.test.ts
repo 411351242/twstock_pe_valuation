@@ -730,5 +730,34 @@ test('Step 8 handles price above upper bound (0), price below lower bound (min d
     },
     { monthly, income, prices, bwibbu: { close_price: 106, pe_ratio: 10.6 } }
   );
+
+  // Case D: tiny positive downside (0 < downside < 0.02) must still use MIN_DOWNSIDE_DENOM (0.02) while preserving raw downside
+  withSyntheticStock(
+    sid,
+    () => {
+      const base = peValuation({
+        stock_id: sid,
+        cash_div: 0,
+        eps_by_year: { 2024: 10, 2025: 10 },
+      });
+      const conRange = base.price_range_conservative as { price_lower: number; price_upper: number };
+      const tinyDownPrice = Math.round((conRange.price_lower / (1 - 0.004)) * 100) / 100;
+      store.dailyBwibbu.set(sid, {
+        ...(store.dailyBwibbu.get(sid) as DailyBwibbuRow),
+        close_price: tinyDownPrice,
+        pe_ratio: Math.round((tinyDownPrice / 10) * 100) / 100,
+      });
+      const res = peValuation({
+        stock_id: sid,
+        cash_div: 0,
+        eps_by_year: { 2024: 10, 2025: 10 },
+      });
+      const rrCon = res.rr_conservative as { upside: number; downside: number; risk_reward: number };
+      assert.ok(rrCon.downside > 0 && rrCon.downside < MIN_DOWNSIDE_DENOM, `Expected tiny positive downside, got ${rrCon.downside}`);
+      const expectedRr = Math.round((rrCon.upside / MIN_DOWNSIDE_DENOM) * 100) / 100;
+      assert.equal(rrCon.risk_reward, expectedRr);
+    },
+    { monthly, income, prices, bwibbu: { close_price: 108, pe_ratio: 10.8 } }
+  );
 });
 

@@ -623,6 +623,10 @@ export class MarketDatabase {
     this.db.exec('DELETE FROM scan_cache');
   }
 
+  deleteScanCacheKey(cacheKey: string): void {
+    this.db.prepare('DELETE FROM scan_cache WHERE cache_key = ?').run(cacheKey);
+  }
+
   getWatchlist(): {
     stock_id: string;
     note: string;
