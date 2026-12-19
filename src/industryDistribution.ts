@@ -28,7 +28,11 @@ export type DistributionMetricKey =
   | 'rd_ratio'
   | 'op_conversion_rate'
   | 'dso'
-  | 'dol';
+  | 'dol'
+  | 'inventory_revenue_ratio'
+  | 'ap_turnover'
+  | 'inv_turnover'
+  | 'ar_turnover';
 
 export interface MetricDistribution {
   metric_key: DistributionMetricKey;

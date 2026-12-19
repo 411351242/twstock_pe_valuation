@@ -1189,6 +1189,10 @@ export interface DynamicBenchmarkResult extends IndustryBenchmark {
     op_conversion_rate: PeerSample[];
     dso: PeerSample[];
     dol: PeerSample[];
+    inventory_revenue_ratio: PeerSample[];
+    ap_turnover: PeerSample[];
+    inv_turnover: PeerSample[];
+    ar_turnover: PeerSample[];
   };
   spec_metrics: Record<SpecBenchmarkMetricKey, SpecBenchmarkStat>;
 }
@@ -1234,6 +1238,10 @@ export function getDynamicIndustryBenchmark(industryCodeInput: string): DynamicB
   const opConvRateSamples: PeerSample[] = [];
   const dsoSamples: PeerSample[] = [];
   const dolSamples: PeerSample[] = [];
+  const inventoryRevenueRatioSamples: PeerSample[] = [];
+  const apTurnoverSamples: PeerSample[] = [];
+  const invTurnoverSamples: PeerSample[] = [];
+  const arTurnoverSamples: PeerSample[] = [];
   const opMargins: number[] = [];
   const pbs: number[] = [];
   const pes: number[] = [];
@@ -1346,7 +1354,10 @@ export function getDynamicIndustryBenchmark(industryCodeInput: string): DynamicB
         const cogsTtm = Math.max(1, ttmRev - ttmGp);
         if (invEnd >= 0 && (invEnd > 0 || arEnd > 0 || apEnd > 0)) {
           const invRevR = (invEnd / ttmRev) * 100;
-          if (invRevR >= 0 && invRevR <= 200) specCollector.inventory_revenue_ratio.push(invRevR);
+          if (invRevR >= 0 && invRevR <= 200) {
+            specCollector.inventory_revenue_ratio.push(invRevR);
+            inventoryRevenueRatioSamples.push({ stock_id: sid, name: pname, value: invRevR });
+          }
           const dioV = (invEnd / cogsTtm) * 365;
           const dsoV = (arEnd / ttmRev) * 365;
           const dpoV = (apEnd / cogsTtm) * 365;
@@ -1362,15 +1373,24 @@ export function getDynamicIndustryBenchmark(industryCodeInput: string): DynamicB
           if (cccV >= -180 && cccV <= 450) specCollector.ccc.push(cccV);
           if (invEnd > 0) {
             const invTurn = cogsTtm / invEnd;
-            if (invTurn > 0 && invTurn <= 120) specCollector.inv_turnover.push(invTurn);
+            if (invTurn > 0 && invTurn <= 120) {
+              specCollector.inv_turnover.push(invTurn);
+              invTurnoverSamples.push({ stock_id: sid, name: pname, value: invTurn });
+            }
           }
           if (arEnd > 0) {
             const arTurn = ttmRev / arEnd;
-            if (arTurn > 0 && arTurn <= 120) specCollector.ar_turnover.push(arTurn);
+            if (arTurn > 0 && arTurn <= 120) {
+              specCollector.ar_turnover.push(arTurn);
+              arTurnoverSamples.push({ stock_id: sid, name: pname, value: arTurn });
+            }
           }
           if (apEnd > 0) {
             const apTurn = cogsTtm / apEnd;
-            if (apTurn > 0 && apTurn <= 120) specCollector.ap_turnover.push(apTurn);
+            if (apTurn > 0 && apTurn <= 120) {
+              specCollector.ap_turnover.push(apTurn);
+              apTurnoverSamples.push({ stock_id: sid, name: pname, value: apTurn });
+            }
           }
         }
 
@@ -1656,6 +1676,10 @@ export function getDynamicIndustryBenchmark(industryCodeInput: string): DynamicB
       op_conversion_rate: opConvRateSamples,
       dso: dsoSamples,
       dol: dolSamples,
+      inventory_revenue_ratio: inventoryRevenueRatioSamples,
+      ap_turnover: apTurnoverSamples,
+      inv_turnover: invTurnoverSamples,
+      ar_turnover: arTurnoverSamples,
     },
     spec_metrics,
   };

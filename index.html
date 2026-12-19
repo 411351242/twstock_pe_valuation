@@ -17,7 +17,7 @@
       document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"><\/script>');
     }
   </script>
-  <link rel="stylesheet" href="./public/styles.css?v=20261218h" />
+  <link rel="stylesheet" href="./public/styles.css?v=20261219f" />
 </head>
 
 <body>
@@ -97,7 +97,46 @@
       <div id="alert-area" aria-live="polite"></div>
 
       <div id="result-area">
-        <div id="quality-warnings-banner" class="quality-warnings-banner hidden" aria-live="polite"></div>
+        <!-- 企業基本快照列 -->
+        <div class="profile-strip">
+          <div class="profile-cell">
+            <div class="profile-label">總市值</div>
+            <div class="profile-val" id="m-market-cap">—</div>
+            <div class="profile-sub" id="m-cap-badge">—</div>
+          </div>
+          <div class="profile-cell">
+            <div class="profile-label">現金流類型</div>
+            <div class="profile-val" id="m-cf-category">—</div>
+            <div class="profile-sub" id="m-cf-label">—</div>
+          </div>
+          <div class="profile-cell">
+            <div class="profile-label">公司資歷</div>
+            <div class="profile-val" id="m-company-years">—</div>
+            <div class="profile-sub" id="m-company-dates">—</div>
+          </div>
+          <div class="profile-cell">
+            <div class="profile-label">流通股本</div>
+            <div class="profile-val" id="m-shares-out">—</div>
+            <div class="profile-sub" id="m-shares-par">—</div>
+          </div>
+          <div class="profile-cell">
+            <div class="profile-label">特別股 / 私募</div>
+            <div class="profile-val" id="m-pref-shares">—</div>
+            <div class="profile-sub" id="m-priv-shares">—</div>
+          </div>
+          <div class="profile-cell">
+            <div class="profile-label">簽證會計師</div>
+            <div class="profile-val profile-val-sm" id="m-cpa-firm">—</div>
+            <div class="profile-sub" id="m-cpa-badge">—</div>
+          </div>
+          <div class="profile-cell">
+            <div class="profile-label">官方網站</div>
+            <div class="profile-val profile-val-sm">
+              <a href="#" target="_blank" rel="noopener noreferrer" id="m-website-link" class="profile-link">官網</a>
+            </div>
+            <div class="profile-sub" id="m-website-domain">—</div>
+          </div>
+        </div>
 
         <!-- 合理股價區間與盈虧比（核心結論優先） -->
         <div class="two-col">
@@ -221,47 +260,6 @@
           </div>
         </div>
 
-        <!-- 企業基本快照列 -->
-        <div class="profile-strip">
-          <div class="profile-cell">
-            <div class="profile-label">總市值</div>
-            <div class="profile-val" id="m-market-cap">—</div>
-            <div class="profile-sub" id="m-cap-badge">—</div>
-          </div>
-          <div class="profile-cell">
-            <div class="profile-label">現金流類型</div>
-            <div class="profile-val" id="m-cf-category">—</div>
-            <div class="profile-sub" id="m-cf-label">—</div>
-          </div>
-          <div class="profile-cell">
-            <div class="profile-label">公司資歷</div>
-            <div class="profile-val" id="m-company-years">—</div>
-            <div class="profile-sub" id="m-company-dates">—</div>
-          </div>
-          <div class="profile-cell">
-            <div class="profile-label">流通股本</div>
-            <div class="profile-val" id="m-shares-out">—</div>
-            <div class="profile-sub" id="m-shares-par">—</div>
-          </div>
-          <div class="profile-cell">
-            <div class="profile-label">特別股 / 私募</div>
-            <div class="profile-val" id="m-pref-shares">—</div>
-            <div class="profile-sub" id="m-priv-shares">—</div>
-          </div>
-          <div class="profile-cell">
-            <div class="profile-label">簽證會計師</div>
-            <div class="profile-val profile-val-sm" id="m-cpa-firm">—</div>
-            <div class="profile-sub" id="m-cpa-badge">—</div>
-          </div>
-          <div class="profile-cell">
-            <div class="profile-label">官方網站</div>
-            <div class="profile-val profile-val-sm">
-              <a href="#" target="_blank" rel="noopener noreferrer" id="m-website-link" class="profile-link">官網</a>
-            </div>
-            <div class="profile-sub" id="m-website-domain">—</div>
-          </div>
-        </div>
-
         <!-- 營運動能與同業分布 -->
         <div class="two-col">
           <div class="card">
@@ -363,6 +361,40 @@
                 <span class="benchmark-dist-nums" id="bm-nums-cfo_ratio">—</span>
               </div>
               <div class="dist-track" id="bm-track-cfo_ratio"></div>
+            </div>
+
+            <div class="bm-subgroup-header">存貨與週轉效率（近四季 TTM）</div>
+
+            <div class="benchmark-dist-row" id="bm-dist-inventory_revenue_ratio">
+              <div class="benchmark-dist-head">
+                <span class="benchmark-dist-name">存貨營收比 <span class="bm-rule-hint">越低越精實</span></span>
+                <span class="benchmark-dist-nums" id="bm-nums-inventory_revenue_ratio">—</span>
+              </div>
+              <div class="dist-track" id="bm-track-inventory_revenue_ratio"></div>
+            </div>
+
+            <div class="benchmark-dist-row" id="bm-dist-ap_turnover">
+              <div class="benchmark-dist-head">
+                <span class="benchmark-dist-name">應付帳款週轉率 <span class="bm-rule-hint">越低付款期越長</span></span>
+                <span class="benchmark-dist-nums" id="bm-nums-ap_turnover">—</span>
+              </div>
+              <div class="dist-track" id="bm-track-ap_turnover"></div>
+            </div>
+
+            <div class="benchmark-dist-row" id="bm-dist-inv_turnover">
+              <div class="benchmark-dist-head">
+                <span class="benchmark-dist-name">存貨銷售週轉率 <span class="bm-rule-hint">越高越快</span></span>
+                <span class="benchmark-dist-nums" id="bm-nums-inv_turnover">—</span>
+              </div>
+              <div class="dist-track" id="bm-track-inv_turnover"></div>
+            </div>
+
+            <div class="benchmark-dist-row" id="bm-dist-ar_turnover">
+              <div class="benchmark-dist-head">
+                <span class="benchmark-dist-name">應收帳款週轉率 <span class="bm-rule-hint">越高收現越快</span></span>
+                <span class="benchmark-dist-nums" id="bm-nums-ar_turnover">—</span>
+              </div>
+              <div class="dist-track" id="bm-track-ar_turnover"></div>
             </div>
 
             <div class="bm-rd-note" id="bm-rd-note"></div>
@@ -475,10 +507,13 @@
           </div>
         </div>
 
+        <!-- 盈餘品質與估值規則提示 -->
+        <div id="quality-warnings-banner" class="quality-warnings-banner hidden" aria-live="polite"></div>
+
         <!-- 9 大財務診斷檢核表 -->
         <div class="card">
           <div class="card-title card-title-between">
-            <span>財務指標檢核 (9 項)</span>
+            <span>財務指標檢核 (10 項)</span>
             <span id="mops-source-badge" class="card-meta"></span>
           </div>
           <div class="checklist-grid" id="checklist-grid-area"></div>
@@ -922,8 +957,8 @@
 
   <script src="./public/js/core.js?v=20261219a"></script>
   <script src="./public/js/shareholding.js?v=20261219a"></script>
-  <script src="./public/js/financials.js?v=20261219a"></script>
-  <script src="./public/js/valuation.js?v=20261219a"></script>
+  <script src="./public/js/financials.js?v=20261219f"></script>
+  <script src="./public/js/valuation.js?v=20261219f"></script>
   <script src="./public/js/scanner.js?v=20261219a"></script>
   <script src="./public/js/watchlist.js?v=20261219a"></script>
 </body>

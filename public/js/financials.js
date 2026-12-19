@@ -256,69 +256,261 @@ function buildCheckMergedPanelHtml(cardId, chartData, fullData) {
 
   if (cardId === 7) {
     if (!s3 && !s4) return '';
-    const effRows = s4?.efficiency_and_turnover || [];
-    const shortEff = {
-      inventory_revenue_ratio: '存貨/營收',
-      dpo: 'DPO',
-      dio: 'DIO',
-      dso: 'DSO',
-      operating_cycle: '營業循環',
-      ccc: 'CCC',
-      ap_turnover: '應付週轉',
-      inv_turnover: '存貨週轉',
-      ar_turnover: '應收週轉',
-    };
+    const effRows = Array.isArray(s4?.efficiency_and_turnover) ? s4.efficiency_and_turnover : [];
+    const getRow = (key) => effRows.find(r => r.key === key) || null;
+    const numOrNull = (v) => (v != null && Number.isFinite(Number(v)) ? Number(v) : null);
+
+    const dpoRow = getRow('dpo');
+    const dioRow = getRow('dio');
+    const dsoRow = getRow('dso');
+    const ocRow = getRow('operating_cycle');
+    const cccRow = getRow('ccc');
+
+    const compDpo = numOrNull(dpoRow?.company_value);
+    const compDio = numOrNull(dioRow?.company_value);
+    const compDso = numOrNull(dsoRow?.company_value);
+    const compValid = compDpo !== null && compDio !== null && compDso !== null && compDpo >= 0 && compDio >= 0 && compDso >= 0;
+    const compOc = compValid ? compDio + compDso : null;
+    const compCcc = compValid ? compOc - compDpo : null;
+
+    const peerDpo = numOrNull(dpoRow?.peer_mean);
+    const peerDio = numOrNull(dioRow?.peer_mean);
+    const peerDso = numOrNull(dsoRow?.peer_mean);
+    const peerValid = peerDpo !== null && peerDio !== null && peerDso !== null && peerDpo >= 0 && peerDio >= 0 && peerDso >= 0;
+    const peerOc = peerValid ? peerDio + peerDso : null;
+    const peerCcc = peerValid ? peerOc - peerDpo : null;
+    const rawPeerCccMean = numOrNull(cccRow?.peer_mean);
+
     const dsoChipCls = s3?.dso_status === 'pass' ? 'pass' : s3?.dso_status === 'warn' ? 'fail' : 'na';
     const dsoChipTxt = s3?.dso_status === 'pass' ? '達標' : s3?.dso_status === 'warn' ? '偏高' : 'N/A';
-    return `
-      <div class="check-merged-panel">
-        <div class="cm-head">
-          <span>商業模式 ${escapeHtml(s3?.business_model || 'B2B')} (近四季 TTM) · ${escapeHtml(s3?.dso_benchmark_label || '')}</span>
-          <span class="cm-chip ${dsoChipCls}">${s3?.company_dso != null ? Number(s3.company_dso).toFixed(1) + '天 · ' : ''}${dsoChipTxt}</span>
-        </div>
-        ${effRows.length ? `
-          <div class="cm-mini-grid-3">
-            ${effRows.map(r => `
-              <div class="cm-mini-cell">
-                <div class="cm-mini-lbl">${shortEff[r.key] || escapeHtml(r.label)}</div>
-                <div class="cm-mini-val">${escapeHtml(r.company_display)}</div>
-                <div class="cm-mini-sub">中位 ${Number(r.peer_median).toFixed(r.unit === 'x' ? 2 : 1)}${escapeHtml(r.unit)}</div>
-              </div>
-            `).join('')}
+
+    const maxEnd = Math.max(
+      compValid ? Math.max(compOc, compDpo) : 0,
+      peerValid ? Math.max(peerOc, peerDpo) : 0,
+      1
+    );
+    const scaleMax = maxEnd * 1.06;
+    const toPct = (days) => Math.max(0, Math.min(100, (days / scaleMax) * 100));
+    const fmtD = (v) => (v != null && Number.isFinite(v) ? `${v.toFixed(1)}` : '—');
+    const fmtSignedD = (v) => (v != null && Number.isFinite(v) ? `${v > 0 ? '+' : ''}${v.toFixed(1)} 天` : '—');
+    const fmtDelta = (cVal, pVal) => {
+      if (cVal == null || pVal == null) return '';
+      const diff = cVal - pVal;
+      return ` · Δ ${diff > 0 ? '+' : ''}${diff.toFixed(1)} 天`;
+    };
+    const buildTip = (title, cVal, pVal, rowObj) => {
+      const parts = [title];
+      if (cVal != null) parts.push(`本企業 ${cVal.toFixed(1)} 天`);
+      if (pVal != null) parts.push(`產業平均 ${pVal.toFixed(1)} 天`);
+      if (cVal != null && pVal != null) {
+        const d = cVal - pVal;
+        parts.push(`差距 ${d > 0 ? '+' : ''}${d.toFixed(1)} 天`);
+      }
+      const med = numOrNull(rowObj?.peer_median);
+      if (med !== null) parts.push(`中位參考 ${med.toFixed(1)} 天`);
+      return parts.join(' ｜ ');
+    };
+
+    const segText = (wPct, longLbl, shortLbl) => {
+      if (wPct >= 26) return `<span>${escapeHtml(longLbl)}</span>`;
+      if (wPct >= 11) return `<span>${escapeHtml(shortLbl)}</span>`;
+      return '';
+    };
+
+    const renderCccTrack = ({ label, isPeer, valid, dpo, dio, dso, oc, ccc, deltaTxt }) => {
+      if (!valid) {
+        return `
+          <div class="ccc-track-block${isPeer ? ' is-peer' : ''}">
+            <div class="ccc-track-head">
+              <span class="ccc-track-name">${escapeHtml(label)}</span>
+              <span class="ccc-track-summary">資料不足，無法繪製時間軸</span>
+            </div>
           </div>
-        ` : ''}
+        `;
+      }
+
+      const dpoPct = toPct(dpo);
+      const dioPct = toPct(dio);
+      const ocPct = toPct(oc);
+      const isNegCcc = ccc < 0;
+      const cccStartPct = isNegCcc ? ocPct : dpoPct;
+      const cccEndPct = isNegCcc ? dpoPct : ocPct;
+      const cccWidthPct = Math.max(0, cccEndPct - cccStartPct);
+      const absCcc = Math.abs(ccc);
+
+      const dpoTip = buildTip('應付帳款遞延支付期間 (DPO)', compDpo, peerDpo, dpoRow);
+      const dioTip = buildTip('存貨週轉期間 (DIO)', compDio, peerDio, dioRow);
+      const dsoTip = buildTip('應收帳款轉換期間 (DSO)', compDso, peerDso, dsoRow);
+      const ocTip = buildTip('營運週期 (DIO + DSO)', compOc, peerOc, ocRow);
+      const cccTip = buildTip(
+        isNegCcc ? '負現金轉換循環（先收現後付款優勢）' : '現金轉換循環 (CCC)',
+        compCcc,
+        peerCcc,
+        cccRow
+      );
+
+      const alignCls = (pct) => (pct < 9 ? ' edge-left' : pct > 91 ? ' edge-right' : '');
+      const cccSummaryTone = isNegCcc ? 'neg-adv' : 'pos-occ';
+      const cccSummaryTxt = isNegCcc
+        ? `負 CCC ${ccc.toFixed(1)} 天 · 先收現後付款`
+        : `CCC ${ccc > 0 ? '+' : ''}${ccc.toFixed(1)} 天`;
+
+      return `
+        <div class="ccc-track-block${isPeer ? ' is-peer' : ''}">
+          <div class="ccc-track-head">
+            <span class="ccc-track-name">${escapeHtml(label)}</span>
+            <span class="ccc-track-summary ${cccSummaryTone}">
+              ${escapeHtml(cccSummaryTxt)}${deltaTxt ? `<span class="ccc-track-delta">${escapeHtml(deltaTxt)}</span>` : ''}
+            </span>
+          </div>
+
+          <div class="ccc-canvas" role="img" aria-label="${escapeHtml(`${label}：DPO ${fmtD(dpo)} 天，DIO ${fmtD(dio)} 天，DSO ${fmtD(dso)} 天，營運週期 ${fmtD(oc)} 天，CCC ${fmtSignedD(ccc)}`)}">
+            <!-- Vertical milestone hairlines -->
+            <div class="ccc-vline" style="left:0%;"></div>
+            <div class="ccc-vline v-dpo" style="left:${dpoPct.toFixed(2)}%;"></div>
+            <div class="ccc-vline v-dio" style="left:${dioPct.toFixed(2)}%;"></div>
+            <div class="ccc-vline v-oc" style="left:${ocPct.toFixed(2)}%;"></div>
+
+            <!-- Row 1: DPO (+ positive CCC) -->
+            <div class="ccc-lane">
+              <div class="ccc-seg ccc-dpo" style="left:0%;width:${dpoPct.toFixed(2)}%;" title="${escapeHtml(dpoTip)}">
+                ${segText(dpoPct, `應付延付 ${fmtD(dpo)}天`, `${fmtD(dpo)}天`)}
+              </div>
+              ${!isNegCcc && cccWidthPct > 0.2 ? `
+                <div class="ccc-seg ccc-pos" style="left:${cccStartPct.toFixed(2)}%;width:${cccWidthPct.toFixed(2)}%;" title="${escapeHtml(cccTip)}">
+                  ${segText(cccWidthPct, `現金循環 ${fmtD(ccc)}天`, `${fmtD(ccc)}天`)}
+                </div>
+              ` : ''}
+            </div>
+
+            <!-- Row 2: DIO + DSO (+ backward negative CCC gap) -->
+            <div class="ccc-lane">
+              <div class="ccc-seg ccc-dio" style="left:0%;width:${dioPct.toFixed(2)}%;" title="${escapeHtml(dioTip)}">
+                ${segText(dioPct, `存貨週轉 ${fmtD(dio)}天`, `${fmtD(dio)}天`)}
+              </div>
+              <div class="ccc-seg ccc-dso" style="left:${dioPct.toFixed(2)}%;width:${Math.max(0, ocPct - dioPct).toFixed(2)}%;" title="${escapeHtml(dsoTip)}">
+                ${segText(Math.max(0, ocPct - dioPct), `應收轉換 ${fmtD(dso)}天`, `${fmtD(dso)}天`)}
+              </div>
+              ${isNegCcc && cccWidthPct > 0.2 ? `
+                <div class="ccc-seg ccc-neg" style="left:${cccStartPct.toFixed(2)}%;width:${cccWidthPct.toFixed(2)}%;" title="${escapeHtml(cccTip)}">
+                  ${cccWidthPct >= 22 ? `<span>◄ 負 ${fmtD(absCcc)}天</span>` : cccWidthPct >= 10 ? `<span>◄ ${fmtD(absCcc)}</span>` : ''}
+                </div>
+              ` : ''}
+            </div>
+
+            <!-- Row 3: Operating cycle arrow -->
+            <div class="ccc-lane ccc-lane-oc">
+              <div class="ccc-oc-bar" style="left:0%;width:${Math.max(3, ocPct).toFixed(2)}%;" title="${escapeHtml(ocTip)}">
+                <span class="ccc-oc-label">${ocPct >= 22 ? `營運週期 ${fmtD(oc)} 天` : `${fmtD(oc)}天`}</span>
+                <span class="ccc-oc-head" aria-hidden="true"></span>
+              </div>
+            </div>
+
+            <!-- Bottom milestone ticks -->
+            <div class="ccc-axis-row">
+              <span class="ccc-axis-tag edge-left" style="left:0%;">進貨</span>
+              <span class="ccc-axis-tag${alignCls(dpoPct)}" style="left:${dpoPct.toFixed(2)}%;">付款</span>
+              <span class="ccc-axis-tag${alignCls(ocPct)}" style="left:${ocPct.toFixed(2)}%;">收現</span>
+            </div>
+          </div>
+
+          <div class="ccc-metrics-line">
+            <span><i class="ccc-swatch dpo"></i>DPO <b>${fmtD(dpo)}</b></span>
+            <span><i class="ccc-swatch dio"></i>DIO <b>${fmtD(dio)}</b></span>
+            <span><i class="ccc-swatch dso"></i>DSO <b>${fmtD(dso)}</b></span>
+            <span><i class="ccc-swatch oc"></i>週期 <b>${fmtD(oc)}</b></span>
+            <span><i class="ccc-swatch ${isNegCcc ? 'neg' : 'pos'}"></i>CCC <b>${fmtD(ccc)}</b>天</span>
+          </div>
+        </div>
+      `;
+    };
+
+    const showReconcileNote =
+      peerValid && rawPeerCccMean !== null && Math.abs(rawPeerCccMean - peerCcc) >= 1.5;
+
+    return `
+      <div class="check-merged-panel ccc-panel">
+        <div class="cm-head">
+          <span>現金轉換循環時間軸 · ${escapeHtml(s3?.business_model || 'B2B')} (共用刻度 0–${Math.round(scaleMax)} 天)</span>
+          <span class="cm-chip ${dsoChipCls}">DSO ${s3?.company_dso != null ? Number(s3.company_dso).toFixed(1) + '天 · ' : ''}${dsoChipTxt}</span>
+        </div>
+
+        <div class="ccc-dual-wrap">
+          ${renderCccTrack({
+            label: '本企業',
+            isPeer: false,
+            valid: compValid,
+            dpo: compDpo,
+            dio: compDio,
+            dso: compDso,
+            oc: compOc,
+            ccc: compCcc,
+            deltaTxt: fmtDelta(compCcc, peerCcc),
+          })}
+          ${renderCccTrack({
+            label: '產業平均',
+            isPeer: true,
+            valid: peerValid,
+            dpo: peerDpo,
+            dio: peerDio,
+            dso: peerDso,
+            oc: peerOc,
+            ccc: peerCcc,
+            deltaTxt: '',
+          })}
+        </div>
+
+        <div class="ccc-footnote">
+          <span>週轉率與存貨營收比已移至上方「同業基準對照」</span>
+          ${showReconcileNote ? `<span>· 產業平均軌依平均 DPO/DIO/DSO 幾何閉合（原平均 CCC ${rawPeerCccMean.toFixed(1)} 天）</span>` : ''}
+        </div>
       </div>
     `;
   }
 
   if (cardId === 8) {
-    const majRule = (s5?.rules || []).find(r => r.id === 'major_selling');
-    if (!majRule) return '';
-    const chipCls = majRule.status === 'triggered_sell' ? 'fail' : majRule.status === 'safe' ? 'pass' : 'na';
-    const chipTxt = majRule.triggered ? '出貨警示' : majRule.status === 'safe' ? '籌碼穩定' : '追蹤中';
-    return `
-      <div class="check-merged-panel">
-        <div class="cm-head">
-          <span>TDCC &gt;400張 大股東籌碼</span>
-          <span class="cm-chip ${chipCls}">${escapeHtml(majRule.current_value_label)} · ${chipTxt}</span>
-        </div>
-        <div class="cm-note-line">${escapeHtml(majRule.detail)}</div>
-      </div>
-    `;
+    return '';
   }
 
   if (cardId === 9) {
-    if (!s5) return '';
-    const act = s5.overall_action || '續抱觀察';
-    const actCls = act === '停損' ? 'stoploss' : act === '賣出' ? 'sell' : 'hold';
-    return `
-      <div class="check-merged-panel">
-        <div class="cm-exit-head ${actCls}">
-          <span>出場決策建議 (${s5.triggered_count ?? 0}/3 項觸發)</span>
+    return '';
+  }
+
+  return '';
+}
+
+function buildExitDecisionCardHtml(fullData) {
+  const s5 = fullData?.spec_evaluation?.section5_exit_rules;
+  if (!s5) return '';
+
+  const rules = Array.isArray(s5.rules) ? s5.rules : [];
+  const activeRules = rules.filter(r => r.id === 'drawdown_20' || r.id === 'upside_under_5');
+  const drawdownRule = activeRules.find(r => r.id === 'drawdown_20');
+  const upsideRule = activeRules.find(r => r.id === 'upside_under_5');
+  const isDrawdownTriggered = Boolean(drawdownRule?.triggered);
+  const isUpsideTriggered = Boolean(upsideRule?.triggered);
+  const triggeredCount = (isDrawdownTriggered ? 1 : 0) + (isUpsideTriggered ? 1 : 0);
+  const act = isDrawdownTriggered ? '停損' : isUpsideTriggered ? '賣出' : '續抱觀察';
+  const actCls = act === '停損' ? 'stoploss' : act === '賣出' ? 'sell' : 'hold';
+  const cardStateCls = triggeredCount > 0 ? 'fail' : 'pass';
+
+  return `
+    <div class="check-card check-card-wide ${cardStateCls}">
+      <div class="check-card-top">
+        <div class="check-header">
+          <div class="check-title">
+            <span>10. 出場決策建議</span>
+          </div>
           <span class="cm-exit-badge ${actCls}">${escapeHtml(act)}</span>
         </div>
-        <div class="cm-list">
-          ${(s5.rules || []).map(r => {
+        <div class="check-sub-banner">
+          <div class="check-sub-rule">量化出場條件（${triggeredCount}/2 項觸發）</div>
+          <div class="check-sub-val">大股東出貨僅作人工注意提示，不串聯籌碼依賴</div>
+        </div>
+      </div>
+      <div class="check-merged-panel check-exit-panel-standalone">
+        <div class="cm-list cm-list-horizontal">
+          ${activeRules.map(r => {
             const cls = r.status === 'triggered_stoploss' ? 'stoploss' : r.status === 'triggered_sell' ? 'fail' : r.status === 'safe' ? 'pass' : 'na';
             const tag = r.triggered ? r.recommended_action : (r.status === 'safe' ? '正常' : '資訊');
             return `
@@ -331,12 +523,17 @@ function buildCheckMergedPanelHtml(cardId, chartData, fullData) {
               </div>
             `;
           }).join('')}
+          <div class="cm-list-row cm-list-row-link" role="button" tabindex="0" onclick="switchTab('shareholding'); window.scrollTo({ top: 0, behavior: 'smooth' });" onkeydown="if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); switchTab('shareholding'); window.scrollTo({ top: 0, behavior: 'smooth' }); }">
+            <span class="cm-row-lbl">大股東出貨</span>
+            <span class="cm-row-right">
+              <span class="cm-chip notice">注意</span>
+              <span class="cm-row-arrow" aria-hidden="true">›</span>
+            </span>
+          </div>
         </div>
       </div>
-    `;
-  }
-
-  return '';
+    </div>
+  `;
 }
 
 function renderChecklist(items, fullData) {
@@ -420,31 +617,43 @@ function renderChecklist(items, fullData) {
         </div>
       `;
     } else if (c.id === 8) {
-      const isUnq = d.is_unqualified !== false && d.is_unqualified !== 0;
-      const govScore = Number(d.governance_score ?? (isUnq ? 95 : 40));
-      const nis = d.net_incomes || [];
-      const cfos = d.cfos || [];
-      const latestNi = nis.length ? Number(nis[nis.length - 1] || 0).toFixed(1) : '—';
-      const latestCfo = cfos.length ? Number(cfos[cfos.length - 1] || 0).toFixed(1) : '—';
-      const govPinPct = Math.min(98, Math.max(2, govScore));
+      const opinionRaw = String(d.auditor_opinion || '無保留意見').trim();
+      const hasSevere = opinionRaw.includes('否定') || opinionRaw.includes('無法表示');
+      const hasQualified = opinionRaw.includes('保留') && !opinionRaw.includes('無保留');
+      const hasEmphasis = opinionRaw.includes('強調') || opinionRaw.includes('其他事項') || opinionRaw.includes('繼續經營');
+      const activeIdx = hasSevere ? 3 : hasQualified ? 2 : hasEmphasis ? 1 : 0;
+      const isUnq = activeIdx === 0 && d.is_unqualified !== false && d.is_unqualified !== 0;
+      const cpaFirm = fullData?.company_history?.cpa_firm || '—';
+      const levels = [
+        { label: '無保留意見', tone: 'safe' },
+        { label: '強調 / 其他', tone: 'caution' },
+        { label: '保留意見', tone: 'warn' },
+        { label: '否定 / 無法', tone: 'danger' },
+      ];
+      const statusTone = isUnq ? 'safe' : activeIdx === 1 ? 'caution' : activeIdx === 2 ? 'warn' : 'danger';
+      const statusSummary = isUnq
+        ? '查核無重大疑慮'
+        : activeIdx === 1
+          ? '須留意強調事項說明'
+          : activeIdx === 2
+            ? '須留意保留意見項目'
+            : '高風險異常意見';
       innerVisualHtml = `
-        <div class="cap-meter-container">
-          <div class="cap-stat-row">
-            <span style="font-size:11.5px; color:var(--text-soft)">最新審計意見</span>
-            <span class="cap-stat-val" style="color:${isUnq ? '#38bdf8' : '#fb923c'};">${escapeHtml(d.auditor_opinion || '無保留意見')}</span>
+        <div class="audit-qual-panel">
+          <div class="audit-qual-head ${statusTone}">
+            <span class="audit-qual-opinion">${escapeHtml(opinionRaw)}</span>
+            <span class="audit-qual-status">${escapeHtml(statusSummary)}</span>
           </div>
-          <div class="cm-zone-track rg-track rg-track-lg">
-            <div class="cm-rg-seg danger cap-l" style="left:0%;width:60%;"></div>
-            <div class="cm-rg-seg safe cap-r" style="left:60%;width:40%;"></div>
-            <div class="cm-zone-limit" style="left:60%;"></div>
-            <div class="cm-zone-pin focus" style="left:${govPinPct.toFixed(1)}%;"></div>
+          <div class="audit-qual-tiers" role="list" aria-label="審計意見等級">
+            ${levels.map((lv, idx) => `
+              <div class="audit-tier-cell ${lv.tone}${idx === activeIdx ? ' active' : ''}" role="listitem">
+                ${escapeHtml(lv.label)}
+              </div>
+            `).join('')}
           </div>
-          <div class="cap-stat-row" style="font-size:11px; color:var(--text-soft);">
-            <span>近一季淨利 ${latestNi} 億</span>
-            <span>近一季 CFO ${latestCfo} 億</span>
-          </div>
-          <div style="font-size:11px; color:${isUnq ? '#38bdf8' : '#fb923c'}; text-align:center; font-family:var(--font-mono); background:${isUnq ? 'rgba(56,189,248,0.12)' : 'rgba(249,115,22,0.12)'}; padding:4px 6px; border-radius:4px;">
-            治理評分 ${govScore} / 100 · ${isUnq ? '審計無重大疑慮' : '須留意修正式意見'}
+          <div class="audit-qual-meta">
+            <span>簽證會計師事務所</span>
+            <span class="audit-qual-cpa">${escapeHtml(cpaFirm)}</span>
           </div>
         </div>
       `;
@@ -550,7 +759,7 @@ function renderChecklist(items, fullData) {
         ${mergedPanelHtml}
       </div>
     `;
-  }).join('');
+  }).join('') + buildExitDecisionCardHtml(fullData);
 
   // 繪製 Chart.js 畫布圖表 (項次 1, 2, 3, 4, 6, 7；5, 8, 9 使用專屬面板元件)
   items.forEach(c => {

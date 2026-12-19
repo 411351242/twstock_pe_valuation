@@ -563,6 +563,10 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
     estGrossMargin > 0 ? roundTo((estOpMargin / estGrossMargin) * 100, 1) : null;
   let ttmDsoVal: number | null = Number.isFinite(dsoDays) ? roundTo(dsoDays, 1) : null;
   let ttmDolVal: number | null = null;
+  let ttmInvRevRatioVal: number | null = null;
+  let ttmApTurnoverVal: number | null = null;
+  let ttmInvTurnoverVal: number | null = null;
+  let ttmArTurnoverVal: number | null = null;
 
   if (ttmQ.length > 0) {
     const scale = ttmQ.length < 4 ? 4 / ttmQ.length : 1;
@@ -580,8 +584,24 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
       if (gpTtm > 0) {
         ttmOpConvRateVal = roundTo((opTtm / gpTtm) * 100, 1);
       }
-      const arEnd = Number(normDesc[0].accounts_receivable ?? 0);
+      const latestQ = normDesc[0];
+      const invEnd = Number(latestQ.inventories ?? 0);
+      const arEnd = Number(latestQ.accounts_receivable ?? 0);
+      const apEnd = Number(latestQ.accounts_payable ?? 0);
+      const cogsTtm = revTtm - gpTtm;
       ttmDsoVal = roundTo((arEnd / revTtm) * 365, 1);
+      if (invEnd >= 0 && (invEnd > 0 || arEnd > 0 || apEnd > 0)) {
+        ttmInvRevRatioVal = roundTo((invEnd / revTtm) * 100, 1);
+      }
+      if (apEnd > 0 && cogsTtm > 0) {
+        ttmApTurnoverVal = roundTo(cogsTtm / apEnd, 2);
+      }
+      if (invEnd > 0 && cogsTtm > 0) {
+        ttmInvTurnoverVal = roundTo(cogsTtm / invEnd, 2);
+      }
+      if (arEnd > 0) {
+        ttmArTurnoverVal = roundTo(revTtm / arEnd, 2);
+      }
     }
     if (normDesc.length >= 8) {
       const b0 = normDesc.slice(0, 4);
@@ -957,6 +977,18 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
       company_dol: ttmDolVal,
       industry_dol_mean: indBench.spec_metrics.dol.mean,
       industry_dol_median: indBench.spec_metrics.dol.median,
+      company_inventory_revenue_ratio: ttmInvRevRatioVal,
+      industry_inventory_revenue_ratio_mean: indBench.spec_metrics.inventory_revenue_ratio.mean,
+      industry_inventory_revenue_ratio_median: indBench.spec_metrics.inventory_revenue_ratio.median,
+      company_ap_turnover: ttmApTurnoverVal,
+      industry_ap_turnover_mean: indBench.spec_metrics.ap_turnover.mean,
+      industry_ap_turnover_median: indBench.spec_metrics.ap_turnover.median,
+      company_inv_turnover: ttmInvTurnoverVal,
+      industry_inv_turnover_mean: indBench.spec_metrics.inv_turnover.mean,
+      industry_inv_turnover_median: indBench.spec_metrics.inv_turnover.median,
+      company_ar_turnover: ttmArTurnoverVal,
+      industry_ar_turnover_mean: indBench.spec_metrics.ar_turnover.mean,
+      industry_ar_turnover_median: indBench.spec_metrics.ar_turnover.median,
       distributions: {
         net_margin: netMarginDist,
         gross_margin: grossMarginDist,
@@ -969,6 +1001,54 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
         ccc: cccDist,
         dso: dsoDist,
         dol: dolDist,
+        inventory_revenue_ratio: buildMetricDistribution(indBench.peer_samples.inventory_revenue_ratio ?? [], {
+          metric_key: 'inventory_revenue_ratio',
+          label: '存貨營收比',
+          unit: '%',
+          higher_is_better: false,
+          total_peers: indBench.peer_count,
+          company_stock_id: stockId,
+          company_name: compDisplayName,
+          company_value: ttmInvRevRatioVal,
+          decimals: 1,
+          target_bins: 8,
+        }),
+        ap_turnover: buildMetricDistribution(indBench.peer_samples.ap_turnover ?? [], {
+          metric_key: 'ap_turnover',
+          label: '應付帳款週轉率',
+          unit: 'x',
+          higher_is_better: false,
+          total_peers: indBench.peer_count,
+          company_stock_id: stockId,
+          company_name: compDisplayName,
+          company_value: ttmApTurnoverVal,
+          decimals: 2,
+          target_bins: 8,
+        }),
+        inv_turnover: buildMetricDistribution(indBench.peer_samples.inv_turnover ?? [], {
+          metric_key: 'inv_turnover',
+          label: '存貨銷售週轉率',
+          unit: 'x',
+          higher_is_better: true,
+          total_peers: indBench.peer_count,
+          company_stock_id: stockId,
+          company_name: compDisplayName,
+          company_value: ttmInvTurnoverVal,
+          decimals: 2,
+          target_bins: 8,
+        }),
+        ar_turnover: buildMetricDistribution(indBench.peer_samples.ar_turnover ?? [], {
+          metric_key: 'ar_turnover',
+          label: '應收帳款週轉率',
+          unit: 'x',
+          higher_is_better: true,
+          total_peers: indBench.peer_count,
+          company_stock_id: stockId,
+          company_name: compDisplayName,
+          company_value: ttmArTurnoverVal,
+          decimals: 2,
+          target_bins: 8,
+        }),
       },
     },
     historical_series: histSeries,
