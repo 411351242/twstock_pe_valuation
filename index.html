@@ -17,7 +17,7 @@
       document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"><\/script>');
     }
   </script>
-  <link rel="stylesheet" href="./public/styles.css?v=20261218c" />
+  <link rel="stylesheet" href="./public/styles.css?v=20261218f" />
 </head>
 
 <body>
@@ -149,8 +149,8 @@
                   <defs>
                     <linearGradient id="gaugeGrad" x1="0%" y1="0%" x2="100%" y2="0%">
                       <stop offset="0%" stop-color="#ef4444" />
-                      <stop offset="45%" stop-color="#f97316" />
-                      <stop offset="100%" stop-color="#22c55e" />
+                      <stop offset="50%" stop-color="#facc15" />
+                      <stop offset="100%" stop-color="#38bdf8" />
                     </linearGradient>
                   </defs>
                 </svg>
@@ -353,7 +353,8 @@
               <span><span class="marker-legend-box iqr"></span>同業 P25~P75</span>
               <span><span class="marker-legend-line mean"></span>產業平均</span>
               <span><span class="marker-legend-line median"></span>產業中位數</span>
-              <span><span class="dot-legend orange"></span>本企業位置</span>
+              <span><span class="dot-legend gold"></span>本企業 (優)</span>
+              <span><span class="dot-legend red"></span>本企業 (劣)</span>
               <span><span class="dot-legend neutral"></span>同業個股</span>
             </div>
           </div>
@@ -490,12 +491,12 @@
         </div>
 
         <div class="sh-metrics-grid">
-          <div class="metric-card accent-orange">
+          <div class="metric-card accent-blue">
             <div class="metric-label">大股東 (&gt;400張)</div>
-            <div class="metric-value pos" id="sh-m-400-pct">—</div>
+            <div class="metric-value blue" id="sh-m-400-pct">—</div>
             <div class="metric-sub" id="sh-m-400-sub">4W: — · 12W: — · 52W: —</div>
           </div>
-          <div class="metric-card" id="sh-signal-card">
+          <div class="metric-card accent-orange" id="sh-signal-card">
             <div class="metric-label">千張大戶 (&gt;1000張)</div>
             <div class="metric-value hi" id="sh-m-1000-pct">—</div>
             <div class="metric-sub" id="sh-m-1000-sub">4W: — · 12W: — · 52W: —</div>
@@ -902,9 +903,9 @@
   </footer>
 
   <script src="./public/js/core.js?v=20261217c"></script>
-  <script src="./public/js/shareholding.js?v=20261217c"></script>
-  <script src="./public/js/financials.js?v=20261218c"></script>
-  <script src="./public/js/valuation.js?v=20261218c"></script>
+  <script src="./public/js/shareholding.js?v=20261218e"></script>
+  <script src="./public/js/financials.js?v=20261218f"></script>
+  <script src="./public/js/valuation.js?v=20261218f"></script>
   <script src="./public/js/scanner.js?v=20261217c"></script>
   <script src="./public/js/watchlist.js?v=20261217c"></script>
 </body>

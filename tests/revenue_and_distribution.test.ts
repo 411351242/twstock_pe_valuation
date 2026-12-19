@@ -213,15 +213,34 @@ test('evaluateFinancialCriteria exposes full industry distributions and Checklis
   });
 
   const indComp = fe.industry_comparison as {
-    distributions: Record<string, { sample_count: number; bins: unknown[]; mean: number; median: number }>;
+    distributions: Record<string, {
+      sample_count: number;
+      bins: unknown[];
+      mean: number;
+      median: number;
+      threshold_value: number | null;
+      higher_is_better: boolean;
+    }>;
   };
   assert.ok(indComp.distributions);
-  for (const key of ['net_margin', 'roe', 'cfo_ratio', 'market_cap', 'ccc']) {
+  for (const key of ['net_margin', 'roe', 'cfo_ratio', 'market_cap', 'ccc', 'gross_margin', 'op_expense_ratio', 'op_conversion_rate', 'dso', 'rd_ratio', 'dol']) {
     const dist = indComp.distributions[key];
     assert.ok(dist, `Distribution ${key} should exist`);
     assert.ok(dist.bins.length >= 4, `Distribution ${key} should have multiple histogram bins`);
     assert.ok(Number.isFinite(dist.mean));
     assert.ok(Number.isFinite(dist.median));
+  }
+  // Threshold-gated distributions carry exact threshold_value
+  assert.equal(indComp.distributions.market_cap.threshold_value, 200);
+  assert.equal(indComp.distributions.gross_margin.threshold_value, 10);
+  assert.equal(indComp.distributions.op_expense_ratio.threshold_value, 20);
+  assert.equal(indComp.distributions.op_conversion_rate.threshold_value, 60);
+  assert.equal(indComp.distributions.cfo_ratio.threshold_value, 50);
+  assert.equal(indComp.distributions.dso.threshold_value, 90);
+  assert.equal(indComp.distributions.dso.higher_is_better, false);
+  // Pure peer-comparison distributions carry null threshold_value
+  for (const pureKey of ['net_margin', 'roe', 'rd_ratio', 'ccc', 'dol']) {
+    assert.equal(indComp.distributions[pureKey].threshold_value, null, `${pureKey} should remain pure peer comparison`);
   }
 
   const checklist = fe.checklist as Array<{
@@ -231,6 +250,26 @@ test('evaluateFinancialCriteria exposes full industry distributions and Checklis
   }>;
   assert.equal(checklist[0].chart_type, 'market_cap_distribution');
   assert.ok((checklist[0].chart_data.distribution?.sample_count ?? 0) >= 1);
+
+  // B2C retail company should receive 14-day DSO threshold
+  const feB2c = evaluateFinancialCriteria({
+    stockId: '2912',
+    industryCode: '18',
+    priceCurrent: 260,
+    sharesOutstanding: 1_039_600_000,
+    epsThisYear: 11,
+    revenueGrowthRate: 0.06,
+    bestRiskReward: 1.8,
+    upside: 0.2,
+    downside: 0.11,
+    bwibbu: { pe_ratio: 23, pb_ratio: 6, div_yield: 3.4 },
+    avgNetMargin: 0.035,
+    valuationMode: 'PE',
+  });
+  const b2cInd = feB2c.industry_comparison as {
+    distributions: Record<string, { threshold_value: number | null }>;
+  };
+  assert.equal(b2cInd.distributions.dso.threshold_value, 14);
 
   // Narrow-range industry market cap should span that industry's actual [min, max] rather than mega-cap brackets
   const narrowCapDist = buildMetricDistribution(

@@ -844,6 +844,197 @@ function createDistMarkersPlugin(markers) {
 }
 window.createDistMarkersPlugin = createDistMarkersPlugin;
 
+/**
+ * 計算門檻值對應直方圖 X 軸繪圖區的精確像素位置（平滑鉗位至 [area.left, area.right]）
+ */
+function resolveThresholdPixelX(area, bins, thresholdValue) {
+  if (!area || !Array.isArray(bins) || !bins.length || thresholdValue == null || isNaN(thresholdValue)) {
+    return null;
+  }
+  const val = Number(thresholdValue);
+  const n = bins.length;
+  const width = area.right - area.left;
+  if (width <= 0) return area.left;
+
+  const first = bins[0];
+  const last = bins[n - 1];
+  if (!first.is_open_low && val <= first.range_min) return area.left;
+  if (!last.is_open_high && val >= last.range_max) return area.right;
+
+  for (let i = 0; i < n; i++) {
+    const b = bins[i];
+    const isLast = i === n - 1;
+    const hitOpenLow = b.is_open_low && val < b.range_max;
+    const hitOpenHigh = b.is_open_high && val >= b.range_min;
+    const hitNormal = isLast
+      ? val >= b.range_min && val <= b.range_max
+      : val >= b.range_min && val < b.range_max;
+    if (hitOpenLow || hitOpenHigh || hitNormal) {
+      let frac = 0.5;
+      if (b.is_log && b.range_min > 0 && b.range_max > b.range_min && val > 0) {
+        frac = Math.max(0, Math.min(1, Math.log(val / b.range_min) / Math.log(b.range_max / b.range_min)));
+      } else if (b.range_max > b.range_min) {
+        frac = Math.max(0, Math.min(1, (val - b.range_min) / (b.range_max - b.range_min)));
+      }
+      return area.left + ((i + frac) / n) * width;
+    }
+  }
+  return val < first.range_min ? area.left : area.right;
+}
+
+/**
+ * Chart.js X 軸無文字雙層紅綠門檻區塊插件（供含檢定門檻之同業分布圖與檢核 #1 共用）
+ * - beforeDatasetsDraw：於繪圖區填入極淡安全綠 / 危險紅背景底色
+ * - afterDatasetsDraw ：於繪圖區正底緣堆疊 8px 無文字飽和紅綠安全 / 危險色帶
+ */
+function createThresholdXZonePlugin(opts) {
+  const { bins, thresholdValue, higherIsBetter = true, ribbonHeight = 8 } = opts || {};
+  return {
+    id: 'thresholdXZonePlugin',
+    beforeDatasetsDraw(chart) {
+      const area = chart.chartArea;
+      if (!area) return;
+      const xSplit = resolveThresholdPixelX(area, bins, thresholdValue);
+      if (xSplit == null) return;
+
+      const ctx = chart.ctx;
+      const safeBg = 'rgba(34, 197, 94, 0.08)';
+      const dangerBg = 'rgba(239, 68, 68, 0.08)';
+      const leftColor = higherIsBetter ? dangerBg : safeBg;
+      const rightColor = higherIsBetter ? safeBg : dangerBg;
+      const h = area.bottom - area.top;
+
+      ctx.save();
+      if (xSplit > area.left) {
+        ctx.fillStyle = leftColor;
+        ctx.fillRect(area.left, area.top, xSplit - area.left, h);
+      }
+      if (xSplit < area.right) {
+        ctx.fillStyle = rightColor;
+        ctx.fillRect(xSplit, area.top, area.right - xSplit, h);
+      }
+      if (xSplit > area.left + 1 && xSplit < area.right - 1) {
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(xSplit, area.top);
+        ctx.lineTo(xSplit, area.bottom);
+        ctx.stroke();
+      }
+      ctx.restore();
+    },
+    afterDatasetsDraw(chart) {
+      const area = chart.chartArea;
+      if (!area) return;
+      const xSplit = resolveThresholdPixelX(area, bins, thresholdValue);
+      if (xSplit == null) return;
+
+      const ctx = chart.ctx;
+      const safeBand = 'rgba(34, 197, 94, 0.85)';
+      const dangerBand = 'rgba(239, 68, 68, 0.85)';
+      const leftColor = higherIsBetter ? dangerBand : safeBand;
+      const rightColor = higherIsBetter ? safeBand : dangerBand;
+      const yTop = area.bottom;
+
+      ctx.save();
+      if (xSplit > area.left) {
+        ctx.fillStyle = leftColor;
+        ctx.fillRect(area.left, yTop, xSplit - area.left, ribbonHeight);
+      }
+      if (xSplit < area.right) {
+        ctx.fillStyle = rightColor;
+        ctx.fillRect(xSplit, yTop, area.right - xSplit, ribbonHeight);
+      }
+      if (xSplit > area.left + 1 && xSplit < area.right - 1) {
+        ctx.fillStyle = 'rgba(9, 9, 11, 0.85)';
+        ctx.fillRect(xSplit - 0.5, yTop, 1, ribbonHeight);
+      }
+      ctx.restore();
+    },
+  };
+}
+window.createThresholdXZonePlugin = createThresholdXZonePlugin;
+
+/**
+ * Chart.js Y 軸無文字雙層紅綠門檻區塊插件（供具檢定門檻之多季檢核圖 #2, #3, #4, #6 共用）
+ * - beforeDatasetsDraw：依 Y 軸門檻像素切分極淡安全綠 / 危險紅背景底色
+ * - afterDatasetsDraw ：於繪圖區正底緣堆疊 8px 逐季紅綠狀態色帶
+ */
+function createThresholdYZonePlugin(opts) {
+  const {
+    thresholdValue = 0,
+    higherIsBetter = true,
+    yAxisID = 'y',
+    statuses = [],
+    ribbonHeight = 8,
+  } = opts || {};
+  return {
+    id: 'thresholdYZonePlugin',
+    beforeDatasetsDraw(chart) {
+      const area = chart.chartArea;
+      const yScale = (chart.scales && (chart.scales[yAxisID] || chart.scales.y)) || null;
+      if (!area || !yScale) return;
+
+      const rawY = yScale.getPixelForValue(thresholdValue);
+      if (!Number.isFinite(rawY)) return;
+      const ySplit = Math.max(area.top, Math.min(area.bottom, rawY));
+
+      const ctx = chart.ctx;
+      const safeBg = 'rgba(34, 197, 94, 0.08)';
+      const dangerBg = 'rgba(239, 68, 68, 0.08)';
+      const upperColor = higherIsBetter ? safeBg : dangerBg;
+      const lowerColor = higherIsBetter ? dangerBg : safeBg;
+      const w = area.right - area.left;
+
+      ctx.save();
+      if (ySplit > area.top) {
+        ctx.fillStyle = upperColor;
+        ctx.fillRect(area.left, area.top, w, ySplit - area.top);
+      }
+      if (ySplit < area.bottom) {
+        ctx.fillStyle = lowerColor;
+        ctx.fillRect(area.left, ySplit, w, area.bottom - ySplit);
+      }
+      if (ySplit > area.top + 1 && ySplit < area.bottom - 1) {
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(area.left, ySplit);
+        ctx.lineTo(area.right, ySplit);
+        ctx.stroke();
+      }
+      ctx.restore();
+    },
+    afterDatasetsDraw(chart) {
+      const area = chart.chartArea;
+      const labels = chart.data?.labels || [];
+      const count = Math.max(labels.length, statuses.length);
+      if (!area || !count) return;
+
+      const ctx = chart.ctx;
+      const yTop = area.bottom;
+      const slotW = (area.right - area.left) / count;
+      const safeBand = 'rgba(34, 197, 94, 0.85)';
+      const dangerBand = 'rgba(239, 68, 68, 0.85)';
+      const neutralBand = 'rgba(148, 163, 184, 0.25)';
+
+      ctx.save();
+      for (let i = 0; i < count; i++) {
+        const st = statuses[i];
+        ctx.fillStyle = st === true ? safeBand : st === false ? dangerBand : neutralBand;
+        const x = area.left + i * slotW;
+        ctx.fillRect(x, yTop, slotW, ribbonHeight);
+        if (i > 0) {
+          ctx.fillStyle = 'rgba(9, 9, 11, 0.72)';
+          ctx.fillRect(x - 0.5, yTop, 1, ribbonHeight);
+        }
+      }
+      ctx.restore();
+    },
+  };
+}
+window.createThresholdYZonePlugin = createThresholdYZonePlugin;
+
 function switchIndustryDistMetric(metricKey) {
   activeDistMetric = metricKey || 'net_margin';
   document.querySelectorAll('#dist-metric-tabs .dist-tab').forEach((btn) => {
@@ -903,8 +1094,7 @@ function renderIndustryDistributionChart(d, metricKey) {
       dist.company_value != null
         ? `${d.stock_id || '本企業'} ${formatDistMetricVal(dist.company_value, key, dist.unit)}`
         : '—';
-    compEl.style.color =
-      isSuperior === true ? 'var(--emerald)' : isSuperior === false ? 'var(--rose)' : 'var(--orange-lite)';
+    compEl.style.color = '#fb923c';
   }
   if (meanEl) meanEl.textContent = formatDistMetricVal(dist.mean, key, dist.unit);
   if (medEl) medEl.textContent = formatDistMetricVal(dist.median, key, dist.unit);
@@ -938,29 +1128,15 @@ function renderIndustryDistributionChart(d, metricKey) {
   const bins = dist.bins;
   const labels = bins.map((b) => b.label);
   const counts = bins.map((b) => b.count);
-  const bgColors = bins.map((b) => {
-    if (b.has_company) {
-      return isSuperior === false ? 'rgba(239, 68, 68, 0.84)' : 'rgba(249, 115, 22, 0.9)';
-    }
-    return 'rgba(249, 115, 22, 0.24)';
-  });
-  const borderColors = bins.map((b) => {
-    if (b.has_company) {
-      return isSuperior === false ? '#ef4444' : '#fb923c';
-    }
-    return 'rgba(249, 115, 22, 0.52)';
-  });
+  const hasThresholdZone = dist.threshold_value != null && !isNaN(Number(dist.threshold_value));
+  const bgColors = bins.map((b) =>
+    b.has_company ? 'rgba(249, 115, 22, 0.90)' : 'rgba(148, 163, 184, 0.28)'
+  );
+  const borderColors = bins.map((b) =>
+    b.has_company ? '#fb923c' : 'rgba(148, 163, 184, 0.50)'
+  );
 
   const markers = [];
-  if (dist.threshold_bin_index != null) {
-    markers.push({
-      binIndex: dist.threshold_bin_index,
-      label: dist.threshold_label || '門檻',
-      color: '#a1a1aa',
-      dash: [3, 3],
-      lineWidth: 1.2,
-    });
-  }
   if (dist.mean_bin_index != null) {
     markers.push({
       binIndex: dist.mean_bin_index,
@@ -974,7 +1150,7 @@ function renderIndustryDistributionChart(d, metricKey) {
     markers.push({
       binIndex: dist.median_bin_index,
       label: `中位 ${formatDistMetricVal(dist.median, key, dist.unit)}`,
-      color: '#f4f4f5',
+      color: '#c084fc',
       dash: [2, 2],
       lineWidth: 1.6,
     });
@@ -983,11 +1159,23 @@ function renderIndustryDistributionChart(d, metricKey) {
     markers.push({
       binIndex: dist.company_marker_index,
       label: `${d.stock_id || '本企業'} ${formatDistMetricVal(dist.company_value, key, dist.unit)}`,
-      color: isSuperior === false ? '#f87171' : '#22c55e',
+      color: '#fb923c',
       dash: [],
       lineWidth: 2,
       isPin: true,
     });
+  }
+
+  const plugins = [createDistMarkersPlugin(markers)];
+  if (hasThresholdZone) {
+    plugins.unshift(
+      createThresholdXZonePlugin({
+        bins,
+        thresholdValue: Number(dist.threshold_value),
+        higherIsBetter: dist.higher_is_better !== false,
+        ribbonHeight: 8,
+      })
+    );
   }
 
   chartIndCompare = new Chart(ctxInd, {
@@ -1005,7 +1193,7 @@ function renderIndustryDistributionChart(d, metricKey) {
         },
       ],
     },
-    plugins: [createDistMarkersPlugin(markers)],
+    plugins,
     options: {
       responsive: true,
       maintainAspectRatio: false,
@@ -1048,7 +1236,13 @@ function renderIndustryDistributionChart(d, metricKey) {
         },
         x: {
           grid: { display: false },
-          ticks: { color: '#a1a1aa', font: { size: 10 }, maxRotation: 25, minRotation: 0 },
+          ticks: {
+            color: '#a1a1aa',
+            font: { size: 10 },
+            maxRotation: 25,
+            minRotation: 0,
+            padding: hasThresholdZone ? 12 : 4,
+          },
         },
       },
     },
@@ -1109,16 +1303,16 @@ function renderWithChartJS(d) {
         {
           label: isPbMode ? '便宜 P/B 通道' : '便宜本益比通道',
           data: priceLows.length ? priceLows : [currentPrice * 0.8],
-          borderColor: '#22c55e',
-          backgroundColor: 'rgba(34,197,94,0.1)',
+          borderColor: '#c084fc',
+          backgroundColor: 'rgba(192,132,252,0.1)',
           fill: false,
           tension: 0.3,
         },
         {
           label: '目前收盤價',
           data: (years.length ? years : ['年度']).map(() => currentPrice),
-          borderColor: '#f97316',
-          borderDash: [6, 6],
+          borderColor: '#facc15',
+          borderDash: [6, 5],
           borderWidth: 1.8,
           pointRadius: 0,
           fill: false,
@@ -1199,7 +1393,7 @@ function renderWithChartJS(d) {
           type: 'bar',
           label: `當月營收 (${revUnitLabel})`,
           data: mRevs.length ? mRevs : [0],
-          backgroundColor: 'rgba(249,115,22,0.72)',
+          backgroundColor: 'rgba(249,115,22,0.78)',
           borderRadius: 4,
           yAxisID: 'y',
         },
@@ -1207,8 +1401,8 @@ function renderWithChartJS(d) {
           type: 'line',
           label: '營收年增率 (%)',
           data: mYoYs.length ? mYoYs : [0],
-          borderColor: '#22c55e',
-          backgroundColor: '#22c55e',
+          borderColor: '#38bdf8',
+          backgroundColor: '#38bdf8',
           borderWidth: 2,
           pointRadius: 2.5,
           tension: 0.3,
@@ -1446,8 +1640,8 @@ function renderEpsTrendChart(d, mode = 'annual') {
         {
           label: '明年預估',
           data: nyEstSeries,
-          backgroundColor: 'rgba(34, 197, 94, 0.85)',
-          borderColor: '#4ade80',
+          backgroundColor: 'rgba(56, 189, 248, 0.88)',
+          borderColor: '#7dd3fc',
           borderWidth: 1,
           borderRadius: 5,
         },
@@ -1551,7 +1745,7 @@ function drawCanvasPERiver(d) {
   });
   ctx.stroke();
 
-  ctx.strokeStyle = '#22c55e';
+  ctx.strokeStyle = '#c084fc';
   ctx.lineWidth = 3;
   ctx.beginPath();
   lows.forEach((v, i) => {
@@ -1561,7 +1755,7 @@ function drawCanvasPERiver(d) {
   });
   ctx.stroke();
 
-  ctx.strokeStyle = '#f97316';
+  ctx.strokeStyle = '#facc15';
   ctx.setLineDash([5, 5]);
   ctx.lineWidth = 2;
   ctx.beginPath();
@@ -1571,7 +1765,7 @@ function drawCanvasPERiver(d) {
   ctx.stroke();
   ctx.setLineDash([]);
 
-  ctx.fillStyle = '#fb923c';
+  ctx.fillStyle = '#facc15';
   ctx.font = '12px Plus Jakarta Sans, sans-serif';
   ctx.fillText(`目前 $${cur.toFixed(1)}`, w - padding - 80, curY - 6);
 }
@@ -1635,7 +1829,7 @@ function drawCanvasEPSTrend(d) {
     const y = h - padding - barH;
     ctx.fillStyle =
       item.kind === 'est_next'
-        ? 'rgba(34,197,94,0.85)'
+        ? 'rgba(56,189,248,0.88)'
         : item.is_estimated
         ? 'rgba(249,115,22,0.88)'
         : 'rgba(148,163,184,0.78)';
@@ -1666,11 +1860,49 @@ function drawCanvasIndustryCompare(d) {
     pad = 36;
   const maxC = Math.max(...bins.map((b) => b.count), 1);
   const bw = (w - 2 * pad) / bins.length - 4;
+  const hasThresholdZone = dist.threshold_value != null && !isNaN(Number(dist.threshold_value));
+  if (hasThresholdZone) {
+    const plotW = w - 2 * pad;
+    const plotH = h - 2 * pad;
+    const first = bins[0];
+    const last = bins[bins.length - 1];
+    const tv = Number(dist.threshold_value);
+    let xSplit = pad;
+    if (!first.is_open_low && tv <= first.range_min) {
+      xSplit = pad;
+    } else if (!last.is_open_high && tv >= last.range_max) {
+      xSplit = w - pad;
+    } else {
+      for (let i = 0; i < bins.length; i++) {
+        const b = bins[i];
+        const isLast = i === bins.length - 1;
+        if (
+          (b.is_open_low && tv < b.range_max) ||
+          (b.is_open_high && tv >= b.range_min) ||
+          (isLast ? tv >= b.range_min && tv <= b.range_max : tv >= b.range_min && tv < b.range_max)
+        ) {
+          const frac = b.range_max > b.range_min ? Math.max(0, Math.min(1, (tv - b.range_min) / (b.range_max - b.range_min))) : 0.5;
+          xSplit = pad + ((i + frac) / bins.length) * plotW;
+          break;
+        }
+      }
+    }
+    const leftSafe = !dist.higher_is_better;
+    ctx.fillStyle = leftSafe ? 'rgba(34,197,94,0.08)' : 'rgba(239,68,68,0.08)';
+    ctx.fillRect(pad, pad, Math.max(0, xSplit - pad), plotH);
+    ctx.fillStyle = leftSafe ? 'rgba(239,68,68,0.08)' : 'rgba(34,197,94,0.08)';
+    ctx.fillRect(xSplit, pad, Math.max(0, w - pad - xSplit), plotH);
+    ctx.fillStyle = leftSafe ? 'rgba(34,197,94,0.85)' : 'rgba(239,68,68,0.85)';
+    ctx.fillRect(pad, h - pad, Math.max(0, xSplit - pad), 8);
+    ctx.fillStyle = leftSafe ? 'rgba(239,68,68,0.85)' : 'rgba(34,197,94,0.85)';
+    ctx.fillRect(xSplit, h - pad, Math.max(0, w - pad - xSplit), 8);
+  }
+
   bins.forEach((b, i) => {
     const bh = (b.count / maxC) * (h - 2 * pad);
     const x = pad + i * (bw + 4);
     const y = h - pad - bh;
-    ctx.fillStyle = b.has_company ? '#f97316' : 'rgba(249,115,22,0.28)';
+    ctx.fillStyle = b.has_company ? '#f97316' : 'rgba(148,163,184,0.28)';
     ctx.fillRect(x, y, bw, bh);
   });
 }
@@ -1708,7 +1940,7 @@ function renderDistributionBenchmarkTrack(key, dist, compFallback, meanFallback,
         : '';
     const compText =
       cVal != null
-        ? `<span style="color:${isSuperior ? 'var(--emerald)' : 'var(--rose)'};font-weight:700;">本企業 ${cVal.toFixed(1)}${unit}</span>`
+        ? `<span style="color:${isSuperior ? '#facc15' : '#f87171'};font-weight:700;">本企業 ${cVal.toFixed(1)}${unit}</span>`
         : `<span style="color:var(--text-muted);font-weight:700;">本企業 N/A</span>`;
     const spanText = ` · 全距 ${rawLoShow.toFixed(1)}~${rawHiShow.toFixed(1)}${unit}`;
     numsEl.innerHTML = `${compText} · 均 ${meanVal.toFixed(1)}${unit} · 中位 ${medVal.toFixed(1)}${unit}${spanText}${rankStr}`;

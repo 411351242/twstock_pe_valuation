@@ -226,10 +226,10 @@ function filterShareholdingTable(query) {
     html += `
       <tr>
         <td style="font-family:var(--font-mono); font-weight:700; color:var(--orange-lite);">${escapeHtml(dateLabel)}</td>
-        <td style="font-weight:700; color:var(--emerald);">${r.major_400_pct.toFixed(2)}%</td>
+        <td style="font-weight:700; color:#38bdf8;">${r.major_400_pct.toFixed(2)}%</td>
         <td style="font-weight:700; color:${d1Color};">${d1Sign}${d1Val.toFixed(2)}%</td>
-        <td style="font-weight:700; color:var(--orange-lite);">${r.major_1000_pct.toFixed(2)}%</td>
-        <td style="font-weight:700; color:var(--rose);">${r.retail_pct.toFixed(2)}%</td>
+        <td style="font-weight:700; color:#f97316;">${r.major_1000_pct.toFixed(2)}%</td>
+        <td style="font-weight:700; color:#ef4444;">${r.retail_pct.toFixed(2)}%</td>
         ${tiers.map(t => `<td style="color:var(--text-soft);">${t != null ? t.toFixed(2) + '%' : '—'}</td>`).join('')}
       </tr>
     `;
@@ -288,15 +288,15 @@ function renderCompareView(d) {
           {
             label: '大股東 (>400張) Δ%',
             data: major400Data,
-            backgroundColor: 'rgba(251, 146, 60, 0.78)',
-            borderColor: '#fb923c',
+            backgroundColor: 'rgba(56, 189, 248, 0.80)',
+            borderColor: '#38bdf8',
             borderWidth: 1.5,
             borderRadius: 4
           },
           {
             label: '千張大戶 (>1000張) Δ%',
             data: superMajorData,
-            backgroundColor: 'rgba(249, 115, 22, 0.85)',
+            backgroundColor: 'rgba(249, 115, 22, 0.84)',
             borderColor: '#f97316',
             borderWidth: 1.5,
             borderRadius: 4
@@ -304,7 +304,7 @@ function renderCompareView(d) {
           {
             label: '散戶 (<10張) Δ%',
             data: retailData,
-            backgroundColor: 'rgba(239, 68, 68, 0.75)',
+            backgroundColor: 'rgba(239, 68, 68, 0.80)',
             borderColor: '#ef4444',
             borderWidth: 1.5,
             borderRadius: 4
@@ -351,8 +351,8 @@ function renderDualAxisChart(records) {
         {
           label: '大股東 (>400張) Δ%',
           data: major400Delta,
-          borderColor: '#fb923c',
-          backgroundColor: 'rgba(251, 146, 60, 0.14)',
+          borderColor: '#38bdf8',
+          backgroundColor: 'rgba(56, 189, 248, 0.14)',
           borderWidth: 2.5,
           pointRadius: 2,
           tension: 0.2,
@@ -387,12 +387,12 @@ function renderDualAxisChart(records) {
       maintainAspectRatio: false,
       interaction: { mode: 'index', intersect: false },
       plugins: {
-        legend: { labels: { color: '#a1a1aa', font: { size: 11 } } },
+        legend: { labels: { color: '#e4e4e7', font: { size: 11 } } },
         tooltip: { callbacks: { label: ctx => `${ctx.dataset.label}: ${ctx.parsed.y > 0 ? '+' : ''}${ctx.parsed.y.toFixed(2)}%` } }
       },
       scales: {
         x: { grid: { color: 'rgba(255,255,255,0.04)' }, ticks: { color: '#71717a', font: { size: 10 }, maxTicksLimit: 14 } },
-        y: { position: 'right', grid: { color: 'rgba(255,255,255,0.08)' }, ticks: { color: '#fb923c', callback: v => `${v > 0 ? '+' : ''}${v.toFixed(2)}%` } }
+        y: { position: 'right', grid: { color: 'rgba(255,255,255,0.08)' }, ticks: { color: '#a1a1aa', callback: v => `${v > 0 ? '+' : ''}${v.toFixed(2)}%` } }
       }
     }
   });
@@ -436,17 +436,17 @@ function renderStackedAreaChart(records) {
         {
           label: '中戶 (10~400張) 單期 Δ%',
           data: midDelta,
-          borderColor: '#71717a',
+          borderColor: '#94a3b8',
           backgroundColor: 'transparent',
           borderWidth: 1.8,
-          borderDash: [3, 3],
+          borderDash: [4, 4],
           pointRadius: 1,
           tension: 0.2
         },
         {
           label: '大戶 (400~1000張) 單期 Δ%',
           data: majorDelta,
-          borderColor: '#fb923c',
+          borderColor: '#38bdf8',
           backgroundColor: 'transparent',
           borderWidth: 2,
           pointRadius: 1.5,
@@ -499,7 +499,7 @@ function renderGroupedDoughnutChart(rec) {
       labels: ['散戶 (<10張)', '中戶 (10~400張)', '大戶 (400~1000張)', '千張大戶 (>1000張)'],
       datasets: [{
         data: [retail.toFixed(2), mid.toFixed(2), major.toFixed(2), superMajor.toFixed(2)],
-        backgroundColor: ['#ef4444', '#52525b', '#fb923c', '#f97316'],
+        backgroundColor: ['#ef4444', '#94a3b8', '#38bdf8', '#f97316'],
         borderWidth: 2,
         borderColor: '#111113'
       }]
@@ -588,7 +588,7 @@ function renderGroupedDeltaChart(d) {
       datasets: [{
         label: `近 ${qWeeks} 週四大族群淨增減 %`,
         data: deltaData,
-        backgroundColor: deltaData.map(v => v >= 0 ? 'rgba(34, 197, 94, 0.78)' : 'rgba(239, 68, 68, 0.78)'),
+        backgroundColor: deltaData.map(v => v >= 0 ? 'rgba(34, 197, 94, 0.80)' : 'rgba(239, 68, 68, 0.80)'),
         borderColor: deltaData.map(v => v >= 0 ? '#22c55e' : '#ef4444'),
         borderWidth: 1.5,
         borderRadius: 6

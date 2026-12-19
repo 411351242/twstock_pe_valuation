@@ -9,6 +9,7 @@ import {
   store,
   thousandsToBillion,
 } from './store.js';
+import { classifyBusinessModel } from './specAnalyzer.js';
 
 export interface QuarterlyPoint {
   quarter: string;
@@ -658,6 +659,8 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
     target_bins: 9,
   });
 
+  const bm = classifyBusinessModel(compInfo);
+  const dsoThresholdDays = bm.model === 'B2C' ? 14 : 90;
   const dsoDist = buildMetricDistribution(indBench.peer_samples.dso ?? [], {
     metric_key: 'dso',
     label: '應收帳款天數 (DSO)',
@@ -668,6 +671,8 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
     company_name: compDisplayName,
     company_value: ttmDsoVal,
     decimals: 1,
+    threshold_value: dsoThresholdDays,
+    threshold_label: bm.model === 'B2C' ? '14天上限' : '90天上限',
     target_bins: 8,
   });
 

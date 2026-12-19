@@ -161,11 +161,15 @@ function buildCheckMergedPanelHtml(cardId, chartData, fullData) {
           <div class="cm-zone-row">
             <div class="cm-zone-head">
               <span>現金部位佔比 (目標 10%~25%)</span>
-              <span class="cm-zone-val ${cashCheck.status === 'pass' ? 'pos' : cashCheck.status === 'fail' ? 'neg' : ''}">${cashVal != null ? cashVal.toFixed(1) + '%' : 'N/A'}</span>
+              <span class="cm-zone-val">${cashVal != null ? cashVal.toFixed(1) + '%' : 'N/A'}</span>
             </div>
-            <div class="cm-zone-track" title="刻度 0% ~ ${cashScaleMax}%">
-              <div class="cm-zone-band" style="left:${cashBandLeft.toFixed(1)}%;width:${cashBandWidth.toFixed(1)}%;"></div>
-              ${cashPinLeft != null ? `<div class="cm-zone-pin ${cashCheck.status === 'pass' ? 'pass' : 'fail'}" style="left:${cashPinLeft.toFixed(1)}%;"></div>` : ''}
+            <div class="cm-zone-track rg-track" title="刻度 0% ~ ${cashScaleMax}%">
+              <div class="cm-rg-seg danger cap-l" style="left:0%;width:${cashBandLeft.toFixed(1)}%;"></div>
+              <div class="cm-rg-seg safe" style="left:${cashBandLeft.toFixed(1)}%;width:${cashBandWidth.toFixed(1)}%;"></div>
+              <div class="cm-rg-seg danger cap-r" style="left:${(cashBandLeft + cashBandWidth).toFixed(1)}%;width:${Math.max(0, 100 - cashBandLeft - cashBandWidth).toFixed(1)}%;"></div>
+              <div class="cm-zone-limit" style="left:${cashBandLeft.toFixed(1)}%;"></div>
+              <div class="cm-zone-limit" style="left:${(cashBandLeft + cashBandWidth).toFixed(1)}%;"></div>
+              ${cashPinLeft != null ? `<div class="cm-zone-pin focus" style="left:${cashPinLeft.toFixed(1)}%;"></div>` : ''}
             </div>
           </div>
         ` : ''}
@@ -173,12 +177,13 @@ function buildCheckMergedPanelHtml(cardId, chartData, fullData) {
           <div class="cm-zone-row">
             <div class="cm-zone-head">
               <span>負債比率 (門檻 &lt; 60%)</span>
-              <span class="cm-zone-val ${debtCheck.status === 'pass' ? 'pos' : debtCheck.status === 'fail' ? 'neg' : ''}">${debtVal != null ? debtVal.toFixed(1) + '%' : 'N/A'}</span>
+              <span class="cm-zone-val">${debtVal != null ? debtVal.toFixed(1) + '%' : 'N/A'}</span>
             </div>
-            <div class="cm-zone-track" title="刻度 0% ~ ${debtScaleMax}%">
-              <div class="cm-zone-band" style="left:0%;width:${debtBandWidth.toFixed(1)}%;"></div>
+            <div class="cm-zone-track rg-track" title="刻度 0% ~ ${debtScaleMax}%">
+              <div class="cm-rg-seg safe cap-l" style="left:0%;width:${debtBandWidth.toFixed(1)}%;"></div>
+              <div class="cm-rg-seg danger cap-r" style="left:${debtBandWidth.toFixed(1)}%;width:${Math.max(0, 100 - debtBandWidth).toFixed(1)}%;"></div>
               <div class="cm-zone-limit" style="left:${debtBandWidth.toFixed(1)}%;"></div>
-              ${debtPinLeft != null ? `<div class="cm-zone-pin ${debtCheck.status === 'pass' ? 'pass' : 'fail'}" style="left:${debtPinLeft.toFixed(1)}%;"></div>` : ''}
+              ${debtPinLeft != null ? `<div class="cm-zone-pin focus" style="left:${debtPinLeft.toFixed(1)}%;"></div>` : ''}
             </div>
           </div>
         ` : ''}
@@ -365,17 +370,24 @@ function renderChecklist(items, fullData) {
           </div>
         `;
       } else {
+        const capVal = Number(d.company_cap || 0);
+        const capMax = Math.max(400, Math.ceil(capVal * 1.15 / 100) * 100);
+        const threshPct = Math.max(4, Math.min(96, (Number(d.threshold || 200) / capMax) * 100));
+        const pinPct = Math.max(2, Math.min(98, (capVal / capMax) * 100));
         innerVisualHtml = `
           <div class="cap-meter-container">
             <div class="cap-stat-row">
               <span style="font-size:11.5px; color:var(--text-soft)">目前市值</span>
-              <span class="cap-stat-val">$${(d.company_cap || 0).toLocaleString()} 億</span>
+              <span class="cap-stat-val">$${capVal.toLocaleString()} 億</span>
             </div>
-            <div class="cap-threshold-track">
-              <div class="cap-threshold-fill" style="width: 100%;"></div>
+            <div class="cm-zone-track rg-track rg-track-lg">
+              <div class="cm-rg-seg danger cap-l" style="left:0%;width:${threshPct.toFixed(1)}%;"></div>
+              <div class="cm-rg-seg safe cap-r" style="left:${threshPct.toFixed(1)}%;width:${(100 - threshPct).toFixed(1)}%;"></div>
+              <div class="cm-zone-limit" style="left:${threshPct.toFixed(1)}%;"></div>
+              <div class="cm-zone-pin focus" style="left:${pinPct.toFixed(1)}%;"></div>
             </div>
             <div style="font-size:11px; color:var(--orange-lite); text-align:center; font-family:var(--font-mono); background:rgba(249,115,22,0.08); padding:4px 6px; border-radius:4px;">
-              ${d.company_cap >= 200 ? `達標 (${((d.company_cap || 0) / 200).toFixed(0)}x)` : '未達 200 億'} · 同業中位 ${d.industry_avg_cap || 300} 億
+              ${capVal >= 200 ? `達標 (${(capVal / 200).toFixed(0)}x)` : '未達 200 億'} · 同業中位 ${d.industry_avg_cap || 300} 億
             </div>
           </div>
         `;
@@ -414,20 +426,24 @@ function renderChecklist(items, fullData) {
       const cfos = d.cfos || [];
       const latestNi = nis.length ? Number(nis[nis.length - 1] || 0).toFixed(1) : '—';
       const latestCfo = cfos.length ? Number(cfos[cfos.length - 1] || 0).toFixed(1) : '—';
+      const govPinPct = Math.min(98, Math.max(2, govScore));
       innerVisualHtml = `
         <div class="cap-meter-container">
           <div class="cap-stat-row">
             <span style="font-size:11.5px; color:var(--text-soft)">最新審計意見</span>
-            <span class="cap-stat-val" style="color:${isUnq ? 'var(--emerald)' : 'var(--rose)'};">${escapeHtml(d.auditor_opinion || '無保留意見')}</span>
+            <span class="cap-stat-val" style="color:${isUnq ? '#38bdf8' : '#fb923c'};">${escapeHtml(d.auditor_opinion || '無保留意見')}</span>
           </div>
-          <div class="cap-threshold-track">
-            <div class="cap-threshold-fill" style="width:${Math.min(100, Math.max(0, govScore))}%; background:${isUnq ? 'linear-gradient(90deg,#16a34a,#22c55e)' : 'linear-gradient(90deg,#dc2626,#ef4444)'};"></div>
+          <div class="cm-zone-track rg-track rg-track-lg">
+            <div class="cm-rg-seg danger cap-l" style="left:0%;width:60%;"></div>
+            <div class="cm-rg-seg safe cap-r" style="left:60%;width:40%;"></div>
+            <div class="cm-zone-limit" style="left:60%;"></div>
+            <div class="cm-zone-pin focus" style="left:${govPinPct.toFixed(1)}%;"></div>
           </div>
           <div class="cap-stat-row" style="font-size:11px; color:var(--text-soft);">
             <span>近一季淨利 ${latestNi} 億</span>
             <span>近一季 CFO ${latestCfo} 億</span>
           </div>
-          <div style="font-size:11px; color:${isUnq ? 'var(--emerald)' : 'var(--rose)'}; text-align:center; font-family:var(--font-mono); background:${isUnq ? 'rgba(34,197,94,0.1)' : 'rgba(239,68,68,0.1)'}; padding:4px 6px; border-radius:4px;">
+          <div style="font-size:11px; color:${isUnq ? '#38bdf8' : '#fb923c'}; text-align:center; font-family:var(--font-mono); background:${isUnq ? 'rgba(56,189,248,0.12)' : 'rgba(249,115,22,0.12)'}; padding:4px 6px; border-radius:4px;">
             治理評分 ${govScore} / 100 · ${isUnq ? '審計無重大疑慮' : '須留意修正式意見'}
           </div>
         </div>
@@ -476,7 +492,6 @@ function renderChecklist(items, fullData) {
             </div>
             <div class="rr-threshold-marker" style="left:${downThresholdShare}%;" title="${thresholdRr}x 門檻比例（下行 ${downThresholdShare.toFixed(0)}% : 上行 ${upThresholdShare.toFixed(0)}%）">
               <span class="rr-threshold-tick"></span>
-              <span class="rr-threshold-tag">${thresholdRr}x 門檻 (${downThresholdShare.toFixed(0)}:${upThresholdShare.toFixed(0)})</span>
             </div>
           </div>
 
@@ -529,21 +544,29 @@ function renderChecklist(items, fullData) {
       if (c.id === 1 && d.distribution && d.distribution.bins && d.distribution.bins.length) {
         const dist = d.distribution;
         const bins = dist.bins;
-        const isLarge = Number(d.company_cap || 0) >= Number(d.threshold || 200);
+        const thresholdCap = Number(d.threshold || dist.threshold_value || 200);
         const markers = [];
-        if (dist.threshold_bin_index != null) {
-          markers.push({ binIndex: dist.threshold_bin_index, label: '200億', color: '#a1a1aa', dash: [3, 3], lineWidth: 1.2 });
-        }
         if (dist.mean_bin_index != null) {
           markers.push({ binIndex: dist.mean_bin_index, label: '均', color: '#38bdf8', dash: [4, 3], lineWidth: 1.4 });
         }
         if (dist.median_bin_index != null) {
-          markers.push({ binIndex: dist.median_bin_index, label: '中位', color: '#f4f4f5', dash: [2, 2], lineWidth: 1.4 });
+          markers.push({ binIndex: dist.median_bin_index, label: '中位', color: '#c084fc', dash: [2, 2], lineWidth: 1.4 });
         }
         if (dist.company_marker_index != null) {
-          markers.push({ binIndex: dist.company_marker_index, label: '本企', color: isLarge ? '#22c55e' : '#f87171', dash: [], lineWidth: 1.8, isPin: true });
+          markers.push({ binIndex: dist.company_marker_index, label: '本企', color: '#fb923c', dash: [], lineWidth: 1.8, isPin: true });
         }
-        const pluginsArr = typeof window.createDistMarkersPlugin === 'function' ? [window.createDistMarkersPlugin(markers)] : [];
+        const pluginsArr = [];
+        if (typeof window.createThresholdXZonePlugin === 'function') {
+          pluginsArr.push(window.createThresholdXZonePlugin({
+            bins,
+            thresholdValue: thresholdCap,
+            higherIsBetter: true,
+            ribbonHeight: 8,
+          }));
+        }
+        if (typeof window.createDistMarkersPlugin === 'function') {
+          pluginsArr.push(window.createDistMarkersPlugin(markers));
+        }
         checkChartInstances[c.id] = new Chart(ctx, {
           type: 'bar',
           data: {
@@ -551,8 +574,8 @@ function renderChecklist(items, fullData) {
             datasets: [{
               label: '同業家數',
               data: bins.map(b => b.count),
-              backgroundColor: bins.map(b => b.has_company ? (isLarge ? 'rgba(249,115,22,0.9)' : 'rgba(239,68,68,0.85)') : 'rgba(249,115,22,0.26)'),
-              borderColor: bins.map(b => b.has_company ? '#fb923c' : 'rgba(249,115,22,0.5)'),
+              backgroundColor: bins.map(b => b.has_company ? 'rgba(249,115,22,0.90)' : 'rgba(148,163,184,0.28)'),
+              borderColor: bins.map(b => b.has_company ? '#fb923c' : 'rgba(148,163,184,0.48)'),
               borderWidth: 1,
               borderRadius: 3
             }]
@@ -576,32 +599,65 @@ function renderChecklist(items, fullData) {
             },
             scales: {
               y: { beginAtZero: true, grid: { color: 'rgba(255,255,255,0.04)' }, ticks: { color: '#71717a', font: { size: 9 }, precision: 0 } },
-              x: { grid: { display: false }, ticks: { color: '#71717a', font: { size: 8.5 }, maxRotation: 20, minRotation: 0 } }
+              x: { grid: { display: false }, ticks: { color: '#71717a', font: { size: 8.5 }, maxRotation: 20, minRotation: 0, padding: 12 } }
             }
           }
         });
       } else if (c.id === 2) {
+        const revs = d.revenues || [0];
+        const ops = d.op_profits || [0];
+        const yoys = d.rev_yoys || [0];
+        const minL = Math.min(0, ...revs.map(v => Number(v) || 0), ...ops.map(v => Number(v) || 0));
+        const maxL = Math.max(1, ...revs.map(v => Number(v) || 0), ...ops.map(v => Number(v) || 0));
+        const validYoys = yoys.filter(v => v != null && Number.isFinite(Number(v))).map(Number);
+        const minR = Math.min(0, ...validYoys);
+        const maxR = Math.max(10, ...validYoys);
+        const hasNeg = minL < 0 || minR < 0;
+        const negRatio = hasNeg ? Math.max(Math.abs(minL) / maxL, Math.abs(minR) / maxR) * 1.12 : 0;
+        const c2Statuses = lbs.map((_, i) => {
+          const opV = Number(ops[i]);
+          const yoyV = yoys[i];
+          if (!Number.isFinite(opV)) return null;
+          if (yoyV == null || !Number.isFinite(Number(yoyV))) return opV > 0;
+          return opV > 0 && Number(yoyV) > 0;
+        });
+        const c2Plugins = typeof window.createThresholdYZonePlugin === 'function'
+          ? [window.createThresholdYZonePlugin({ thresholdValue: 0, higherIsBetter: true, yAxisID: 'y', statuses: c2Statuses, ribbonHeight: 8 })]
+          : [];
         checkChartInstances[c.id] = new Chart(ctx, {
           data: {
             labels: lbs,
             datasets: [
-              { type: 'bar', label: '營收 (億)', data: d.revenues || [0], backgroundColor: 'rgba(249,115,22,0.75)', borderRadius: 3, yAxisID: 'y' },
-              { type: 'bar', label: '營業利益 (億)', data: d.op_profits || [0], backgroundColor: 'rgba(34,197,94,0.85)', borderRadius: 3, yAxisID: 'y' },
-              { type: 'line', label: '營收 YoY (%)', data: d.rev_yoys || [0], borderColor: '#f4f4f5', borderWidth: 2, tension: 0.3, pointRadius: 2.5, yAxisID: 'y1' }
+              { type: 'bar', label: '營收 (億)', data: revs, backgroundColor: 'rgba(249,115,22,0.78)', borderRadius: 3, yAxisID: 'y' },
+              { type: 'bar', label: '營業利益 (億)', data: ops, backgroundColor: 'rgba(56,189,248,0.85)', borderRadius: 3, yAxisID: 'y' },
+              { type: 'line', label: '營收 YoY (%)', data: yoys, borderColor: '#c084fc', backgroundColor: '#c084fc', borderWidth: 2, tension: 0.3, pointRadius: 2.5, yAxisID: 'y1' }
             ]
           },
+          plugins: c2Plugins,
           options: {
             responsive: true,
             maintainAspectRatio: false,
             layout: { padding: { left: 0, right: 0, top: 0, bottom: 0 } },
             plugins: {
-              legend: { position: 'top', labels: { boxWidth: 8, font: { size: 9 }, color: '#a1a1aa' } },
+              legend: { position: 'top', labels: { boxWidth: 8, font: { size: 9 }, color: '#d4d4d8' } },
               tooltip: { callbacks: { label: (cx) => `${cx.dataset.label}: ${cx.raw != null ? Number(cx.raw).toFixed(1) : '—'}` } }
             },
             scales: {
-              y: { position: 'left', grid: { color: 'rgba(255,255,255,0.04)' }, ticks: { color: '#71717a', font: { size: 9 } } },
-              y1: { position: 'right', grid: { display: false }, ticks: { color: '#a1a1aa', font: { size: 9 }, callback: v => `${v}%` } },
-              x: { grid: { display: false }, ticks: { color: '#71717a', font: { size: 9 } } }
+              y: {
+                position: 'left',
+                min: hasNeg ? -maxL * negRatio : 0,
+                max: hasNeg ? maxL * 1.12 : undefined,
+                grid: { color: 'rgba(255,255,255,0.04)' },
+                ticks: { color: '#71717a', font: { size: 9 } }
+              },
+              y1: {
+                position: 'right',
+                min: hasNeg ? -maxR * negRatio : 0,
+                max: hasNeg ? maxR * 1.12 : undefined,
+                grid: { display: false },
+                ticks: { color: '#a1a1aa', font: { size: 9 }, callback: v => `${Number(v).toFixed(0)}%` }
+              },
+              x: { grid: { display: false }, ticks: { color: '#71717a', font: { size: 9 }, padding: 12 } }
             }
           }
         });
@@ -609,6 +665,10 @@ function renderChecklist(items, fullData) {
       } else if (c.id === 3) {
         const cfos = d.cfo_values || [0];
         const fcfs = d.fcf_values || [0];
+        const c3Statuses = lbs.map((_, i) => Number(cfos[i]) > 0 && Number(fcfs[i]) > 0);
+        const c3Plugins = typeof window.createThresholdYZonePlugin === 'function'
+          ? [window.createThresholdYZonePlugin({ thresholdValue: 0, higherIsBetter: true, yAxisID: 'y', statuses: c3Statuses, ribbonHeight: 8 })]
+          : [];
         checkChartInstances[c.id] = new Chart(ctx, {
           data: {
             labels: lbs,
@@ -617,70 +677,86 @@ function renderChecklist(items, fullData) {
                 type: 'bar',
                 label: 'CFO (億)',
                 data: cfos,
-                backgroundColor: cfos.map(v => v >= 0 ? 'rgba(34,197,94,0.85)' : 'rgba(239,68,68,0.85)'),
+                backgroundColor: 'rgba(56,189,248,0.85)',
                 borderRadius: 4
               },
               {
                 type: 'bar',
                 label: 'FCF (億)',
                 data: fcfs,
-                backgroundColor: fcfs.map(v => v >= 0 ? 'rgba(249,115,22,0.82)' : 'rgba(244,63,94,0.75)'),
+                backgroundColor: 'rgba(249,115,22,0.84)',
                 borderRadius: 4
               },
               {
                 type: 'line',
                 label: '稅後淨利 (億)',
                 data: d.net_incomes || [0],
-                borderColor: '#f4f4f5',
+                borderColor: '#cbd5e1',
+                backgroundColor: '#cbd5e1',
                 borderWidth: 2,
-                borderDash: [3, 3],
+                borderDash: [4, 3],
                 pointRadius: 2.5
               }
             ]
           },
+          plugins: c3Plugins,
           options: {
             responsive: true,
             maintainAspectRatio: false,
             layout: { padding: { left: 0, right: 0, top: 0, bottom: 0 } },
             plugins: {
-              legend: { position: 'top', labels: { boxWidth: 8, font: { size: 9 }, color: '#a1a1aa' } },
+              legend: { position: 'top', labels: { boxWidth: 8, font: { size: 9 }, color: '#d4d4d8' } },
               tooltip: { callbacks: { label: (cx) => `${cx.dataset.label}: ${cx.raw != null ? Number(cx.raw).toFixed(1) + ' 億' : '—'}` } }
             },
             scales: {
               y: { grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: '#71717a', font: { size: 9 }, callback: v => `${v}億` } },
-              x: { grid: { display: false }, ticks: { color: '#71717a', font: { size: 9 } } }
+              x: { grid: { display: false }, ticks: { color: '#71717a', font: { size: 9 }, padding: 12 } }
             }
           }
         });
 
       } else if (c.id === 4) {
+        const cfoRatios = d.ratios || [100];
+        const c4Statuses = lbs.map((_, i) => Number(cfoRatios[i]) >= 50);
+        const c4Plugins = typeof window.createThresholdYZonePlugin === 'function'
+          ? [window.createThresholdYZonePlugin({ thresholdValue: 50, higherIsBetter: true, yAxisID: 'y', statuses: c4Statuses, ribbonHeight: 8 })]
+          : [];
         checkChartInstances[c.id] = new Chart(ctx, {
           type: 'line',
           data: {
             labels: lbs,
             datasets: [
-              { label: 'CFO / NI (%)', data: d.ratios || [100], borderColor: '#22c55e', backgroundColor: 'rgba(34,197,94,0.12)', fill: true, tension: 0.3, pointRadius: 3, borderWidth: 2 },
-              { label: 'FCF / NI (%)', data: d.fcf_ratios || [60], borderColor: '#f97316', backgroundColor: 'rgba(249,115,22,0.1)', fill: false, tension: 0.3, pointRadius: 2.5, borderWidth: 2 },
-              { label: '50% 門檻', data: lbs.map(() => 50), borderColor: '#71717a', borderDash: [4, 4], pointRadius: 0, borderWidth: 1.2 }
+              { label: 'CFO / NI (%)', data: cfoRatios, borderColor: '#38bdf8', backgroundColor: '#38bdf8', fill: false, tension: 0.3, pointRadius: 3, borderWidth: 2 },
+              { label: 'FCF / NI (%)', data: d.fcf_ratios || [60], borderColor: '#f97316', backgroundColor: '#f97316', fill: false, tension: 0.3, pointRadius: 2.5, borderWidth: 2 }
             ]
           },
+          plugins: c4Plugins,
           options: {
             responsive: true,
             maintainAspectRatio: false,
             layout: { padding: { left: 0, right: 0, top: 0, bottom: 0 } },
             plugins: {
-              legend: { position: 'top', labels: { boxWidth: 8, font: { size: 9 }, color: '#a1a1aa' } },
+              legend: { position: 'top', labels: { boxWidth: 8, font: { size: 9 }, color: '#d4d4d8' } },
               tooltip: { callbacks: { label: (cx) => `${cx.dataset.label}: ${Number(cx.raw).toFixed(1)}%` } }
             },
             scales: {
-              y: { grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: '#71717a', font: { size: 9 }, callback: v => `${v}%` } },
-              x: { grid: { display: false }, ticks: { color: '#71717a', font: { size: 9 } } }
+              y: {
+                suggestedMin: 0,
+                suggestedMax: 100,
+                grid: { color: 'rgba(255,255,255,0.05)' },
+                ticks: { color: '#71717a', font: { size: 9 }, callback: v => `${v}%` }
+              },
+              x: { grid: { display: false }, ticks: { color: '#71717a', font: { size: 9 }, padding: 12 } }
             }
           }
         });
 
       } else if (c.id === 6) {
         const gaps = d.gaps || [0];
+        const c6Statuses = lbs.map((_, i) => Number(gaps[i]) <= 0);
+        const c6Plugins = typeof window.createThresholdYZonePlugin === 'function'
+          ? [window.createThresholdYZonePlugin({ thresholdValue: 0, higherIsBetter: false, yAxisID: 'y', statuses: c6Statuses, ribbonHeight: 8 })]
+          : [];
         checkChartInstances[c.id] = new Chart(ctx, {
           data: {
             labels: lbs,
@@ -689,7 +765,7 @@ function renderChecklist(items, fullData) {
                 type: 'bar',
                 label: 'GAP = NI - CFO (億)',
                 data: gaps,
-                backgroundColor: gaps.map(v => v <= 0 ? 'rgba(34,197,94,0.78)' : 'rgba(239,68,68,0.82)'),
+                backgroundColor: 'rgba(148,163,184,0.68)',
                 borderRadius: 4
               },
               {
@@ -697,31 +773,34 @@ function renderChecklist(items, fullData) {
                 label: '稅後淨利 NI (億)',
                 data: d.net_incomes || [0],
                 borderColor: '#f97316',
-                borderWidth: 1.8,
+                backgroundColor: '#f97316',
+                borderWidth: 2,
                 pointRadius: 2
               },
               {
                 type: 'line',
                 label: '營業現金流 CFO (億)',
                 data: d.cfos || [0],
-                borderColor: '#a1a1aa',
-                borderDash: [3, 3],
-                borderWidth: 1.8,
+                borderColor: '#c084fc',
+                backgroundColor: '#c084fc',
+                borderDash: [4, 3],
+                borderWidth: 2,
                 pointRadius: 2
               }
             ]
           },
+          plugins: c6Plugins,
           options: {
             responsive: true,
             maintainAspectRatio: false,
             layout: { padding: { left: 0, right: 0, top: 0, bottom: 0 } },
             plugins: {
-              legend: { position: 'top', labels: { boxWidth: 8, font: { size: 9 }, color: '#a1a1aa' } },
+              legend: { position: 'top', labels: { boxWidth: 8, font: { size: 9 }, color: '#d4d4d8' } },
               tooltip: { callbacks: { label: (cx) => `${cx.dataset.label}: ${Number(cx.raw).toFixed(2)} 億` } }
             },
             scales: {
               y: { grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: '#71717a', font: { size: 9 }, callback: v => `${v}億` } },
-              x: { grid: { display: false }, ticks: { color: '#71717a', font: { size: 9 } } }
+              x: { grid: { display: false }, ticks: { color: '#71717a', font: { size: 9 }, padding: 12 } }
             }
           }
         });
@@ -737,7 +816,7 @@ function renderChecklist(items, fullData) {
             labels: lbs,
             datasets: [
               { label: '本企業 CCC', data: cccArr, borderColor: '#f97316', backgroundColor: 'rgba(249,115,22,0.14)', fill: true, tension: 0.3, pointRadius: 3.5, borderWidth: 2 },
-              { label: `中位 (${medCcc.toFixed(0)}天${sparseTag})`, data: lbs.map(() => medCcc), borderColor: '#f4f4f5', borderDash: [4, 4], pointRadius: 0, borderWidth: 1.5 },
+              { label: `中位 (${medCcc.toFixed(0)}天${sparseTag})`, data: lbs.map(() => medCcc), borderColor: '#c084fc', borderDash: [4, 4], pointRadius: 0, borderWidth: 1.5 },
               { label: `平均 (${meanCcc.toFixed(0)}天)`, data: lbs.map(() => meanCcc), borderColor: '#38bdf8', borderDash: [2, 3], pointRadius: 0, borderWidth: 1.4 }
             ]
           },
