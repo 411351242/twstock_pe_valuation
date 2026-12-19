@@ -2255,8 +2255,31 @@ export type SyncMode = 'light' | 'full';
  * - `full`（完整市場同步）：並行同步基本資料、日行情、月營收、全產業季損益與季資負表、股利政策及年度價格。
  * 僅於關鍵行情同步成功且無重大錯誤時才推進排程與完成時間戳，避免部分失敗導致跳過補抓。
  */
-export async function syncTwseData(requestedMode: SyncMode = 'full'): Promise<Record<string, unknown>> {
-  if (store.isSyncing) return store.getDbStatus();
+let activeSyncPromise: Promise<Record<string, unknown>> | null = null;
+let activeSyncMode: SyncMode | null = null;
+
+export async function syncTwseData(
+  requestedMode: SyncMode = 'full',
+  opts: { waitForExisting?: boolean } = {}
+): Promise<Record<string, unknown>> {
+  if (activeSyncPromise) {
+    if (!opts.waitForExisting) {
+      const busyStatus = store.getDbStatus();
+      busyStatus.already_syncing = true;
+      busyStatus.skipped = true;
+      busyStatus.sync_mode = activeSyncMode;
+      busyStatus.critical_quote_ok = false;
+      busyStatus.errors = [`已有 ${activeSyncMode === 'light' ? '輕量行情' : '完整市場'} 同步執行中，本次請求已略過`];
+      return busyStatus;
+    }
+
+    const prevMode = activeSyncMode;
+    const prevResult = await activeSyncPromise;
+    // If caller needs full sync and the finished task was only light, continue to run full sync below.
+    if (!(requestedMode === 'full' && prevMode === 'light')) {
+      return { ...prevResult, waited_for_existing: true };
+    }
+  }
 
   // Upgrade to full sync automatically if cold-started with empty core datasets
   const effectiveMode: SyncMode =
@@ -2265,7 +2288,12 @@ export async function syncTwseData(requestedMode: SyncMode = 'full'): Promise<Re
       : requestedMode;
 
   store.isSyncing = true;
+  activeSyncMode = effectiveMode;
   store.lastSyncError = null;
+  let resolveRun!: (v: Record<string, unknown>) => void;
+  activeSyncPromise = new Promise<Record<string, unknown>>((resolve) => {
+    resolveRun = resolve;
+  });
   const nowTs = new Date().toISOString().slice(0, 19).replace('T', ' ');
   const syncErrors: string[] = [];
   let criticalQuoteOk = false;
@@ -2663,6 +2691,7 @@ export async function syncTwseData(requestedMode: SyncMode = 'full'): Promise<Re
     store.lastSyncError = (e as Error).message;
   } finally {
     store.isSyncing = false;
+    activeSyncMode = null;
   }
 
   const status = store.getDbStatus();
@@ -2673,9 +2702,13 @@ export async function syncTwseData(requestedMode: SyncMode = 'full'): Promise<Re
   if (store.lastSyncError) {
     status.last_sync_error = store.lastSyncError;
   }
+  resolveRun(status);
+  activeSyncPromise = null;
   return status;
 }
 
-export async function syncAllTwseData(): Promise<Record<string, unknown>> {
-  return syncTwseData('full');
+export async function syncAllTwseData(
+  opts: { waitForExisting?: boolean } = {}
+): Promise<Record<string, unknown>> {
+  return syncTwseData('full', opts);
 }

@@ -36,6 +36,7 @@ import {
 import { getShareholdingData } from './src/shareholding.js';
 import {
   getCrawlerStatus,
+  isBatchMopsCrawlerRunning,
   startBatchMopsCrawler,
   stopBatchMopsCrawler,
   syncSingleStockAllData,
@@ -454,9 +455,12 @@ export function createApp(): Express {
 
   app.all('/api/scan/start', async (req: Request, res: Response) => {
     const filters = parseScanFilterQuery(req.query as Record<string, any>);
+    if (isBatchMopsCrawlerRunning()) {
+      return err(res, '完整同步＋補齊財報執行中，請待完成後再啟動市場掃描', 409);
+    }
     if (!filters.force && !isScannerRunning()) {
       const cached = getCachedScanBucket(Boolean(filters.include_pb));
-      if (cached && cached.missing_count === 0) {
+      if (cached && cached.missing_count === 0 && cached.data_version === store.dataVersion) {
         await runFullMarketScan(filters);
         return ok(res, getScanStatus(filters));
       }
@@ -474,6 +478,9 @@ export function createApp(): Express {
   });
 
   app.get('/api/scan/full', async (req: Request, res: Response) => {
+    if (isBatchMopsCrawlerRunning()) {
+      return err(res, '完整同步＋補齊財報執行中，請待完成後再啟動市場掃描', 409);
+    }
     const filters = parseScanFilterQuery(req.query as Record<string, any>);
     const data = await runFullMarketScan(filters);
     if (data.aborted) {
@@ -554,12 +561,16 @@ export function createApp(): Express {
       }
     }
 
-    const started = startBatchMopsCrawler({
+    const startRes = startBatchMopsCrawler({
       stock_ids: validatedIds,
       sync_twse_first: payload.sync_twse_first !== false,
+      auto_scan_after_sync: Boolean(payload.auto_scan_after_sync),
+      include_pb: Boolean(payload.include_pb),
     });
-    if (!started) return err(res, '全市場自動更新已在執行中，請勿重複啟動', 400);
-    return ok(res, { message: '全市場一鍵全自動更新已成功在背景啟動' });
+    if (!startRes.started) {
+      return err(res, startRes.message || '目前無法啟動完整同步，請稍後再試', 409);
+    }
+    return ok(res, { message: '完整同步＋補齊財報已在背景啟動' });
   });
 
   app.get('/api/market/sync/status', (_req: Request, res: Response) => {

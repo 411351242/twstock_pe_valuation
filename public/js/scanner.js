@@ -92,6 +92,18 @@ async function loadCachedScanIfAvailable() {
     if (resp.ok && json.data && !json.data.is_scanning && !json.data.aborted && (json.data.completed_at || json.data.results?.length > 0)) {
       renderScanResultsPanel(json.data);
     }
+    if (resp.ok && json.data) {
+      const btnStart = document.getElementById('btn-scan-start');
+      const btnText = document.getElementById('scan-btn-text');
+      if (btnStart && btnText && !json.data.is_scanning) {
+        if (json.data.mops_sync_running) {
+          btnStart.disabled = true;
+          btnText.textContent = '完整同步中（已暫鎖）';
+        } else {
+          btnStart.disabled = false;
+        }
+      }
+    }
   } catch (err) {
     console.warn('載入快取掃描結果略過', err);
   }
@@ -213,7 +225,13 @@ function renderScanResultsPanel(data) {
   if (badgeEl) {
     const parts = [];
     if (data.benchmark_date) parts.push(`基準日 ${data.benchmark_date}`);
-    parts.push(data.read_only_published ? '唯讀發布' : (data.cache_hit ? '快取' : '即時'));
+    if (data.read_only_published) {
+      parts.push('唯讀發布');
+    } else if (data.cache_stale) {
+      parts.push('資料已更新 · 建議重新掃描');
+    } else {
+      parts.push(data.cache_hit ? '快取' : '即時');
+    }
     if (typeof data.missing_count === 'number' && data.missing_count > 0) {
       parts.push(`缺漏 ${data.missing_count}`);
     }
@@ -357,6 +375,14 @@ async function runScan(mode, force = false) {
     const startJson = await startResp.json();
 
     if (!startResp.ok || startJson.error) {
+      if (startResp.status === 409) {
+        progressCard.classList.add('hidden');
+        showAlert(startJson.error || '完整同步執行中，請稍候再掃描', 'warning');
+        btnStart.disabled = false;
+        btnText.textContent = '開始掃描';
+        btnIcon.textContent = '';
+        return;
+      }
       if (startJson.data?.aborted) {
         abortScanUi(startJson.data);
         return;
@@ -517,11 +543,18 @@ async function triggerSchedulerNow() {
     if (typeof runAutoValuation === 'function' && document.getElementById('input-stock-id')?.value?.trim()) {
       await runAutoValuation();
     }
+    const trig = json.data?.trigger;
     const qDate = json.data?.last_quote_date;
     const formattedDate = qDate && String(qDate).length === 8
       ? `${qDate.slice(0, 4)}-${qDate.slice(4, 6)}-${qDate.slice(6, 8)}`
       : '';
-    showAlert(formattedDate ? `最新收盤行情已同步（${formattedDate}）` : '最新市場數據已同步', 'success');
+    if (trig && trig.reason === 'already_syncing') {
+      showAlert('目前已有同步任務執行中，請稍候再試', 'warning');
+    } else if (trig && trig.triggered && trig.critical_quote_ok === false) {
+      showAlert('行情同步未成功（請檢查網路或稍後重試）', 'warning');
+    } else {
+      showAlert(formattedDate ? `最新收盤行情已同步（${formattedDate}）` : '最新市場數據已同步', 'success');
+    }
   } catch (e) {
     showAlert(`同步失敗：${e.message}`, 'error');
   } finally {
@@ -613,17 +646,30 @@ async function startMasterMarketSync() {
   if (btnStart) btnStart.disabled = true;
   if (btnStop) btnStop.disabled = false;
 
+  const autoScan = Boolean(document.getElementById('chk-sync-auto-scan')?.checked);
+  const includePb = Boolean(document.getElementById('scan-include-pb')?.checked);
+
   try {
     const resp = await fetch(`${API}/market/sync/start`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sync_twse_first: true })
+      body: JSON.stringify({
+        sync_twse_first: true,
+        auto_scan_after_sync: autoScan,
+        include_pb: includePb,
+      })
     });
     const json = await resp.json();
     if (!resp.ok || json.error) {
+      if (resp.status === 409) {
+        showAlert(json.error || '目前無法啟動完整同步，請稍候再試', 'warning');
+        if (btnStart) btnStart.disabled = false;
+        if (btnStop) btnStop.disabled = true;
+        return;
+      }
       throw new Error(json.error || '啟動市場更新失敗');
     }
-    showAlert('已啟動市場背景同步', 'success');
+    showAlert(autoScan ? '已啟動完整同步（完成後自動重算市場掃描）' : '已啟動完整同步＋補齊財報', 'success');
     if (!_masterSyncPollInterval) {
       _masterSyncPollInterval = setInterval(pollMasterSyncStatus, 1000);
     }
@@ -689,14 +735,37 @@ async function pollMasterSyncStatus() {
       }
 
       if (d.is_running) {
-        if (btnStart) btnStart.disabled = true;
-        if (btnStop) btnStop.disabled = false;
+        if (btnStart) {
+          btnStart.disabled = true;
+          btnStart.textContent = d.auto_scan_status === 'running' ? '自動掃描中...' : '同步中...';
+        }
+        if (btnStop) btnStop.disabled = d.auto_scan_status === 'running';
         if (!_masterSyncPollInterval) {
           _masterSyncPollInterval = setInterval(pollMasterSyncStatus, 1000);
         }
-      } else {
-        if (btnStart) btnStart.disabled = false;
+      } else if (d.scanner_running) {
+        if (btnStart) {
+          btnStart.disabled = true;
+          btnStart.textContent = '市場掃描中（已暫鎖）';
+        }
         if (btnStop) btnStop.disabled = true;
+      } else {
+        if (btnStart) {
+          btnStart.disabled = false;
+          btnStart.textContent = '完整同步＋補齊財報';
+        }
+        if (btnStop) btnStop.disabled = true;
+      }
+      const btnScan = document.getElementById('btn-scan-start');
+      const scanText = document.getElementById('scan-btn-text');
+      if (btnScan && scanText) {
+        if (d.is_running && d.auto_scan_status !== 'running') {
+          btnScan.disabled = true;
+          scanText.textContent = '完整同步中（已暫鎖）';
+        } else if (!d.is_running && !d.scanner_running && scanText.textContent === '完整同步中（已暫鎖）') {
+          btnScan.disabled = false;
+          scanText.textContent = '開始掃描';
+        }
       }
     }
   } catch (e) {

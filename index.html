@@ -852,7 +852,7 @@
               <input type="checkbox" id="chk-scheduler-enabled" onchange="toggleAutoScheduler(this.checked)" checked />
               <span>啟用自動同步</span>
             </label>
-            <button type="button" class="btn-secondary btn-compact" id="btn-scheduler-run-now" onclick="triggerSchedulerNow()">同步行情</button>
+            <button type="button" class="btn-secondary btn-compact" id="btn-scheduler-run-now" onclick="triggerSchedulerNow()">立即同步今日行情</button>
           </div>
         </div>
 
@@ -889,9 +889,14 @@
         </div>
 
         <div class="modal-controls-row">
-          <span class="card-meta">執行紀錄</span>
           <div class="card-actions-inline">
-            <button type="button" class="btn-primary btn-compact" id="btn-start-mops-batch" onclick="startMasterMarketSync()">市場同步</button>
+            <label class="checkbox-label checkbox-pill">
+              <input type="checkbox" id="chk-sync-auto-scan" checked />
+              <span>完成後自動重算市場掃描</span>
+            </label>
+          </div>
+          <div class="card-actions-inline">
+            <button type="button" class="btn-primary btn-compact" id="btn-start-mops-batch" onclick="startMasterMarketSync()">完整同步＋補齊財報</button>
             <button type="button" class="btn-danger btn-compact" id="btn-stop-mops-batch" onclick="stopMasterMarketSync()" disabled>停止</button>
           </div>
         </div>
@@ -928,7 +933,7 @@
   <script src="./public/js/shareholding.js?v=20261219a"></script>
   <script src="./public/js/financials.js?v=20261219i"></script>
   <script src="./public/js/valuation.js?v=20261219j"></script>
-  <script src="./public/js/scanner.js?v=20261219a"></script>
+  <script src="./public/js/scanner.js?v=20261219j"></script>
   <script src="./public/js/watchlist.js?v=20261219a"></script>
 </body>
 

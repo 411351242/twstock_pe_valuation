@@ -558,4 +558,49 @@ test('executeStrictMarketScan retries with backoff up to 3 attempts and aborts/r
   assert.equal(writeCalls, 0);
 });
 
+test('executeStrictMarketScan invalidates same-day cache when dataVersion increments', async () => {
+  const mem = new Map<string, ScanCacheBucket>();
+  const targets = makeTargets(2);
+  let evaluated = 0;
+  let version = 1;
+
+  const makeDeps = () => ({
+    getTargets: () => targets,
+    getBenchmarkDate: () => '20261218',
+    getPrevBenchmarkDate: () => null,
+    setLastBenchmarkDate: () => {},
+    isStockComplete: () => true,
+    evaluateStock: ({ stock_id }: { stock_id: string }) => {
+      evaluated += 1;
+      return makeMockEvalResult(stock_id, 2.0 + version * 0.1);
+    },
+    readCache: (key: string) => mem.get(key) ?? null,
+    writeCache: (b: ScanCacheBucket) => {
+      mem.set(b.cache_key, b);
+    },
+    nowMs: () => Date.parse('2026-12-18T10:00:00Z'),
+    sleepMs: async () => {},
+    dataVersion: version,
+  });
+
+  const run1 = await executeStrictMarketScan({ rr_threshold: 1.5 }, makeDeps());
+  assert.equal(run1.cache_hit, false);
+  assert.equal(evaluated, 2);
+
+  // Same version -> cache hit
+  evaluated = 0;
+  const run2 = await executeStrictMarketScan({ rr_threshold: 1.5 }, makeDeps());
+  assert.equal(run2.cache_hit, true);
+  assert.equal(evaluated, 0);
+
+  // New dataVersion (e.g. after sync updated MOPS or quotes) -> auto invalidate & recompute
+  version = 2;
+  evaluated = 0;
+  const run3 = await executeStrictMarketScan({ rr_threshold: 1.5 }, makeDeps());
+  assert.equal(run3.cache_hit, false);
+  assert.equal(run3.data_version, 2);
+  assert.equal(evaluated, 2);
+});
+
+
 

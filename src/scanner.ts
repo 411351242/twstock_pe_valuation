@@ -1,5 +1,6 @@
 import { ensureComprehensiveFinancialHistory, resolveDesiredHistoryDepth } from './financialHistoryFetcher.js';
 import { hasFreshLatestMopsQuarter } from './mopsFetcher.js';
+import { isMopsBatchRunning, setScannerWorkflowRunning } from './syncCoordinator.js';
 import { getCompanyList, store } from './store.js';
 import { RR_THRESHOLD, peValuation } from './valuationEngine.js';
 
@@ -32,6 +33,7 @@ export type ScanErrorCode =
   | 'MISSING_THRESHOLD_EXCEEDED'
   | 'DB_FAILURE_LIMIT'
   | 'BATCH_TIMEOUT'
+  | 'SYNC_IN_PROGRESS'
   | 'INTERNAL_ERROR';
 
 export interface ScanFilterOptions {
@@ -708,6 +710,7 @@ export function getScanStatus(filterOpts?: ScanFilterOptions): ScanState {
   ) {
     const cached = getCachedScanBucket(includePb);
     if (cached && cached.missing_count === 0) {
+      const isStaleVersion = cached.data_version !== store.dataVersion;
       const filtered = filterAndSortScanResults(cached.all_evaluated, filterOpts);
       return {
         ...scanState,
@@ -724,33 +727,43 @@ export function getScanStatus(filterOpts?: ScanFilterOptions): ScanState {
         backfilled_count: cached.backfilled_count,
         missing_count: cached.missing_count,
         missing_ratio: cached.missing_ratio,
-        cache_hit: true,
+        cache_hit: !isStaleVersion,
+        cache_stale: isStaleVersion,
+        mops_sync_running: isMopsBatchRunning(),
         data_version: cached.data_version,
         include_pb: cached.include_pb,
         duration_ms: 0,
         step: 4,
-        status_text: `快取 · 基準日 ${cached.benchmark_date_iso}`,
+        status_text: isStaleVersion
+          ? `資料已更新，建議重掃 · 舊基準日 ${cached.benchmark_date_iso}`
+          : `快取 · 基準日 ${cached.benchmark_date_iso}`,
         completed_at: cached.computed_at,
         results: filtered,
-      };
+      } as ScanState & { cache_stale?: boolean; mops_sync_running?: boolean };
     }
   }
 
   if (filterOpts && !scanState.is_scanning && !scanState.aborted && scanState.results.length > 0) {
     const cached = getCachedScanBucket(includePb);
+    const isStaleVersion = Boolean(cached && cached.data_version !== store.dataVersion);
     const sourceRows = cached ? cached.all_evaluated : scanState.results;
     const filtered = filterAndSortScanResults(sourceRows, filterOpts);
     return {
       ...scanState,
+      cache_stale: isStaleVersion,
+      mops_sync_running: isMopsBatchRunning(),
       passed_count: filtered.length,
       results: filtered,
-    };
+    } as ScanState & { cache_stale?: boolean; mops_sync_running?: boolean };
   }
 
+  const cachedForFlag = getCachedScanBucket(includePb);
   return {
     ...scanState,
+    cache_stale: Boolean(cachedForFlag && cachedForFlag.data_version !== store.dataVersion),
+    mops_sync_running: isMopsBatchRunning(),
     results: [...scanState.results],
-  };
+  } as ScanState & { cache_stale?: boolean; mops_sync_running?: boolean };
 }
 
 export function isScannerRunning(): boolean {
@@ -907,7 +920,14 @@ export async function executeStrictMarketScan(
   const totalCount = targets.length;
   const cachedMissingIds = existingCache ? new Set(existingCache.missing_ids) : new Set<string>();
 
-  if (existingCache && cachedMissingIds.size === 0 && existingCache.total_scanned === totalCount) {
+  const cacheVersionMatches = existingCache ? existingCache.data_version === dataVersion : false;
+
+  if (
+    existingCache &&
+    cacheVersionMatches &&
+    cachedMissingIds.size === 0 &&
+    existingCache.total_scanned === totalCount
+  ) {
     const filtered = filterAndSortScanResults(existingCache.all_evaluated, {
       ...opts,
       rr_threshold: rrThreshold,
@@ -1007,6 +1027,7 @@ export async function executeStrictMarketScan(
   for (const item of targets) {
     const canReuse =
       Boolean(existingCache) &&
+      cacheVersionMatches &&
       !force &&
       !cachedMissingIds.has(item.stock_id) &&
       existingRowMap.has(item.stock_id) &&
@@ -1351,7 +1372,14 @@ export async function runFullMarketScan(
     return { ...res, total_passed: filtered.length, results: filtered };
   }
 
-  const task = executeStrictMarketScan(opts);
+  const task = (async () => {
+    setScannerWorkflowRunning(true);
+    try {
+      return await executeStrictMarketScan(opts);
+    } finally {
+      setScannerWorkflowRunning(false);
+    }
+  })();
   inFlightScans.set(flightKey, task);
   try {
     return await task;
