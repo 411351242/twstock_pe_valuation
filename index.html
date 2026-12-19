@@ -17,7 +17,7 @@
       document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"><\/script>');
     }
   </script>
-  <link rel="stylesheet" href="./public/styles.css?v=20261219j" />
+  <link rel="stylesheet" href="./public/styles.css?v=20261219m" />
 </head>
 
 <body>
@@ -328,6 +328,65 @@
           </div>
         </div>
 
+        <!-- 槓桿程度公式拆解（鏡像杜邦三因子結構，自檢核 #6 獨立升格） -->
+        <div class="card" id="card-leverage-breakdown">
+          <div class="card-title card-title-between">
+            <span>槓桿程度公式拆解（對照同業）</span>
+            <span id="lv-driver-badge" class="card-meta">4Q vs 前4Q</span>
+          </div>
+
+          <div class="dupont-multi-tier">
+            <div class="dupont-level-card leverage-level-card">
+              <div class="dupont-tier-node dupont-top-node">
+                <div class="node-tag">DTL 總槓桿 <span class="node-formula">= DOL × DFL · ΔEBT% / Δ營收%</span></div>
+                <div class="node-val-row">
+                  <span class="node-val dupont-roe-val" id="lv-dtl">—</span>
+                  <span class="node-peer" id="lv-peer-dtl">同業中位 —</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="dupont-nodes-row">
+              <div class="dupont-tier-node">
+                <div class="node-tag">DOL 營運槓桿 <span class="node-formula">ΔEBIT% / Δ營收%</span></div>
+                <div class="node-val" id="lv-dol">—</div>
+                <div class="node-peer" id="lv-peer-dol">同業中位 —</div>
+              </div>
+              <span class="dupont-op-badge">×</span>
+              <div class="dupont-tier-node">
+                <div class="node-tag">DFL 財務槓桿 <span class="node-formula">ΔEBT% / ΔEBIT%</span></div>
+                <div class="node-val" id="lv-dfl">—</div>
+                <div class="node-peer" id="lv-peer-dfl">同業中位 —</div>
+              </div>
+            </div>
+
+            <div class="leverage-changes-grid">
+              <div class="dupont-tier-node">
+                <div class="node-tag">Δ營收 <span class="node-formula">4Q vs 前4Q</span></div>
+                <div class="node-val" id="lv-drev">—</div>
+                <div class="node-peer" id="lv-rev-pct">—</div>
+              </div>
+              <div class="dupont-tier-node">
+                <div class="node-tag">ΔEBIT <span class="node-formula">營業利益變動</span></div>
+                <div class="node-val" id="lv-debit">—</div>
+                <div class="node-peer" id="lv-ebit-pct">—</div>
+              </div>
+              <div class="dupont-tier-node">
+                <div class="node-tag">ΔEBT <span class="node-formula">稅前淨利變動</span></div>
+                <div class="node-val" id="lv-debt">—</div>
+                <div class="node-peer" id="lv-ebt-pct">—</div>
+              </div>
+              <div class="dupont-tier-node">
+                <div class="node-tag">主導放大來源 <span class="node-formula">DOL vs DFL</span></div>
+                <div class="node-val lv-driver-val" id="lv-driver">—</div>
+                <div class="node-peer" id="lv-driver-sub">—</div>
+              </div>
+            </div>
+
+            <div class="dupont-compare-note" id="lv-compare-summary"></div>
+          </div>
+        </div>
+
         <!-- 同業基準對照（純同業分布區間與位階，含門檻指標已移至財務指標檢核） -->
         <div class="card" id="card-peer-benchmarks">
           <div class="card-title card-title-between">
@@ -339,8 +398,7 @@
             <span><span class="marker-legend-box iqr"></span>同業 P25~P75</span>
             <span><span class="marker-legend-line mean"></span>產業平均</span>
             <span><span class="marker-legend-line median"></span>產業中位數</span>
-            <span><span class="dot-legend gold"></span>本企業 (優)</span>
-            <span><span class="dot-legend red"></span>本企業 (劣)</span>
+            <span><span class="dot-legend orange"></span><span id="bm-legend-company-name">本企業</span></span>
             <span><span class="dot-legend neutral"></span>同業個股</span>
           </div>
 
@@ -392,6 +450,22 @@
                 <span class="benchmark-dist-nums" id="bm-nums-dol">—</span>
               </div>
               <div class="dist-track" id="bm-track-dol"></div>
+            </div>
+
+            <div class="benchmark-dist-row" id="bm-dist-dfl">
+              <div class="benchmark-dist-head">
+                <span class="benchmark-dist-name">財務槓桿 (DFL) <span class="bm-rule-hint">越低財務風險越穩</span></span>
+                <span class="benchmark-dist-nums" id="bm-nums-dfl">—</span>
+              </div>
+              <div class="dist-track" id="bm-track-dfl"></div>
+            </div>
+
+            <div class="benchmark-dist-row" id="bm-dist-dtl">
+              <div class="benchmark-dist-head">
+                <span class="benchmark-dist-name">總槓桿 (DTL) <span class="bm-rule-hint">越低波動越穩健</span></span>
+                <span class="benchmark-dist-nums" id="bm-nums-dtl">—</span>
+              </div>
+              <div class="dist-track" id="bm-track-dtl"></div>
             </div>
           </div>
 
@@ -931,8 +1005,8 @@
 
   <script src="./public/js/core.js?v=20261219a"></script>
   <script src="./public/js/shareholding.js?v=20261219a"></script>
-  <script src="./public/js/financials.js?v=20261219i"></script>
-  <script src="./public/js/valuation.js?v=20261219j"></script>
+  <script src="./public/js/financials.js?v=20261219k"></script>
+  <script src="./public/js/valuation.js?v=20261219n"></script>
   <script src="./public/js/scanner.js?v=20261219j"></script>
   <script src="./public/js/watchlist.js?v=20261219a"></script>
 </body>

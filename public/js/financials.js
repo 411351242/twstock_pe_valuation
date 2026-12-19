@@ -6,6 +6,29 @@ function fmtMergedBillion(kVal) {
   return `${b > 0 ? '+' : ''}${b.toFixed(2)} 億`;
 }
 
+function toggleCheckCollapse(btn, bodyId, openLabel, closedLabel) {
+  const body = document.getElementById(bodyId);
+  if (!body || !btn) return;
+  const willOpen = body.classList.contains('hidden');
+  body.classList.toggle('hidden', !willOpen);
+  btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+  const txtEl = btn.querySelector('.cm-collapse-label');
+  if (txtEl) txtEl.textContent = willOpen ? openLabel : closedLabel;
+  const arrowEl = btn.querySelector('.cm-collapse-arrow');
+  if (arrowEl) arrowEl.textContent = willOpen ? '▴' : '▾';
+}
+
+function scrollToLeverageSection() {
+  const target = document.getElementById('card-leverage-breakdown');
+  if (!target) return;
+  target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  target.classList.remove('section-jump-highlight');
+  // Force reflow so rapid repeat clicks replay the highlight cleanly
+  void target.offsetWidth;
+  target.classList.add('section-jump-highlight');
+  window.setTimeout(() => target.classList.remove('section-jump-highlight'), 1800);
+}
+
 function buildCheckMergedPanelHtml(cardId, chartData, fullData) {
   const spec = fullData?.spec_evaluation;
   const fe = fullData?.financial_evaluation || {};
@@ -55,8 +78,6 @@ function buildCheckMergedPanelHtml(cardId, chartData, fullData) {
   if (cardId === 2) {
     if (!s2) return '';
     const opChecks = s2.operational_checks || [];
-    const profitRows = s4?.profitability_and_expense || [];
-    const nonOpRow = profitRows.find(r => r.key === 'non_op_ratio');
     const periodTag = s1?.periods_summary
       ? `${escapeHtml(s1.periods_summary.current_label)} vs 基期`
       : (spec?.has_3y_baseline ? '3年滾動比較' : `${spec?.quarters_available || 0}季`);
@@ -115,7 +136,6 @@ function buildCheckMergedPanelHtml(cardId, chartData, fullData) {
             </div>
             <div class="dist-track" id="bm-track-op_conversion_rate"></div>
           </div>
-          ${nonOpRow ? `<div class="cm-note-line">業外佔比 ${escapeHtml(nonOpRow.company_display)}（同業中位 ${Number(nonOpRow.peer_median).toFixed(1)}%）</div>` : ''}
         </div>
       </div>
     `;
@@ -252,32 +272,38 @@ function buildCheckMergedPanelHtml(cardId, chartData, fullData) {
     const ctx = lev.context_changes || {};
     const fmtLev = (v, naLbl) => v != null ? `${Number(v).toFixed(2)}x` : `<span class="cm-na-sm" title="${escapeHtml(naLbl || '')}">N/A</span>`;
     return `
-      <div class="check-merged-panel">
-        <div class="cm-head">
-          <span>槓桿程度 (對照同業)</span>
-          <span class="cm-meta">4Q vs 前4Q</span>
+      <div class="check-merged-panel cm-collapse-panel">
+        <div class="cm-collapse-bar">
+          <button type="button" class="cm-collapse-btn" aria-expanded="false" aria-controls="chk6-lev-collapse-body" onclick="toggleCheckCollapse(this, 'chk6-lev-collapse-body', '收合槓桿摘要', '展開槓桿摘要')">
+            <span class="cm-collapse-arrow" aria-hidden="true">▾</span>
+            <span class="cm-collapse-label">展開槓桿摘要</span>
+            <span class="cm-collapse-meta">DOL / DFL / DTL · 4Q vs 前4Q</span>
+          </button>
+          <button type="button" class="cm-jump-btn" onclick="scrollToLeverageSection()">前往上方拆解 ↗</button>
         </div>
-        <div class="cm-mini-grid-3">
-          <div class="cm-mini-cell">
-            <div class="cm-mini-lbl">DOL 營運</div>
-            <div class="cm-mini-val">${fmtLev(lev.dol, lev.dol_na_label)}</div>
-            <div class="cm-mini-sub">中位 ${Number(lev.dol_peer_median).toFixed(2)}x</div>
+        <div class="cm-collapse-body hidden" id="chk6-lev-collapse-body">
+          <div class="cm-mini-grid-3">
+            <div class="cm-mini-cell">
+              <div class="cm-mini-lbl">DOL 營運</div>
+              <div class="cm-mini-val">${fmtLev(lev.dol, lev.dol_na_label)}</div>
+              <div class="cm-mini-sub">中位 ${Number(lev.dol_peer_median).toFixed(2)}x</div>
+            </div>
+            <div class="cm-mini-cell">
+              <div class="cm-mini-lbl">DFL 財務</div>
+              <div class="cm-mini-val">${fmtLev(lev.dfl, lev.dfl_na_label)}</div>
+              <div class="cm-mini-sub">中位 ${Number(lev.dfl_peer_median).toFixed(2)}x</div>
+            </div>
+            <div class="cm-mini-cell">
+              <div class="cm-mini-lbl">DTL 總槓桿</div>
+              <div class="cm-mini-val">${fmtLev(lev.dtl, lev.dtl_na_label)}</div>
+              <div class="cm-mini-sub">中位 ${Number(lev.dtl_peer_median).toFixed(2)}x</div>
+            </div>
           </div>
-          <div class="cm-mini-cell">
-            <div class="cm-mini-lbl">DFL 財務</div>
-            <div class="cm-mini-val">${fmtLev(lev.dfl, lev.dfl_na_label)}</div>
-            <div class="cm-mini-sub">中位 ${Number(lev.dfl_peer_median).toFixed(2)}x</div>
+          <div class="cm-delta-strip">
+            <span>Δ營收 <b>${fmtMergedBillion(ctx.rev_diff)}</b></span>
+            <span>ΔEBIT <b>${fmtMergedBillion(ctx.ebit_diff)}</b></span>
+            <span>ΔEBT <b>${fmtMergedBillion(ctx.ebt_diff)}</b></span>
           </div>
-          <div class="cm-mini-cell">
-            <div class="cm-mini-lbl">DTL 總槓桿</div>
-            <div class="cm-mini-val">${fmtLev(lev.dtl, lev.dtl_na_label)}</div>
-            <div class="cm-mini-sub">中位 ${Number(lev.dtl_peer_median).toFixed(2)}x</div>
-          </div>
-        </div>
-        <div class="cm-delta-strip">
-          <span>Δ營收 <b>${fmtMergedBillion(ctx.rev_diff)}</b></span>
-          <span>ΔEBIT <b>${fmtMergedBillion(ctx.ebit_diff)}</b></span>
-          <span>ΔEBT <b>${fmtMergedBillion(ctx.ebt_diff)}</b></span>
         </div>
       </div>
     `;
@@ -499,8 +525,14 @@ function buildCheckMergedPanelHtml(cardId, chartData, fullData) {
           </div>
         </div>
 
-        <div class="ccc-footnote">
-          <span>週轉率與存貨營收比已移至上方「同業基準對照」</span>
+        <div class="cm-collapse-bar ccc-collapse-bar">
+          <button type="button" class="cm-collapse-btn" aria-expanded="false" aria-controls="chk7-ccc-note-body" onclick="toggleCheckCollapse(this, 'chk7-ccc-note-body', '收合對照說明', '展開同業對照說明')">
+            <span class="cm-collapse-arrow" aria-hidden="true">▾</span>
+            <span class="cm-collapse-label">展開同業對照說明</span>
+          </button>
+        </div>
+        <div class="ccc-footnote hidden" id="chk7-ccc-note-body">
+          <span>本區呈現雙軌比例時間軸與歷史趨勢；同業位階分布與週轉率、存貨營收比位於上方「同業基準對照」</span>
           ${showReconcileNote ? `<span>· 產業平均軌依平均 DPO/DIO/DSO 幾何閉合（原平均 CCC ${rawPeerCccMean.toFixed(1)} 天）</span>` : ''}
         </div>
       </div>

@@ -59,6 +59,10 @@ window.switchEpsChartMode = switchEpsChartMode;
 
 function renderResult(d) {
   currentValuationData = d;
+  const bmHost = document.getElementById('card-peer-benchmarks');
+  if (bmHost && bmHost.clientWidth > 0) {
+    lastDistTrackContainerW = bmHost.clientWidth;
+  }
   if (typeof updateWatchlistButtonState === 'function') {
     updateWatchlistButtonState();
   }
@@ -150,6 +154,12 @@ function renderResult(d) {
   const specSec4 = d.spec_evaluation?.section4_industry_comparison || {};
   const dsoThresh = specSec3.business_model === 'B2C' ? 14 : 90;
 
+  const bmCompNameEl = document.getElementById('bm-legend-company-name');
+  if (bmCompNameEl) {
+    const rawLegendName = (ch.company_name || '').trim();
+    bmCompNameEl.textContent = rawLegendName ? (rawLegendName.length > 8 ? rawLegendName.slice(0, 8) : rawLegendName) : '本企業';
+  }
+
   renderDistributionBenchmarkTrack('rd_ratio', dists.rd_ratio, ind.company_rd_ratio, ind.industry_rd_ratio_mean, ind.industry_rd_ratio_median, '%', true, 2);
   renderDistributionBenchmarkTrack('net_margin', dists.net_margin, ind.company_net_margin, ind.industry_net_margin_mean ?? ind.industry_net_margin, ind.industry_net_margin_median ?? ind.industry_net_margin, '%', true, 1);
   renderDistributionBenchmarkTrack('roe', dists.roe, ind.company_roe, ind.industry_roe_mean ?? ind.industry_roe, ind.industry_roe_median ?? ind.industry_roe, '%', true, 1);
@@ -170,6 +180,8 @@ function renderResult(d) {
 
   const levObj = specSec4.leverage || {};
   renderDistributionBenchmarkTrack('dol', dists.dol, ind.company_dol ?? levObj.dol, ind.industry_dol_mean ?? levObj.dol_peer_mean, ind.industry_dol_median ?? levObj.dol_peer_median, 'x', true, 2);
+  renderDistributionBenchmarkTrack('dfl', dists.dfl, ind.company_dfl ?? levObj.dfl, ind.industry_dfl_mean ?? levObj.dfl_peer_mean, ind.industry_dfl_median ?? levObj.dfl_peer_median, 'x', false, 2);
+  renderDistributionBenchmarkTrack('dtl', dists.dtl, ind.company_dtl ?? levObj.dtl, ind.industry_dtl_mean ?? levObj.dtl_peer_mean, ind.industry_dtl_median ?? levObj.dtl_peer_median, 'x', false, 2);
 
   const rdComp = specSec4.rd_delta_comparison || {};
   const profitRows = specSec4.profitability_and_expense || [];
@@ -233,6 +245,8 @@ function renderResult(d) {
     dpSumEl.textContent = dpSpec.comparison_summary || '';
     dpSumEl.classList.toggle('hidden', !dpSpec.comparison_summary);
   }
+
+  renderLeverageBreakdownSection(levObj, ind);
 
   const isPbMode = d.valuation_mode === 'PB';
   const riverRows = (isPbMode && d.pb_table ? d.pb_table : d.pe_table) || [];
@@ -762,7 +776,7 @@ function formatDistMetricVal(val, metricKey, unit) {
     if (Math.abs(num) >= 10000) return `${(num / 10000).toFixed(2)}兆`;
     return `${Math.round(num).toLocaleString()}億`;
   }
-  if (metricKey === 'rd_ratio' || metricKey === 'dol') {
+  if (metricKey === 'rd_ratio' || metricKey === 'dol' || metricKey === 'dfl' || metricKey === 'dtl') {
     return `${num.toFixed(2)}${unit || ''}`;
   }
   const abs = Math.abs(num);
@@ -1106,13 +1120,6 @@ function renderIndustryDistributionChart(d, metricKey) {
 
   const indName = ind.industry_name || '同產業';
   if (titleEl) titleEl.textContent = `${indName} · ${dist.label}分布`;
-
-  const isSuperior =
-    dist.company_value != null
-      ? dist.higher_is_better
-        ? dist.company_value >= dist.median
-        : dist.company_value <= dist.median
-      : null;
 
   if (compEl) {
     compEl.textContent =
@@ -1933,12 +1940,28 @@ function drawCanvasIndustryCompare(d) {
 }
 
 function renderDistributionBenchmarkTrack(key, dist, compFallback, meanFallback, medianFallback, unit, higherIsBetter = true, decimals = 1, thresholdFallback = null, thresholdShortLabel = null) {
+  const rowEl = document.getElementById(`bm-dist-${key}`);
+  const headEl = rowEl ? rowEl.querySelector('.benchmark-dist-head') : null;
   const numsEl = document.getElementById(`bm-nums-${key}`);
   const trackEl = document.getElementById(`bm-track-${key}`);
   const tstatEl = document.getElementById(`bm-tstat-${key}`);
   if (!trackEl) return;
 
-  const fmt = (v) => Number(v).toFixed(decimals);
+  const fmt = (v) => {
+    const num = Number(v);
+    if (unit === '億' && Math.abs(num) >= 10000) {
+      return `${(num / 10000).toFixed(1)}兆`;
+    }
+    return `${num.toFixed(decimals)}${unit || ''}`;
+  };
+  const fmtSignedUnit = (v) => {
+    const num = Number(v);
+    if (unit === '億' && Math.abs(num) >= 10000) {
+      return `${(num / 10000).toFixed(1)}兆`;
+    }
+    return `${num.toFixed(decimals)}${unit || ''}`;
+  };
+
   const rawComp = dist?.company_value ?? compFallback;
   const hasComp = rawComp != null && Number.isFinite(Number(rawComp));
   const cVal = hasComp ? Number(rawComp) : null;
@@ -1955,7 +1978,6 @@ function renderDistributionBenchmarkTrack(key, dist, compFallback, meanFallback,
       ? Number(thresholdFallback)
       : null;
 
-  const rowEl = document.getElementById(`bm-dist-${key}`);
   if (rowEl) rowEl.classList.toggle('has-threshold', rawThresh != null);
 
   let loBound = rawMin != null ? Math.min(rawMin, q1, meanVal, medVal) : Math.min(q1, meanVal, medVal);
@@ -1969,7 +1991,8 @@ function renderDistributionBenchmarkTrack(key, dist, compFallback, meanFallback,
     hiBound = Math.max(hiBound, rawThresh);
   }
 
-  const isSuperior = cVal == null ? null : higherIsBetter ? cVal >= medVal : cVal <= medVal;
+  const rawCompName = (currentValuationData?.company_history?.company_name || dist?.company_name || '').trim();
+  const shortCompName = rawCompName ? (rawCompName.length > 6 ? rawCompName.slice(0, 6) : rawCompName) : '本企業';
   const rawLoShow = rawMin != null ? rawMin : loBound;
   const rawHiShow = rawMax != null ? rawMax : hiBound;
 
@@ -1984,17 +2007,20 @@ function renderDistributionBenchmarkTrack(key, dist, compFallback, meanFallback,
     }
   }
 
+  // 上方標題列精簡：不重複打本企業 / 均 / 中位 / 全距數字，僅保留軸上無法表達的名次與 PR 位階
   if (numsEl) {
-    const rankStr =
-      dist?.company_rank != null
-        ? ` · 第 ${dist.company_rank}/${dist.sample_count} 名 <span class="dist-pr-pill ${isSuperior ? 'superior' : 'inferior'}">PR ${dist.company_percentile}</span>`
-        : '';
-    const compText =
-      cVal != null
-        ? `<span style="color:${isSuperior ? '#facc15' : '#f87171'};font-weight:700;">本企業 ${fmt(cVal)}${unit}</span>`
-        : `<span style="color:var(--text-muted);font-weight:700;">本企業 N/A</span>`;
-    const spanText = ` · 全距 ${fmt(rawLoShow)}~${fmt(rawHiShow)}${unit}`;
-    numsEl.innerHTML = `${compText} · 均 ${fmt(meanVal)}${unit} · 中位 ${fmt(medVal)}${unit}${spanText}${rankStr}`;
+    const parts = [];
+    if (cVal == null) {
+      parts.push(`<span class="dist-na-badge">${escapeHtml(shortCompName)} N/A</span>`);
+    }
+    if (dist?.company_rank != null) {
+      parts.push(`第 ${dist.company_rank}/${dist.sample_count} 名 <span class="dist-pr-pill">PR ${dist.company_percentile}</span>`);
+    }
+    if (dist?.is_sparse && Number(dist?.sample_count) > 0) {
+      parts.push(`<span class="dist-sparse-note">樣本偏少 (${dist.sample_count}檔)</span>`);
+    }
+    numsEl.innerHTML = parts.join(' ');
+    numsEl.classList.toggle('hidden', parts.length === 0);
   }
 
   // 採用該產業實際全距 [min, max]；僅當全距為零時依數值比例微調
@@ -2014,15 +2040,99 @@ function renderDistributionBenchmarkTrack(key, dist, compFallback, meanFallback,
   const cPct = cVal != null ? toPct(cVal) : null;
   const tagAlignClass = (pct) => (pct < 12 ? ' edge-left' : pct > 88 ? ' edge-right' : '');
 
+  // Collision-aware lane assignment in percentage coordinates based on rendered track width
+  const trackPx = Math.max(240, trackEl.clientWidth || 440);
+  const estPctWidth = (txt) => {
+    const s = String(txt || '');
+    let cjk = 0;
+    for (let i = 0; i < s.length; i++) {
+      if (s.charCodeAt(i) > 0x2e80) cjk += 1;
+    }
+    const ascii = s.length - cjk;
+    const px = cjk * 10.5 + ascii * 6.5 + 16;
+    return Math.min(62, Math.max(10, (px / trackPx) * 100));
+  };
+  const spanBox = (pct, txt) => {
+    const w = estPctWidth(txt);
+    if (pct < 12) return [pct, Math.min(100, pct + w)];
+    if (pct > 88) return [Math.max(0, pct - w), pct];
+    return [Math.max(0, pct - w / 2), Math.min(100, pct + w / 2)];
+  };
+
+  const threshLineLabel = thresholdShortLabel || fmt(rawThresh);
+  const topCandidates = [];
+  if (cPct != null) {
+    topCandidates.push({
+      kind: 'company',
+      pct: cPct,
+      text: `${shortCompName} ${fmtSignedUnit(cVal)}`,
+      priority: 0,
+    });
+  }
+  topCandidates.push({
+    kind: 'mean',
+    pct: meanPct,
+    text: `均 ${fmt(meanVal)}`,
+    priority: 1,
+  });
+  if (threshPct != null) {
+    topCandidates.push({
+      kind: 'threshold',
+      pct: threshPct,
+      text: `門檻 ${threshLineLabel}`,
+      priority: 2,
+    });
+  }
+
+  // Assign lanes on top (higher priority stays closer to track when overlapping)
+  const topBoxes = topCandidates.map((item) => ({ ...item, box: spanBox(item.pct, item.text), lane: 0 }));
+  topBoxes.sort((a, b) => a.priority - b.priority);
+  const topPlaced = [];
+  let maxTopLane = 0;
+  for (const item of topBoxes) {
+    let lane = 0;
+    while (lane < 3) {
+      const conflicts = topPlaced.some(
+        (p) => p.lane === lane && !(item.box[1] + 2 <= p.box[0] || p.box[1] + 2 <= item.box[0])
+      );
+      if (!conflicts) break;
+      lane += 1;
+    }
+    item.lane = lane;
+    maxTopLane = Math.max(maxTopLane, lane);
+    topPlaced.push(item);
+  }
+  const topLaneOf = (kind) => topPlaced.find((p) => p.kind === kind)?.lane ?? 0;
+  const meanLane = topLaneOf('mean');
+  const threshLane = topLaneOf('threshold');
+  const compLane = topLaneOf('company');
+
+  // Bottom zone: min edge at left, max edge at right, median at medPct
+  const minText = fmt(rawLoShow);
+  const maxText = fmt(rawHiShow);
+  const medText = `中位 ${fmt(medVal)}`;
+  const minRight = estPctWidth(minText);
+  const maxLeft = 100 - estPctWidth(maxText);
+  const medBox = spanBox(medPct, medText);
+  const medOverlapsEdges = medBox[0] < minRight + 2 || medBox[1] > maxLeft - 2;
+  const medLane = medOverlapsEdges ? 1 : 0;
+  const maxBottomLane = medLane;
+
+  if (headEl) {
+    headEl.style.marginBottom = `${24 + maxTopLane * 19}px`;
+  }
+  if (rowEl) {
+    rowEl.style.marginBottom = `${24 + maxBottomLane * 17}px`;
+  }
+
   const threshZoneHtml =
     threshPct != null
       ? `<div class="dist-thresh-band fail" style="${higherIsBetter ? `left:0%;width:${threshPct.toFixed(1)}%;` : `left:${threshPct.toFixed(1)}%;width:${Math.max(0, 100 - threshPct).toFixed(1)}%;`}" aria-hidden="true"></div>`
       : '';
-  const threshLineLabel = thresholdShortLabel || `${fmt(rawThresh)}${unit}`;
   const threshLineHtml =
     threshPct != null
-      ? `<div class="dist-ref-line threshold" style="left:${threshPct.toFixed(1)}%;" title="檢測門檻: ${higherIsBetter ? '≥' : '≤'} ${fmt(rawThresh)}${unit}">
-           <span class="dist-ref-tag threshold${tagAlignClass(threshPct)}">門檻 ${escapeHtml(threshLineLabel)}</span>
+      ? `<div class="dist-ref-line threshold" style="left:${threshPct.toFixed(1)}%;" title="檢測門檻: ${higherIsBetter ? '≥' : '≤'} ${fmt(rawThresh)}">
+           <span class="dist-ref-tag threshold${tagAlignClass(threshPct)}" style="margin-bottom:${4 + threshLane * 19}px;">門檻 ${escapeHtml(threshLineLabel)}</span>
          </div>`
       : '';
 
@@ -2033,23 +2143,91 @@ function renderDistributionBenchmarkTrack(key, dist, compFallback, meanFallback,
       : (dist?.bins || []).flatMap((b) => (Array.isArray(b.peers_sample) ? b.peers_sample : []));
   const peerTicks = peerSource.map((p) => ({
     pct: toPct(Number(p.value)),
-    title: `${p.stock_id} ${p.name}: ${fmt(p.value)}${unit}`,
+    title: `${p.stock_id} ${p.name}: ${fmt(p.value)}`,
   }));
 
-  trackEl.title = `產業全距 ${fmt(rawLoShow)} ~ ${fmt(rawHiShow)}${unit}${rawThresh != null ? ` · 檢測門檻 ${higherIsBetter ? '≥' : '≤'}${fmt(rawThresh)}${unit}` : ''}`;
+  const compPinHtml =
+    cPct != null
+      ? `<div class="dist-company-wrap" style="left:${cPct.toFixed(1)}%;" title="${escapeHtml(shortCompName)}: ${fmtSignedUnit(cVal)}">
+           <span class="dist-comp-stem" style="height:${compLane > 0 ? compLane * 19 + 7 : 0}px;${compLane > 0 ? '' : 'display:none;'}"></span>
+           <span class="dist-comp-tag${tagAlignClass(cPct)}" style="margin-bottom:${12 + compLane * 19}px;">${escapeHtml(shortCompName)} ${escapeHtml(fmtSignedUnit(cVal))}</span>
+           <div class="dist-company-pin"></div>
+         </div>`
+      : '';
+
+  trackEl.title = `產業全距 ${fmt(rawLoShow)} ~ ${fmt(rawHiShow)}${rawThresh != null ? ` · 檢測門檻 ${higherIsBetter ? '≥' : '≤'}${fmt(rawThresh)}` : ''}`;
   trackEl.innerHTML = `
     ${threshZoneHtml}
-    <div class="dist-iqr-band" style="left:${q1Pct.toFixed(1)}%;width:${Math.max(2, q3Pct - q1Pct).toFixed(1)}%;" title="同業 P25~P75: ${fmt(q1)}~${fmt(q3)}${unit}"></div>
+    <div class="dist-iqr-band" style="left:${q1Pct.toFixed(1)}%;width:${Math.max(2, q3Pct - q1Pct).toFixed(1)}%;" title="同業 P25~P75: ${fmt(q1)}~${fmt(q3)}"></div>
     ${peerTicks.map((pt) => `<span class="dist-peer-dot" style="left:${pt.pct.toFixed(1)}%;" title="${escapeHtml(pt.title)}"></span>`).join('')}
     ${threshLineHtml}
-    <div class="dist-ref-line mean" style="left:${meanPct.toFixed(1)}%;" title="產業平均: ${fmt(meanVal)}${unit}">
-      <span class="dist-ref-tag mean${tagAlignClass(meanPct)}">均 ${fmt(meanVal)}</span>
+    <div class="dist-ref-line mean" style="left:${meanPct.toFixed(1)}%;" title="產業平均: ${fmt(meanVal)}">
+      <span class="dist-ref-tag mean${tagAlignClass(meanPct)}" style="margin-bottom:${4 + meanLane * 19}px;">均 ${escapeHtml(fmt(meanVal))}</span>
     </div>
-    <div class="dist-ref-line median" style="left:${medPct.toFixed(1)}%;" title="產業中位數: ${fmt(medVal)}${unit}">
-      <span class="dist-ref-tag median${tagAlignClass(medPct)}">中位 ${fmt(medVal)}</span>
+    <div class="dist-ref-line median" style="left:${medPct.toFixed(1)}%;" title="產業中位數: ${fmt(medVal)}">
+      <span class="dist-ref-tag median${tagAlignClass(medPct)}" style="margin-top:${4 + medLane * 17}px;">中位 ${escapeHtml(fmt(medVal))}</span>
     </div>
-    ${cPct != null ? `<div class="dist-company-pin ${isSuperior ? 'superior' : 'inferior'}" style="left:${cPct.toFixed(1)}%;" title="本企業: ${fmt(cVal)}${unit}"></div>` : ''}
+    <span class="dist-edge-tag min" title="同業最低: ${escapeHtml(minText)}">${escapeHtml(minText)}</span>
+    <span class="dist-edge-tag max" title="同業最高: ${escapeHtml(maxText)}">${escapeHtml(maxText)}</span>
+    ${compPinHtml}
   `;
+
+  // Post-render exact DOM pixel collision pass (guarantees 0 tag overlaps across all fonts/viewports)
+  if (trackEl.clientWidth > 0) {
+    const compTag = trackEl.querySelector('.dist-comp-tag');
+    const compStem = trackEl.querySelector('.dist-comp-stem');
+    const meanTag = trackEl.querySelector('.dist-ref-tag.mean');
+    const threshTag = trackEl.querySelector('.dist-ref-tag.threshold');
+    const topNodes = [
+      compTag && { kind: 'company', el: compTag },
+      meanTag && { kind: 'mean', el: meanTag },
+      threshTag && { kind: 'threshold', el: threshTag },
+    ].filter(Boolean);
+
+    const placedRects = [];
+    let domMaxTopLane = 0;
+    for (const node of topNodes) {
+      const r = node.el.getBoundingClientRect();
+      if (r.width <= 0) continue;
+      let lane = 0;
+      while (lane < 3) {
+        const hits = placedRects.some((p) => p.lane === lane && !(r.right + 4 <= p.left || p.right + 4 <= r.left));
+        if (!hits) break;
+        lane += 1;
+      }
+      if (node.kind === 'company') {
+        node.el.style.marginBottom = `${12 + lane * 19}px`;
+        if (compStem) {
+          compStem.style.height = `${lane > 0 ? lane * 19 + 7 : 0}px`;
+          compStem.style.display = lane > 0 ? '' : 'none';
+        }
+      } else {
+        node.el.style.marginBottom = `${4 + lane * 19}px`;
+      }
+      placedRects.push({ lane, left: r.left, right: r.right });
+      domMaxTopLane = Math.max(domMaxTopLane, lane);
+    }
+    if (headEl) {
+      headEl.style.marginBottom = `${24 + domMaxTopLane * 19}px`;
+    }
+
+    const medTag = trackEl.querySelector('.dist-ref-tag.median');
+    const minTag = trackEl.querySelector('.dist-edge-tag.min');
+    const maxTag = trackEl.querySelector('.dist-edge-tag.max');
+    if (medTag && minTag && maxTag) {
+      const mr = medTag.getBoundingClientRect();
+      const lMin = minTag.getBoundingClientRect();
+      const rMax = maxTag.getBoundingClientRect();
+      const hitsBottom =
+        (mr.width > 0 && lMin.width > 0 && !(mr.right + 4 <= lMin.left || lMin.right + 4 <= mr.left)) ||
+        (mr.width > 0 && rMax.width > 0 && !(mr.right + 4 <= rMax.left || rMax.right + 4 <= mr.left));
+      const domMedLane = hitsBottom ? 1 : 0;
+      medTag.style.marginTop = `${4 + domMedLane * 17}px`;
+      if (rowEl) {
+        rowEl.style.marginBottom = `${24 + domMedLane * 17}px`;
+      }
+    }
+  }
 }
 
 function renderPriceBar(key, lo, hi, cur, sharedBounds = null) {
@@ -2435,3 +2613,149 @@ function renderValuationStages(d) {
     </div>
   `;
 }
+
+function renderLeverageBreakdownSection(levObj, ind) {
+  const lev = levObj || {};
+  const ctx = lev.context_changes || {};
+  const setHtml = (id, html) => {
+    const el = document.getElementById(id);
+    if (el) el.innerHTML = html;
+  };
+  const setText = (id, txt) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = txt;
+  };
+
+  const dol = lev.dol != null && Number.isFinite(Number(lev.dol)) ? Number(lev.dol) : (ind?.company_dol != null ? Number(ind.company_dol) : null);
+  const dfl = lev.dfl != null && Number.isFinite(Number(lev.dfl)) ? Number(lev.dfl) : (ind?.company_dfl != null ? Number(ind.company_dfl) : null);
+  const dtl = lev.dtl != null && Number.isFinite(Number(lev.dtl)) ? Number(lev.dtl) : (ind?.company_dtl != null ? Number(ind.company_dtl) : null);
+
+  const dolMed = lev.dol_peer_median ?? ind?.industry_dol_median;
+  const dolMean = lev.dol_peer_mean ?? ind?.industry_dol_mean;
+  const dflMed = lev.dfl_peer_median ?? ind?.industry_dfl_median;
+  const dflMean = lev.dfl_peer_mean ?? ind?.industry_dfl_mean;
+  const dtlMed = lev.dtl_peer_median ?? ind?.industry_dtl_median;
+  const dtlMean = lev.dtl_peer_mean ?? ind?.industry_dtl_mean;
+
+  const fmtLevNode = (val, naLbl) => {
+    if (val != null) return `${Number(val).toFixed(2)}x`;
+    const reason = naLbl || '資料不足或基期為負，不適用彈性計算';
+    return `<span class="cm-na-sm" title="${escapeHtml(reason)}">N/A</span>`;
+  };
+  const fmtPeerStats = (med, mean) => {
+    if (med == null || !Number.isFinite(Number(med))) return '同業中位 —';
+    const meanPart = mean != null && Number.isFinite(Number(mean)) ? ` · 均 ${Number(mean).toFixed(2)}x` : '';
+    return `同業中位 ${Number(med).toFixed(2)}x${meanPart}`;
+  };
+
+  setHtml('lv-dtl', fmtLevNode(dtl, lev.dtl_na_label));
+  setHtml('lv-dol', fmtLevNode(dol, lev.dol_na_label));
+  setHtml('lv-dfl', fmtLevNode(dfl, lev.dfl_na_label));
+  setText('lv-peer-dtl', fmtPeerStats(dtlMed, dtlMean));
+  setText('lv-peer-dol', fmtPeerStats(dolMed, dolMean));
+  setText('lv-peer-dfl', fmtPeerStats(dflMed, dflMean));
+
+  const fmtDiffBillion = (kVal) => {
+    if (kVal == null || !Number.isFinite(Number(kVal))) return '—';
+    const b = Number(kVal) / 1e5;
+    return `${b > 0 ? '+' : ''}${b.toFixed(2)} 億`;
+  };
+  const fmtPctChange = (curr, prev, label) => {
+    if (curr == null || prev == null || !Number.isFinite(Number(curr)) || !Number.isFinite(Number(prev)) || Number(prev) <= 0) {
+      return `${label}：基期不適用`;
+    }
+    const pct = ((Number(curr) - Number(prev)) / Number(prev)) * 100;
+    return `${label} ${pct > 0 ? '+' : ''}${pct.toFixed(1)}%`;
+  };
+
+  const setDiffNode = (id, kVal) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = fmtDiffBillion(kVal);
+    el.classList.toggle('lv-pos', kVal != null && Number(kVal) > 0);
+    el.classList.toggle('lv-neg', kVal != null && Number(kVal) < 0);
+  };
+
+  setDiffNode('lv-drev', ctx.rev_diff);
+  setDiffNode('lv-debit', ctx.ebit_diff);
+  setDiffNode('lv-debt', ctx.ebt_diff);
+  setText('lv-rev-pct', fmtPctChange(ctx.rev_curr, ctx.rev_prev, '年增變動'));
+  setText('lv-ebit-pct', fmtPctChange(ctx.ebit_curr, ctx.ebit_prev, '年增變動'));
+  setText('lv-ebt-pct', fmtPctChange(ctx.ebt_curr, ctx.ebt_prev, '年增變動'));
+
+  let driverText = '無法判定';
+  let driverSub = '需同時具備有效 DOL 與 DFL';
+  let badgeText = '4Q vs 前4Q · 資料不足';
+  let summaryText = lev.dtl_na_label || lev.dol_na_label || lev.dfl_na_label || '目前財報季數或基期盈餘條件不足，無法拆解總槓桿倍數。';
+
+  if (dol != null && dfl != null) {
+    const absDol = Math.abs(dol);
+    const absDfl = Math.abs(dfl);
+    const diffRatio = Math.abs(absDol - absDfl);
+    if (diffRatio < 0.25) {
+      driverText = '均衡放大';
+      driverSub = '營運與財務端接近';
+      badgeText = '均衡型槓桿 · 4Q vs 前4Q';
+    } else if (absDol > absDfl) {
+      driverText = '營運槓桿主導';
+      driverSub = `|DOL| ${absDol.toFixed(2)}x > |DFL| ${absDfl.toFixed(2)}x`;
+      badgeText = '營運端主導 · 4Q vs 前4Q';
+    } else {
+      driverText = '財務槓桿主導';
+      driverSub = `|DFL| ${absDfl.toFixed(2)}x > |DOL| ${absDol.toFixed(2)}x`;
+      badgeText = '財務端主導 · 4Q vs 前4Q';
+    }
+
+    const dtlCmp =
+      dtl != null && dtlMed != null
+        ? `（${dtl <= Number(dtlMed) ? '低於或持平' : '高於'}同業中位 ${Number(dtlMed).toFixed(2)}x）`
+        : '';
+    const dtlValTxt = dtl != null ? `${dtl.toFixed(2)}x` : 'N/A';
+    const dolCmp =
+      dolMed != null ? `，DOL ${dol >= Number(dolMed) ? '高於' : '低於'}同業中位 ${Number(dolMed).toFixed(2)}x` : '';
+    const dflCmp =
+      dflMed != null ? `，DFL ${dfl <= Number(dflMed) ? '較同業穩健' : '高於同業中位'}（中位 ${Number(dflMed).toFixed(2)}x）` : '';
+
+    summaryText = `營收每變動 1%，稅前淨利約變動 ${dtlValTxt}${dtlCmp}；本企業屬「${driverText}」${dolCmp}${dflCmp}。`;
+  }
+
+  setText('lv-driver', driverText);
+  setText('lv-driver-sub', driverSub);
+  setText('lv-driver-badge', badgeText);
+
+  const sumEl = document.getElementById('lv-compare-summary');
+  if (sumEl) {
+    sumEl.textContent = summaryText;
+    sumEl.classList.toggle('hidden', !summaryText);
+  }
+}
+
+let lastDistTrackContainerW = 0;
+let distTrackResizeTimer = null;
+function scheduleDistTrackRelayout() {
+  if (!currentValuationData) return;
+  const host = document.getElementById('card-peer-benchmarks');
+  const w = host ? host.clientWidth : (typeof window !== 'undefined' ? window.innerWidth : 0);
+  if (w <= 0 || Math.abs(w - lastDistTrackContainerW) < 12) return;
+  clearTimeout(distTrackResizeTimer);
+  distTrackResizeTimer = setTimeout(() => {
+    const hostNow = document.getElementById('card-peer-benchmarks');
+    lastDistTrackContainerW = hostNow ? hostNow.clientWidth : (typeof window !== 'undefined' ? window.innerWidth : 0);
+    if (currentValuationData && typeof renderResult === 'function') {
+      renderResult(currentValuationData);
+    }
+  }, 80);
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('resize', scheduleDistTrackRelayout);
+  if (typeof ResizeObserver === 'function') {
+    const bmHost = document.getElementById('card-peer-benchmarks');
+    if (bmHost) {
+      lastDistTrackContainerW = bmHost.clientWidth || 0;
+      const ro = new ResizeObserver(() => scheduleDistTrackRelayout());
+      ro.observe(bmHost);
+    }
+  }
+}
+
+

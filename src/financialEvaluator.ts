@@ -565,6 +565,8 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
     estGrossMargin > 0 ? roundTo((estOpMargin / estGrossMargin) * 100, 1) : null;
   let ttmDsoVal: number | null = Number.isFinite(dsoDays) ? roundTo(dsoDays, 1) : null;
   let ttmDolVal: number | null = null;
+  let ttmDflVal: number | null = null;
+  let ttmDtlVal: number | null = null;
   let ttmInvRevRatioVal: number | null = null;
   let ttmApTurnoverVal: number | null = null;
   let ttmInvTurnoverVal: number | null = null;
@@ -641,12 +643,27 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
       const rev1 = b1.reduce((s, q) => s + q.standalone_revenue, 0);
       const ebit0 = b0.reduce((s, q) => s + q.standalone_operating_profit, 0);
       const ebit1 = b1.reduce((s, q) => s + q.standalone_operating_profit, 0);
+      const ebt0 = b0.reduce((s, q) => s + (q.standalone_pretax_income ?? q.standalone_operating_profit + q.standalone_non_op), 0);
+      const ebt1 = b1.reduce((s, q) => s + (q.standalone_pretax_income ?? q.standalone_operating_profit + q.standalone_non_op), 0);
       const dRev = rev0 - rev1;
       const dEbit = ebit0 - ebit1;
+      const dEbt = ebt0 - ebt1;
       if (rev1 > 0 && ebit1 > 0 && dRev !== 0) {
         const dolCalc = (dEbit * rev1) / (dRev * ebit1);
         if (Number.isFinite(dolCalc) && Math.abs(dolCalc) <= 50) {
           ttmDolVal = roundTo(dolCalc, 2);
+        }
+      }
+      if (ebit1 > 0 && ebt1 > 0 && dEbit !== 0) {
+        const dflCalc = (dEbt * ebit1) / (dEbit * ebt1);
+        if (Number.isFinite(dflCalc) && Math.abs(dflCalc) <= 50) {
+          ttmDflVal = roundTo(dflCalc, 2);
+        }
+      }
+      if (ttmDolVal !== null && ttmDflVal !== null) {
+        const dtlCalc = ttmDolVal * ttmDflVal;
+        if (Number.isFinite(dtlCalc) && Math.abs(dtlCalc) <= 80) {
+          ttmDtlVal = roundTo(dtlCalc, 2);
         }
       }
     }
@@ -736,6 +753,32 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
     company_stock_id: stockId,
     company_name: compDisplayName,
     company_value: ttmDolVal,
+    decimals: 2,
+    target_bins: 8,
+  });
+
+  const dflDist = buildMetricDistribution(indBench.peer_samples.dfl ?? [], {
+    metric_key: 'dfl',
+    label: '財務槓桿 (DFL)',
+    unit: 'x',
+    higher_is_better: false,
+    total_peers: indBench.peer_count,
+    company_stock_id: stockId,
+    company_name: compDisplayName,
+    company_value: ttmDflVal,
+    decimals: 2,
+    target_bins: 8,
+  });
+
+  const dtlDist = buildMetricDistribution(indBench.peer_samples.dtl ?? [], {
+    metric_key: 'dtl',
+    label: '總槓桿 (DTL)',
+    unit: 'x',
+    higher_is_better: false,
+    total_peers: indBench.peer_count,
+    company_stock_id: stockId,
+    company_name: compDisplayName,
+    company_value: ttmDtlVal,
     decimals: 2,
     target_bins: 8,
   });
@@ -879,8 +922,8 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
     },
     {
       id: 8,
-      title: '公司治理、審計意見與大股東籌碼',
-      desc: '會計師查核【無保留意見】搭配 TDCC >400 張大股東與散戶 12 週籌碼變化',
+      title: '公司治理、審計意見',
+      desc: '會計師查核【無保留意見】',
       passed: isUnqualified,
       detail: `會計師查核意見: 【${auditorOpinion}】(${isUnqualified ? '查核通過' : '有保留/地雷警訊'})`,
       chart_type: 'governance_radar',
@@ -1014,6 +1057,12 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
       company_dol: ttmDolVal,
       industry_dol_mean: indBench.spec_metrics.dol.mean,
       industry_dol_median: indBench.spec_metrics.dol.median,
+      company_dfl: ttmDflVal,
+      industry_dfl_mean: indBench.spec_metrics.dfl.mean,
+      industry_dfl_median: indBench.spec_metrics.dfl.median,
+      company_dtl: ttmDtlVal,
+      industry_dtl_mean: indBench.spec_metrics.dtl.mean,
+      industry_dtl_median: indBench.spec_metrics.dtl.median,
       company_inventory_revenue_ratio: ttmInvRevRatioVal,
       industry_inventory_revenue_ratio_mean: indBench.spec_metrics.inventory_revenue_ratio.mean,
       industry_inventory_revenue_ratio_median: indBench.spec_metrics.inventory_revenue_ratio.median,
@@ -1038,6 +1087,8 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
         ccc: cccDist,
         dso: dsoDist,
         dol: dolDist,
+        dfl: dflDist,
+        dtl: dtlDist,
         inventory_revenue_ratio: buildMetricDistribution(indBench.peer_samples.inventory_revenue_ratio ?? [], {
           metric_key: 'inventory_revenue_ratio',
           label: '存貨營收比',

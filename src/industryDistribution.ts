@@ -29,6 +29,8 @@ export type DistributionMetricKey =
   | 'op_conversion_rate'
   | 'dso'
   | 'dol'
+  | 'dfl'
+  | 'dtl'
   | 'inventory_revenue_ratio'
   | 'ap_turnover'
   | 'inv_turnover'

@@ -1189,6 +1189,8 @@ export interface DynamicBenchmarkResult extends IndustryBenchmark {
     op_conversion_rate: PeerSample[];
     dso: PeerSample[];
     dol: PeerSample[];
+    dfl: PeerSample[];
+    dtl: PeerSample[];
     inventory_revenue_ratio: PeerSample[];
     ap_turnover: PeerSample[];
     inv_turnover: PeerSample[];
@@ -1240,6 +1242,8 @@ export function getDynamicIndustryBenchmark(industryCodeInput: string): DynamicB
   const opConvRateSamples: PeerSample[] = [];
   const dsoSamples: PeerSample[] = [];
   const dolSamples: PeerSample[] = [];
+  const dflSamples: PeerSample[] = [];
+  const dtlSamples: PeerSample[] = [];
   const inventoryRevenueRatioSamples: PeerSample[] = [];
   const apTurnoverSamples: PeerSample[] = [];
   const invTurnoverSamples: PeerSample[] = [];
@@ -1471,11 +1475,15 @@ export function getDynamicIndustryBenchmark(industryCodeInput: string): DynamicB
           if (Number.isFinite(val) && Math.abs(val) <= 25) {
             dflV = val;
             specCollector.dfl.push(val);
+            dflSamples.push({ stock_id: sid, name: pname, value: val });
           }
         }
         if (dolV !== null && dflV !== null) {
           const dtlV = dolV * dflV;
-          if (Number.isFinite(dtlV) && Math.abs(dtlV) <= 40) specCollector.dtl.push(dtlV);
+          if (Number.isFinite(dtlV) && Math.abs(dtlV) <= 40) {
+            specCollector.dtl.push(dtlV);
+            dtlSamples.push({ stock_id: sid, name: pname, value: dtlV });
+          }
         }
       }
 
@@ -1686,6 +1694,8 @@ export function getDynamicIndustryBenchmark(industryCodeInput: string): DynamicB
       op_conversion_rate: opConvRateSamples,
       dso: dsoSamples,
       dol: dolSamples,
+      dfl: dflSamples,
+      dtl: dtlSamples,
       inventory_revenue_ratio: inventoryRevenueRatioSamples,
       ap_turnover: apTurnoverSamples,
       inv_turnover: invTurnoverSamples,
