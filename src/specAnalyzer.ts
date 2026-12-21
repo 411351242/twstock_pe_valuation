@@ -523,7 +523,7 @@ export function evaluateNormativeSpec(params: EvaluateSpecParams): SpecEvaluatio
         condition_text: conditionText,
         passed: null,
         status: 'na',
-        status_label: primary.na_label || secondary.na_label ? 'N/A（防呆）' : '資料不足',
+        status_label: 'N/A',
         detail: `${reason}${diffParts.length ? ` · ${diffParts.join(' / ')}` : ''}`,
         primary_metric: primary,
         secondary_metric: secondary,
@@ -670,7 +670,7 @@ export function evaluateNormativeSpec(params: EvaluateSpecParams): SpecEvaluatio
         passed: null,
         status: 'na',
         grade: 'na',
-        status_label: 'N/A（防呆）',
+        status_label: 'N/A',
         detail: `${SPEC_NA_LABEL}（近 ${ttmBlock.length} 季 CFO ${fmtBillion(ttmCfo)} / 淨利 ${fmtBillion(ttmNi)}）`,
         value: null,
         na_label: SPEC_NA_LABEL,
@@ -1137,7 +1137,7 @@ export function evaluateNormativeSpec(params: EvaluateSpecParams): SpecEvaluatio
 
   return {
     spec_version: '1.0',
-    independent_notice: '本區塊依《企業評價財務檢核與分析規範》獨立運算產出，不影響原系統 9 項指標與評級分數。',
+    independent_notice: '',
     quarters_available: qCount,
     has_3y_baseline: has3yBaseline,
     baseline_note: baselineNote,
@@ -1294,7 +1294,7 @@ export function evaluateNormativeSpec(params: EvaluateSpecParams): SpecEvaluatio
         {
           id: 'upside_under_5',
           title: '向上空間 <= 5%',
-          threshold_label: '外部估值向上空間 <= 5.0%',
+          threshold_label: '估值向上空間 <= 5.0%',
           recommended_action: '賣出',
           triggered: isUpsideSellTriggered,
           status: isUpsideSellTriggered ? 'triggered_sell' : 'safe',

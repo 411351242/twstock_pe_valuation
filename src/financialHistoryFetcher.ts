@@ -17,6 +17,7 @@ import {
 import { ensureMonthlyRevenueHistory } from './revenueFetcher.js';
 import { getShareholdingData } from './shareholding.js';
 import { AnnualPriceRow, MopsReportRow, store } from './store.js';
+import { fetchAnnualPricesViaYfinanceBatch } from './yfinanceFallback.js';
 
 export { parseListedYearsAgo, resolveDesiredHistoryDepth };
 export const DISPLAY_QUARTER_DEPTH = TARGET_MIN_QUARTERS;
@@ -97,7 +98,88 @@ export function parseTwseFmnptkPayload(
   return out.sort((a, b) => b.year - a.year).slice(0, 12);
 }
 
-async function fetchTwseFmnptkAnnualPrices(stockId: string): Promise<AnnualPriceRow[]> {
+/**
+ * 解析 TWSE OpenAPI 全市場歷年（最新完整年度）個股成交資訊 (/v1/exchangeReport/FMNPTK_ALL)
+ * 單一請求即可補齊全體上市公司最新完整年度高低均價與成交量。
+ */
+export function parseTwseFmnptkAllPayload(payload: unknown): Map<string, AnnualPriceRow> {
+  const out = new Map<string, AnnualPriceRow>();
+  if (!Array.isArray(payload)) return out;
+
+  for (const item of payload) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const sid = String(rec.Code ?? '').trim();
+    if (!/^[A-Za-z0-9]{2,10}$/.test(sid)) continue;
+    const rawYr = parseInt(String(rec.Year ?? '').replace(/\D/g, ''), 10);
+    if (!Number.isInteger(rawYr) || rawYr <= 0) continue;
+    const year = rawYr < 1911 ? rawYr + 1911 : rawYr;
+    const hi = parseTwseNum(rec.HighestPrice);
+    const lo = parseTwseNum(rec.LowestPrice);
+    const avg = parseTwseNum(rec.AvgClosingPrice);
+    const vol = parseTwseNum(rec.TradeVolume);
+    if (!Number.isFinite(hi) || !Number.isFinite(lo) || hi <= 0 || lo <= 0) continue;
+
+    out.set(sid, {
+      stock_id: sid,
+      year,
+      year_tw: String(year - 1911),
+      price_high: hi,
+      price_low: lo,
+      avg_close: Number.isFinite(avg) && avg > 0 ? Math.round(avg * 100) / 100 : hi,
+      trade_volume: Number.isFinite(vol) && vol > 0 ? Math.round(vol) : 0,
+    });
+  }
+
+  return out;
+}
+
+export async function fetchTwseFmnptkAllAnnualPrices(): Promise<Map<string, AnnualPriceRow>> {
+  const url = 'https://openapi.twse.com.tw/v1/exchangeReport/FMNPTK_ALL';
+  try {
+    const resp = await fetchWithRetry(
+      url,
+      {
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) StockValuationBot/1.0',
+        },
+      },
+      { timeoutMs: 25_000, retries: 1, baseDelayMs: 400, hostKey: 'openapi.twse.com.tw' }
+    );
+    if (!resp.ok) return new Map();
+    const json = await resp.json();
+    return parseTwseFmnptkAllPayload(json);
+  } catch {
+    return new Map();
+  }
+}
+
+export type AnnualPriceFetchStatus =
+  | 'ok'
+  | 'empty'
+  | 'timeout'
+  | 'rate_limited'
+  | 'http_error'
+  | 'network_error';
+
+export interface AnnualPriceFetchResult {
+  rows: AnnualPriceRow[];
+  status: AnnualPriceFetchStatus;
+  httpStatus?: number;
+  error?: string;
+}
+
+export function classifyFetchError(err: unknown): AnnualPriceFetchStatus {
+  const msg = String((err as Error)?.message || err || '').toLowerCase();
+  if (msg.includes('timeout') || msg.includes('abort')) return 'timeout';
+  if (msg.includes('429') || msg.includes('too many')) return 'rate_limited';
+  return 'network_error';
+}
+
+export async function fetchTwseFmnptkAnnualPricesWithMeta(
+  stockId: string
+): Promise<AnnualPriceFetchResult> {
   const url = `https://www.twse.com.tw/rwd/zh/afterTrading/FMNPTK?stockNo=${encodeURIComponent(
     stockId
   )}&response=json`;
@@ -110,15 +192,49 @@ async function fetchTwseFmnptkAnnualPrices(stockId: string): Promise<AnnualPrice
           'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) StockValuationBot/1.0',
         },
       },
-      { timeoutMs: 12000, retries: 1, baseDelayMs: 350, hostKey: 'www.twse.com.tw' }
+      { timeoutMs: 18_000, retries: 2, baseDelayMs: 650, maxDelayMs: 5_000, hostKey: 'www.twse.com.tw' }
     );
-    if (!resp.ok) return [];
+    if (resp.status === 429 || resp.status === 403) {
+      return {
+        rows: [],
+        status: 'rate_limited',
+        httpStatus: resp.status,
+        error: `TWSE HTTP ${resp.status}`,
+      };
+    }
+    if (!resp.ok) {
+      return {
+        rows: [],
+        status: 'http_error',
+        httpStatus: resp.status,
+        error: `TWSE HTTP ${resp.status}`,
+      };
+    }
     const json = await resp.json();
-    if (json?.stat && json.stat !== 'OK') return [];
-    return parseTwseFmnptkPayload(stockId, json);
-  } catch {
-    return [];
+    if (json?.stat && json.stat !== 'OK') {
+      return {
+        rows: [],
+        status: 'empty',
+        error: String(json.stat),
+      };
+    }
+    const rows = parseTwseFmnptkPayload(stockId, json);
+    return rows.length > 0
+      ? { rows, status: 'ok' }
+      : { rows: [], status: 'empty', error: '無年度交易資料' };
+  } catch (err) {
+    const kind = classifyFetchError(err);
+    return {
+      rows: [],
+      status: kind,
+      error: (err as Error)?.message || String(err),
+    };
   }
+}
+
+export async function fetchTwseFmnptkAnnualPrices(stockId: string): Promise<AnnualPriceRow[]> {
+  const res = await fetchTwseFmnptkAnnualPricesWithMeta(stockId);
+  return res.rows;
 }
 
 async function fetchFinMindDataset(
@@ -306,7 +422,9 @@ async function ensureAnnualPriceHistory(
   }
 
   const merged = new Map<number, AnnualPriceRow>(existing.map((r) => [r.year, { ...r }]));
-  const twseAnnual = await fetchTwseFmnptkAnnualPrices(stockId);
+  const twseRes = await fetchTwseFmnptkAnnualPricesWithMeta(stockId);
+  const twseAnnual = twseRes.rows;
+  let usedSource = twseAnnual.length > 0 ? 'twse_fmnptk' : '';
   for (const row of twseAnnual) {
     const cur = merged.get(row.year);
     if (cur) {
@@ -322,7 +440,32 @@ async function ensureAnnualPriceHistory(
     }
   }
 
-  // Fallback to FinMind only if TWSE FMNPTK didn't yield enough years and FinMind isn't blocked
+  // Fallback 1: Python yfinance batch adapter (when installed in runtime)
+  let yfRowsCount = 0;
+  if (merged.size < desiredPriceYears) {
+    const yfRes = await fetchAnnualPricesViaYfinanceBatch([stockId], desiredPriceYears);
+    const yfRows = yfRes.rowsByStock.get(stockId) ?? [];
+    yfRowsCount = yfRows.length;
+    if (yfRows.length > 0) {
+      usedSource = usedSource ? `${usedSource}+yfinance` : 'yfinance';
+      for (const row of yfRows) {
+        const cur = merged.get(row.year);
+        if (cur) {
+          merged.set(row.year, {
+            ...cur,
+            price_high: Math.max(cur.price_high || 0, row.price_high),
+            price_low: cur.price_low > 0 ? Math.min(cur.price_low, row.price_low) : row.price_low,
+            avg_close: cur.avg_close > 0 ? cur.avg_close : row.avg_close,
+            trade_volume: Math.max(cur.trade_volume || 0, row.trade_volume),
+          });
+        } else {
+          merged.set(row.year, row);
+        }
+      }
+    }
+  }
+
+  // Fallback 2: FinMind only if still missing enough years and FinMind isn't blocked
   if (merged.size < desiredPriceYears && !isFinMindBlocked()) {
     const startYear = Math.max(2015, currentYear - Math.max(5, desiredPriceYears));
     const dailyRows = await fetchFinMindDataset('TaiwanStockPrice', stockId, `${startYear}-01-01`);
@@ -386,12 +529,72 @@ async function ensureAnnualPriceHistory(
     }
   }
 
-  if (merged.size > existing.length || twseAnnual.length > 0) {
-    const nextList = Array.from(merged.values())
-      .sort((a, b) => b.year - a.year)
-      .slice(0, 12);
-    store.annualPrices.set(stockId, nextList);
-    store.db.upsertAnnualPrices(nextList);
+  const finalRows = Array.from(merged.values())
+    .sort((a, b) => b.year - a.year)
+    .slice(0, 12);
+  if (merged.size > existing.length || twseAnnual.length > 0 || yfRowsCount > 0) {
+    store.annualPrices.set(stockId, finalRows);
+    store.db.upsertAnnualPrices(finalRows);
+    store.bumpBenchmarkVersion();
+  }
+
+  // Record explicit per-stock annual_prices status flag in SQLite
+  const comp = store.companies.get(stockId) ?? null;
+  const listedYears = parseListedYearsAgo(comp?.listed_date);
+  const depth = resolveDesiredHistoryDepth(stockId);
+  const hasPriorYearNow = finalRows.some((r) => r.year === currentYear - 1 && r.price_high > 0);
+  if (finalRows.length >= depth.minPriceYears && hasPriorYearNow) {
+    store.db.upsertStockDataFlag({
+      stock_id: stockId,
+      dimension: 'annual_prices',
+      reason_code: 'ok',
+      source: usedSource || 'twse_fmnptk',
+      detail: `已達 ${finalRows.length} 年年度股價`,
+    });
+  } else if (twseRes.status === 'timeout') {
+    store.db.upsertStockDataFlag({
+      stock_id: stockId,
+      dimension: 'annual_prices',
+      reason_code: 'transient_timeout',
+      source: 'twse_fmnptk',
+      detail: twseRes.error || 'TWSE FMNPTK 逾時',
+      increment_retry: true,
+    });
+  } else if (twseRes.status === 'rate_limited') {
+    store.db.upsertStockDataFlag({
+      stock_id: stockId,
+      dimension: 'annual_prices',
+      reason_code: 'rate_limited',
+      source: 'twse_fmnptk',
+      detail: twseRes.error || 'TWSE 限流',
+      increment_retry: true,
+    });
+  } else if (twseRes.status === 'http_error' || twseRes.status === 'network_error') {
+    store.db.upsertStockDataFlag({
+      stock_id: stockId,
+      dimension: 'annual_prices',
+      reason_code: twseRes.status,
+      source: 'twse_fmnptk',
+      detail: twseRes.error || 'TWSE 請求失敗',
+      increment_retry: true,
+    });
+  } else if (listedYears !== null && listedYears < 3.5) {
+    store.db.upsertStockDataFlag({
+      stock_id: stockId,
+      dimension: 'annual_prices',
+      reason_code: 'new_listing',
+      source: usedSource || 'twse_fmnptk',
+      detail: `掛牌約 ${listedYears.toFixed(1)} 年（現有 ${finalRows.length} 年）`,
+    });
+  } else {
+    store.db.upsertStockDataFlag({
+      stock_id: stockId,
+      dimension: 'annual_prices',
+      reason_code: finalRows.length <= 1 ? 'no_source_history' : 'partial_data',
+      source: usedSource || 'twse_fmnptk',
+      detail: twseRes.error || `現有 ${finalRows.length}/${depth.minPriceYears} 年年度股價`,
+      increment_retry: true,
+    });
   }
 }
 

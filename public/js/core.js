@@ -123,7 +123,7 @@ function updateApiConnectionPanelUi() {
     } else {
       line.textContent = stored
         ? `已連線：${stored.replace(/\/api$/, '')}`
-        : '已連線至本機後端';
+        : '已連線至即時服務';
     }
   }
 }
@@ -178,12 +178,20 @@ function filterAndSortPublishedRows(rows, params) {
 
   const sortBy = params.get('sort_by') || 'best_risk_reward';
   const sortDir = params.get('sort_dir') === 'asc' ? 1 : -1;
+  const getNumericVal = (row) => {
+    if (sortBy === 'div_yield' && row.div_yield === undefined && row['殖利率(%)'] === undefined) {
+      const p = Number(row.price_current ?? row['目前股價'] ?? 0);
+      const d = Number(row.cash_div ?? row['現金股利'] ?? 0);
+      return p > 0 ? (d / p) * 100 : 0;
+    }
+    return Number(row[sortBy] ?? 0);
+  };
   filtered.sort((a, b) => {
     if (sortBy === 'stock_id') {
       return String(a.stock_id ?? '').localeCompare(String(b.stock_id ?? '')) * sortDir;
     }
-    const va = Number(a[sortBy] ?? 0);
-    const vb = Number(b[sortBy] ?? 0);
+    const va = getNumericVal(a);
+    const vb = getNumericVal(b);
     if (va !== vb) return (va - vb) * sortDir;
     return Number(b.best_risk_reward ?? 0) - Number(a.best_risk_reward ?? 0);
   });
@@ -346,7 +354,7 @@ async function loadCompaniesData() {
     } else {
       const resp = await fetch(`${API}/companies`);
       const json = await resp.json();
-      if (!resp.ok || !json.data) throw new Error('API 無法取得公司清單');
+      if (!resp.ok || !json.data) throw new Error('無法取得公司清單');
       data = json.data;
     }
     allCompanies = Array.isArray(data) ? data : [];
@@ -357,7 +365,7 @@ async function loadCompaniesData() {
     if (btnTxtEl) {
       btnTxtEl.textContent = isReadOnlyPublishedMode
         ? `瀏覽發布結果 (${peEligibleCount} 檔)`
-        : `開始市場掃描（僅讀本地資料庫 · ${peEligibleCount} 檔）`;
+        : `開始市場掃描 (${peEligibleCount} 檔)`;
     }
     initIndustryDropdown();
   } catch (e) {
@@ -666,7 +674,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   await detectApiConnectionMode();
   updateApiConnectionPanelUi();
   if (!isBackendConnected && !isReadOnlyPublishedMode) {
-    showAlert('後端 API 無法連線，且無已驗證發布資料', 'error');
+    showAlert('目前無法連線至資料服務，請稍後再試', 'error');
   }
   await checkDbStatus();
   await loadCompaniesData();

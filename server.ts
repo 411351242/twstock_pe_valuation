@@ -48,6 +48,7 @@ import {
   stopAutoSyncScheduler,
   updateSchedulerConfig,
 } from './src/scheduler.js';
+import { buildDataHealthReport } from './src/dataHealth.js';
 
 const STOCK_ID_REGEX = /^[A-Za-z0-9]{2,10}$/;
 
@@ -72,6 +73,11 @@ const ALLOWED_SORT_FIELDS = new Set<ScanSortBy>([
   'eps_this_year',
   'eps_next_year',
   'price_current',
+  'price_lower_con',
+  'upside_best',
+  'downside_best',
+  'div_yield',
+  'warnings_count',
   'cash_div',
   'stock_id',
   'tier',
@@ -625,6 +631,19 @@ export function createApp(): Express {
 
   app.get('/api/db/status', (_req: Request, res: Response) => {
     return ok(res, store.getDbStatus());
+  });
+
+  app.get('/api/data/health', async (req: Request, res: Response) => {
+    try {
+      const dimension = String(req.query?.dimension ?? '').trim();
+      const search = String(req.query?.search ?? '').trim();
+      const rawLimit = Number(req.query?.limit ?? 200);
+      const limit = Number.isFinite(rawLimit) ? rawLimit : 200;
+      const report = await buildDataHealthReport({ dimension, search, limit });
+      return ok(res, report);
+    } catch (e) {
+      return err(res, `檢驗資料健康失敗: ${(e as Error).message}`, 500);
+    }
   });
 
   app.post('/api/db/sync', async (req: Request, res: Response) => {

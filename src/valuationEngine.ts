@@ -70,7 +70,7 @@ function epsFallback(
   } else if (Number.isFinite(ttmEps) && ttmEps > EPS_MIN_THRESHOLD) {
     eps = ttmEps;
   } else {
-    throw new ValuationSkipError('損益表無資料且 BWIBBU 無法提供 EPS，無法進行估值');
+    throw new ValuationSkipError('損益表無資料且無有效市場 EPS，無法進行估值');
   }
 
   if (Math.abs(eps) < EPS_MIN_THRESHOLD) {
@@ -905,7 +905,7 @@ function evaluateStep61GrowthDiagnostics(
       warning: {
         code: 'PE_EXPANSION_DIVERGENCE',
         severity: 'warning',
-        stage: 'Step 6.1',
+        stage: '估值合理性',
         title: '本益比擴張與 EPS 成長背離',
         detail: `今年 P/E 上緣年變動 ${pePct}%，但同期 EPS 成長僅 ${epsPct}%，股價空間可能受本益比膨脹驅動`,
       },
@@ -918,7 +918,7 @@ function evaluateStep61GrowthDiagnostics(
       warning: {
         code: 'PE_EXTREME_JUMP',
         severity: 'warning',
-        stage: 'Step 6.1',
+        stage: '估值合理性',
         title: '本益比／EPS 單年變動劇烈',
         detail: `最近年度 P/E 變動 ${pePct}%、EPS 變動 ${epsPct}%，數值跳動幅度較大`,
       },
@@ -950,7 +950,7 @@ function collectQualityWarnings(params: {
     warnings.push({
       code: 'PREFERRED_SHARES',
       severity: 'warning',
-      stage: 'Step 3',
+      stage: '股本結構',
       title: '存在特別股股本稀釋考量',
       detail: `該公司流通在外含特別股 ${(prefShares / 1e4).toLocaleString()} 萬股（約佔普通股 ${ratioPct}%），計算普通股可分配盈餘時須額外留意特別股股息扣除`,
     });
@@ -998,7 +998,7 @@ function collectQualityWarnings(params: {
       warnings.push({
         code: 'ALREADY_EX_DIVIDEND',
         severity: 'info',
-        stage: 'Step 8',
+        stage: '股利除息',
         title: '已除息年度免重複扣息',
         detail: divInfo.dividend_status_label,
       });
@@ -1010,9 +1010,9 @@ function collectQualityWarnings(params: {
       warnings.push({
         code: 'PARTIAL_DIVIDEND_SNAPSHOT',
         severity: 'info',
-        stage: 'Step 8',
+        stage: '股利除息',
         title: '單期股利可能低於全年實發水準',
-        detail: `現金股利快取彙總為 ${divInfo.raw_cash_div.toFixed(2)} 元（${divInfo.period_count} 期），但依收盤殖利率反推年股利約 ${divInfo.bwibbu_implied_div.toFixed(2)} 元，若屬季配／半年配請留意各期資料完整性`,
+        detail: `現金股利紀錄彙總為 ${divInfo.raw_cash_div.toFixed(2)} 元（${divInfo.period_count} 期），但依收盤殖利率反推年股利約 ${divInfo.bwibbu_implied_div.toFixed(2)} 元，若屬季配／半年配請留意各期資料完整性`,
       });
     }
   }
@@ -1021,7 +1021,7 @@ function collectQualityWarnings(params: {
     warnings.push({
       code: 'REVENUE_WINDOW_FALLBACK',
       severity: 'info',
-      stage: 'Step 4',
+      stage: '營收成長',
       title: '去年同期 6 個月營收不足',
       detail: growthWindowLabel,
     });

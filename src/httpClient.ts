@@ -170,17 +170,19 @@ export async function fetchWithRetry(
   let lastError: Error | null = null;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-
     try {
-      const resp = await limiter.run(() =>
-        fetch(url, {
-          ...init,
-          signal: init.signal ?? controller.signal,
-        })
-      );
-      clearTimeout(timer);
+      const resp = await limiter.run(async () => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(new Error(`Timeout after ${timeoutMs}ms: ${url}`)), timeoutMs);
+        try {
+          return await fetch(url, {
+            ...init,
+            signal: init.signal ?? controller.signal,
+          });
+        } finally {
+          clearTimeout(timer);
+        }
+      });
 
       if (resp.status === 429 || (resp.status >= 500 && resp.status <= 504)) {
         if (resp.status === 429) {
@@ -202,7 +204,6 @@ export async function fetchWithRetry(
       }
       return resp;
     } catch (err) {
-      clearTimeout(timer);
       lastError = err instanceof Error ? err : new Error(String(err));
       if (init.signal?.aborted) {
         limiter.failures += 1;

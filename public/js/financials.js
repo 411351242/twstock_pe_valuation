@@ -524,10 +524,7 @@ function buildCheckMergedPanelHtml(cardId, chartData, fullData) {
           </div>
         </div>
 
-        <div class="ccc-footnote" id="chk7-ccc-note-body">
-          <span>本區呈現雙軌比例時間軸與歷史趨勢；同業位階分布與週轉率、存貨營收比位於上方「同業基準對照」</span>
-          ${showReconcileNote ? `<span>· 產業平均軌依平均 DPO/DIO/DSO 幾何閉合（原平均 CCC ${rawPeerCccMean.toFixed(1)} 天）</span>` : ''}
-        </div>
+        ${showReconcileNote ? `<div class="ccc-footnote" id="chk7-ccc-note-body"><span>產業平均軌依平均 DPO/DIO/DSO 幾何閉合（原平均 CCC ${rawPeerCccMean.toFixed(1)} 天）</span></div>` : ''}
       </div>
     `;
   }
@@ -1197,11 +1194,11 @@ function renderMopsStatementsTable(tab) {
        </div>`
     : hasIxbrl
     ? `<div style="margin-bottom:12px; padding:8px 12px; border-radius:8px; background:rgba(34,197,94,0.1); border:1px solid rgba(34,197,94,0.28); color:var(--emerald); font-size:12px;">
-         資料來源：MOPS iXBRL 季報
+         資料來源：MOPS 完整季報
        </div>`
     : `<div style="margin-bottom:12px; padding:8px 12px; border-radius:8px; background:rgba(34,197,94,0.1); border:1px solid rgba(34,197,94,0.28); color:var(--emerald); font-size:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-         <span>資料來源：MOPS 官方彙總季報（欲查看研發費用／應收存貨等細項可升級 iXBRL）</span>
-         <button type="button" class="btn-secondary btn-compact" onclick="syncMopsAndReloadModal()">升級 iXBRL 明細</button>
+         <span>資料來源：MOPS 官方彙總季報（可更新取得研發費用與資產負債細項）</span>
+         <button type="button" class="btn-secondary btn-compact" onclick="syncMopsAndReloadModal()">更新完整明細</button>
        </div>`;
 
   let html = '';
@@ -1364,7 +1361,7 @@ function renderMopsStatementsTable(tab) {
                     ${isUnqualified ? '無保留意見' : '非無保留意見'}
                   </span>
                 </td>
-                <td>${r.is_estimated ? '<span style="color:var(--orange-lite);">TWSE 推估</span>' : '<a href="https://mopsov.twse.com.tw/server-java/t164sb01" target="_blank" rel="noopener noreferrer" style="color:var(--orange-lite);">MOPS iXBRL</a>'}</td>
+                <td>${r.is_estimated ? '<span style="color:var(--orange-lite);">TWSE 推估</span>' : '<a href="https://mopsov.twse.com.tw/server-java/t164sb01" target="_blank" rel="noopener noreferrer" style="color:var(--orange-lite);">MOPS 財報</a>'}</td>
                 <td style="color:var(--text-soft);font-family:var(--font-mono);">${r.updated_at || '—'}</td>
               </tr>
             `;

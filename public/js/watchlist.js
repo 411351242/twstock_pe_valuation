@@ -40,6 +40,7 @@ async function loadWatchlist() {
       watchlistItems = json.data;
       updateWatchlistButtonState();
       renderWatchlistTable();
+      if (typeof refreshScanWatchlistStars === 'function') refreshScanWatchlistStars();
     }
   } catch (err) {
     console.warn('載入觀察清單失敗:', err);
@@ -89,6 +90,7 @@ async function saveWatchlistStock(stockId, note = '', targetBuyPrice = null) {
     watchlistItems = json.data || [];
     updateWatchlistButtonState();
     renderWatchlistTable();
+    if (typeof refreshScanWatchlistStars === 'function') refreshScanWatchlistStars();
     showAlert(`已將 ${sid} 更新至自選觀察清單`, 'success');
   } catch (err) {
     showAlert(`觀察清單操作失敗：${err.message}`, 'error');
@@ -140,6 +142,7 @@ async function removeWatchlistStock(stockId) {
     watchlistItems = json.data || [];
     updateWatchlistButtonState();
     renderWatchlistTable();
+    if (typeof refreshScanWatchlistStars === 'function') refreshScanWatchlistStars();
     showAlert(`已將 ${sid} 從觀察清單移除`, 'info');
   } catch (err) {
     showAlert(`移除失敗：${err.message}`, 'error');

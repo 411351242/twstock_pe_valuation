@@ -32,7 +32,6 @@ export interface CrawlerState {
   started_at: string | null;
   completed_at: string | null;
   elapsed_seconds: number;
-  eta_seconds: number;
   speed_sps: number;
   status_text: string;
   recent_logs: string[];
@@ -70,7 +69,6 @@ const crawlerState: CrawlerState = {
   started_at: null,
   completed_at: null,
   elapsed_seconds: 0.0,
-  eta_seconds: 0.0,
   speed_sps: 0.0,
   status_text: '未啟動',
   recent_logs: [],
@@ -106,6 +104,32 @@ export function isBatchMopsCrawlerRunning(): boolean {
   return crawlerState.is_running || isMopsBatchRunning();
 }
 
+function persistFullSyncCheckpoint(
+  status: 'idle' | 'running' | 'completed' | 'aborted' | 'failed',
+  extraMessage?: string
+): void {
+  try {
+    store.db.upsertSyncCheckpoint({
+      run_key: 'full_market_sync',
+      run_id: crawlerState.started_at || '',
+      status,
+      phase: crawlerState.workflow_phase,
+      phase_label: crawlerState.phase_label,
+      last_stock_id: crawlerState.current_stock,
+      last_stock_name: crawlerState.current_name,
+      processed_count: crawlerState.phase_current || crawlerState.current_index,
+      total_count: crawlerState.phase_total || crawlerState.total_stocks,
+      success_count: crawlerState.success_count,
+      error_count: crawlerState.error_count,
+      message: extraMessage || crawlerState.status_text,
+      started_at: crawlerState.started_at,
+      completed_at: crawlerState.completed_at,
+    });
+  } catch {
+    // non-fatal checkpoint guard
+  }
+}
+
 export function getCrawlerStatus(): CrawlerState {
   const st: CrawlerState = {
     ...crawlerState,
@@ -122,10 +146,6 @@ export function getCrawlerStatus(): CrawlerState {
       }
     } else if (st.current_index > 0 && elapsed > 0.5) {
       st.speed_sps = Math.round((st.current_index / elapsed) * 100) / 100;
-    }
-
-    if (st.percent >= 2 && st.percent < 100 && elapsed > 1) {
-      st.eta_seconds = Math.max(0, Math.round((elapsed * (100 - st.percent)) / st.percent));
     }
   }
   return st;
@@ -221,7 +241,7 @@ export function startBatchMopsCrawler(opts: {
   startedEpochMs = Date.now();
   gapPhaseStartedEpochMs = 0;
   setMopsBatchRunning(true);
-  const workerCount = Math.min(4, Math.max(1, Number(opts.concurrency ?? 3)));
+  const workerCount = Math.min(2, Math.max(1, Number(opts.concurrency ?? 2)));
   const shouldAutoScan = Boolean(opts.auto_scan_after_sync);
   const isTargetedSubset = Boolean(opts.stock_ids?.length && opts.stock_ids.length <= 20);
   const totalPhases = isTargetedSubset ? (shouldAutoScan ? 2 : 1) : shouldAutoScan ? 5 : 4;
@@ -239,9 +259,8 @@ export function startBatchMopsCrawler(opts: {
     started_at: new Date().toISOString().slice(0, 19).replace('T', ' '),
     completed_at: null,
     elapsed_seconds: 0.0,
-    eta_seconds: 0.0,
     speed_sps: 0.0,
-    status_text: '正在準備整批同步（TWSE + MOPS 月營收/三大財報彙總表）...',
+    status_text: '正在準備整批同步（市場行情、月營收與季度財報）...',
     recent_logs: [],
     scanner_running: false,
     auto_scan_after_sync: shouldAutoScan,
@@ -254,12 +273,13 @@ export function startBatchMopsCrawler(opts: {
     phase_total: 0,
     phase_percent: 0,
   });
+  persistFullSyncCheckpoint('running', crawlerState.status_text);
 
   void (async () => {
     logMsg(
       isTargetedSubset
         ? `指定標的同步啟動（共 ${opts.stock_ids?.length ?? 0} 檔 · 併發度 ${workerCount}）`
-        : `全市場整批同步啟動（依月整批營收 t21sc03 + 依季整批三大財報 t163sb04/05/20 + 缺漏股價補齊${
+        : `全市場整批同步啟動（月營收 + 季度財報 + 缺漏股價補齊${
             shouldAutoScan ? ' · 完成後重算市場掃描' : ''
           }）`
     );
@@ -275,7 +295,7 @@ export function startBatchMopsCrawler(opts: {
         crawlerState.phase_percent = 10;
 
         if (opts.sync_twse_first !== false) {
-          logMsg(`【步驟 1/${totalPhases}】同步 TWSE 全市場基礎表並即時寫入 twstock.sqlite...`);
+          logMsg(`【步驟 1/${totalPhases}】同步 TWSE 全市場基礎資料...`);
           crawlerState.status_text = `【步驟 1/${totalPhases}】正在同步 TWSE 全市場日行情、公司清單與除權息...`;
           const twseRes = await syncAllTwseData({ waitForExisting: true });
           const twseErrors = Array.isArray(twseRes.errors) ? twseRes.errors.map(String) : [];
@@ -287,10 +307,10 @@ export function startBatchMopsCrawler(opts: {
           } else if (!twseRes.critical_quote_ok) {
             logMsg(`【步驟 1/${totalPhases}】警告：日行情未更新成功${twseErrors.length ? `（${twseErrors.join('；')}）` : ''}。`);
           } else if (twseErrors.length > 0) {
-            logMsg(`【步驟 1/${totalPhases}】TWSE 基礎表已提交 SQLite（${twseErrors.length} 項次要端點失敗）。`);
+            logMsg(`【步驟 1/${totalPhases}】TWSE 基礎資料已保存（${twseErrors.length} 項次要項目失敗）。`);
           } else {
             logMsg(
-              `【步驟 1/${totalPhases}】TWSE 全市場基礎表已寫入 SQLite（基準日 ${String(
+              `【步驟 1/${totalPhases}】TWSE 全市場基礎資料已更新（基準日 ${String(
                 twseRes.last_quote_date || '最新'
               )} · 上市公司 ${String(twseRes.companies_count ?? 0)} 檔）。`
             );
@@ -314,8 +334,8 @@ export function startBatchMopsCrawler(opts: {
         crawlerState.phase_current = 0;
         crawlerState.phase_total = 36;
         crawlerState.phase_percent = 0;
-        crawlerState.status_text = `【步驟 2/${totalPhases}】正在整批下載 MOPS 近 36 個月全市場月營收並按月寫入 SQLite...`;
-        logMsg(`【步驟 2/${totalPhases}】啟動依「月份」整批抓取全市場月營收（MOPS t21sc03 國內＋KY，跳過已完整歷史月份）...`);
+        crawlerState.status_text = `【步驟 2/${totalPhases}】正在整批下載 MOPS 近 36 個月全市場月營收...`;
+        logMsg(`【步驟 2/${totalPhases}】啟動依「月份」整批抓取全市場月營收（跳過已完整歷史月份）...`);
 
         const revRes = await syncBatchMopsMonthlyRevenues({
           months: 36,
@@ -340,7 +360,7 @@ export function startBatchMopsCrawler(opts: {
 
         if (stopRequested) {
           crawlerState.workflow_phase = 'aborted';
-          logMsg('收到使用者中斷指令，已同步月營收皆已寫入 SQLite。');
+          logMsg('收到使用者中斷指令，已同步月營收皆已保存。');
           crawlerState.status_text = '已手動中斷（已抓取月營收已保存）';
           return;
         }
@@ -353,7 +373,7 @@ export function startBatchMopsCrawler(opts: {
         crawlerState.phase_total = 20;
         crawlerState.phase_percent = 0;
         crawlerState.status_text = `【步驟 3/${totalPhases}】正在依季度整批抓取 MOPS 全市場三大財報彙總表（損益／資產負債／現金流）...`;
-        logMsg(`【步驟 3/${totalPhases}】啟動依「季度」整批抓取近 20 季全市場三大報表彙總（每季僅 3 次 POST 覆蓋全市場）...`);
+        logMsg(`【步驟 3/${totalPhases}】啟動依「季度」整批抓取近 20 季全市場三大報表彙總...`);
 
         const finRes = await syncBatchMopsQuarterlyFinancials({
           quarters: 20,
@@ -379,7 +399,7 @@ export function startBatchMopsCrawler(opts: {
 
         if (stopRequested) {
           crawlerState.workflow_phase = 'aborted';
-          logMsg('收到使用者中斷指令，已抓取三大財報皆已寫入 SQLite。');
+          logMsg('收到使用者中斷指令，已抓取三大財報皆已保存。');
           crawlerState.status_text = '已手動中斷（已抓取財報已保存）';
           return;
         }
@@ -451,11 +471,11 @@ export function startBatchMopsCrawler(opts: {
         completedCleanly = true;
         if (!shouldAutoScan) {
           crawlerState.workflow_phase = 'completed';
-          crawlerState.status_text = '完整同步完成（資料庫已達掃描完整標準）';
+          crawlerState.status_text = '完整同步完成（資料已達掃描完整標準）';
           crawlerState.completed_at = new Date().toISOString().slice(0, 19).replace('T', ' ');
         }
       } else {
-        crawlerState.status_text = `【步驟 ${gapPhaseIdx}/${totalPhases}】正在補齊剩餘 ${residualTargets.length} 檔年度股價 (FMNPTK) 與零星季報並即時寫入 SQLite...`;
+        crawlerState.status_text = `【步驟 ${gapPhaseIdx}/${totalPhases}】正在補齊剩餘 ${residualTargets.length} 檔年度股價與零星季報...`;
 
         let cursor = 0;
         const totalResidual = residualTargets.length;
@@ -497,6 +517,9 @@ export function startBatchMopsCrawler(opts: {
             crawlerState.percent = round1(gapStartPct + gapWeight * (crawlerState.phase_current / totalResidual));
             crawlerState.status_text = `【步驟 ${gapPhaseIdx}/${totalPhases}】補齊剩餘缺漏 (${crawlerState.phase_current}/${totalResidual}) · ${item.stock_id} ${item.company_name}`;
 
+            if (crawlerState.phase_current % 10 === 0 || crawlerState.phase_current === totalResidual) {
+              persistFullSyncCheckpoint('running');
+            }
             if (crawlerState.phase_current % 25 === 0 || crawlerState.phase_current === totalResidual) {
               const progressNote = `餘缺補齊進度 ${crawlerState.phase_current}/${totalResidual}（全市場累計達標 ${crawlerState.success_count}/${total} · 尚缺 ${crawlerState.error_count} 檔）`;
               logMsg(progressNote);
@@ -509,19 +532,21 @@ export function startBatchMopsCrawler(opts: {
 
         if (stopRequested) {
           crawlerState.workflow_phase = 'aborted';
-          logMsg(`收到中斷指令，已停止（已補齊資料皆已即時寫入 SQLite）。`);
+          logMsg(`收到中斷指令，已停止（已補齊資料皆已保存）。`);
           crawlerState.status_text = '已手動中斷（已同步部分已保存）';
+          persistFullSyncCheckpoint('aborted');
         } else {
           logMsg(
-            `全市場同步結束並已持久化至 twstock.sqlite！總達標/更新: ${crawlerState.success_count}/${total} 檔（餘缺補齊: ${residualRepaired} 檔），新股/異常仍缺: ${crawlerState.error_count} 檔`
+            `全市場同步完成！總達標/更新: ${crawlerState.success_count}/${total} 檔（餘缺補齊: ${residualRepaired} 檔），新股/異常仍缺: ${crawlerState.error_count} 檔`
           );
           completedCleanly = true;
           crawlerState.percent = gapEndPct;
           crawlerState.phase_percent = 100;
           if (!shouldAutoScan) {
             crawlerState.workflow_phase = 'completed';
-            crawlerState.status_text = '完整同步＋持久化寫入完成';
+            crawlerState.status_text = '全市場資料同步完成';
             crawlerState.completed_at = new Date().toISOString().slice(0, 19).replace('T', ' ');
+            persistFullSyncCheckpoint('completed');
           }
         }
       }
@@ -529,6 +554,7 @@ export function startBatchMopsCrawler(opts: {
       crawlerState.workflow_phase = 'failed';
       logMsg(`批次更新異常中止: ${(err as Error).message}`);
       crawlerState.status_text = `執行失敗: ${(err as Error).message}`;
+      persistFullSyncCheckpoint('failed');
     } finally {
       setMopsBatchRunning(false);
     }
@@ -538,13 +564,13 @@ export function startBatchMopsCrawler(opts: {
       const scanStartPct = isTargetedSubset ? 88 : 92;
       crawlerState.workflow_phase = 'local_scan';
       crawlerState.phase_index = scanPhaseIdx;
-      crawlerState.phase_label = '本地市場掃描';
+      crawlerState.phase_label = '市場掃描';
       crawlerState.phase_current = 0;
       crawlerState.phase_total = crawlerState.total_stocks || 0;
       crawlerState.phase_percent = 0;
       crawlerState.auto_scan_status = 'running';
-      crawlerState.status_text = `【步驟 ${scanPhaseIdx}/${totalPhases}】正在讀取本地 SQLite 重算全市場掃描排行...`;
-      logMsg(`【步驟 ${scanPhaseIdx}/${totalPhases}】開始純本地 DB 市場掃描計算與排序...`);
+      crawlerState.status_text = `【步驟 ${scanPhaseIdx}/${totalPhases}】正在重算全市場掃描排行...`;
+      logMsg(`【步驟 ${scanPhaseIdx}/${totalPhases}】開始市場掃描計算與排序...`);
 
       const mirrorTimer = setInterval(() => {
         const s = getScanStatus();
@@ -580,7 +606,7 @@ export function startBatchMopsCrawler(opts: {
           logMsg(
             `【步驟 ${scanPhaseIdx}/${totalPhases}】市場掃描完成（完整 ${scanRes.complete_count}/${scanRes.total_scanned} 檔 · 符合 ${scanRes.total_passed} 檔 · 缺漏 ${scanRes.missing_count} 檔）`
           );
-          crawlerState.status_text = '完整同步＋本地市場掃描完成';
+          crawlerState.status_text = '完整同步＋市場掃描完成';
         }
       } catch (scanErr) {
         clearInterval(mirrorTimer);
@@ -590,6 +616,9 @@ export function startBatchMopsCrawler(opts: {
         crawlerState.status_text = '同步完成，但市場掃描失敗';
       }
       crawlerState.completed_at = new Date().toISOString().slice(0, 19).replace('T', ' ');
+      persistFullSyncCheckpoint(
+        crawlerState.workflow_phase === 'completed' ? 'completed' : 'failed'
+      );
     }
 
     crawlerState.is_running = false;

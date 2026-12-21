@@ -143,7 +143,7 @@ export function evaluateStockCompleteness(
   const quote = store.dailyBwibbu.get(sid);
   const hasQuote = Boolean(quote && Number.isFinite(Number(quote.close_price)) && Number(quote.close_price) > 0);
   if (!hasQuote) {
-    missingFields.push('最新收盤價 (daily_bwibbu)');
+    missingFields.push('最新收盤價');
   }
 
   const realMops = (store.mopsReports.get(sid) ?? []).filter((r) => !r.is_estimated);

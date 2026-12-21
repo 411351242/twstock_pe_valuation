@@ -17,6 +17,11 @@ export type ScanSortBy =
   | 'eps_this_year'
   | 'eps_next_year'
   | 'price_current'
+  | 'price_lower_con'
+  | 'upside_best'
+  | 'downside_best'
+  | 'div_yield'
+  | 'warnings_count'
   | 'cash_div'
   | 'stock_id'
   | 'tier';
@@ -174,7 +179,7 @@ export const scanState: ScanState = {
   missing_ratio: 0,
   coverage_summary: emptyCoverage(),
   missing_stocks: [],
-  status_text: '就緒（僅讀本地資料庫）',
+  status_text: '就緒',
   step: 0,
   results: [],
   total_scanned: 0,
@@ -226,7 +231,7 @@ export function validateBenchmarkDate(
       iso: '',
       reason: rawDate
         ? `基準日格式異常（${rawDate}）`
-        : '本地資料庫尚無有效收盤基準日，請先執行「資料同步」',
+        : '尚無有效收盤基準日，請先執行「資料同步」',
     };
   }
   const y = Number(digits.slice(0, 4));
@@ -309,6 +314,12 @@ function buildSummaryRow(r: Record<string, unknown>, industryCode: string): Reco
   const qualityWarnings = Array.isArray(r.quality_warnings) ? r.quality_warnings : [];
   const warningsCount = Number(r.warnings_count ?? 0);
 
+  const priceCurrent = Number(r.price_current ?? 0);
+  const cashDiv = Number(r.cash_div ?? 0);
+  const divYield = priceCurrent > 0 && Number.isFinite(cashDiv)
+    ? roundTo((cashDiv / priceCurrent) * 100, 2)
+    : 0;
+
   return {
     stock_id: r.stock_id,
     company_name: r.company_name ?? '',
@@ -322,6 +333,7 @@ function buildSummaryRow(r: Record<string, unknown>, industryCode: string): Reco
     price_current: r.price_current ?? 0,
     pb_current: r.pb_current ?? null,
     cash_div: r.cash_div ?? 0,
+    div_yield: divYield,
     eps_this_year: roundTo(epsCy, 2),
     eps_next_year: roundTo(epsNy, 2),
     revenue_growth_rate: growthPct,
@@ -351,6 +363,7 @@ function buildSummaryRow(r: Record<string, unknown>, industryCode: string): Reco
     估值模式: valMode,
     目前股價: r.price_current ?? 0,
     現金股利: r.cash_div ?? 0,
+    '殖利率(%)': divYield,
     '參考價（保守）': rrc.ref_price ?? 0,
     今年預估EPS: roundTo(epsCy, 2),
     明年預估EPS: roundTo(epsNy, 2),
@@ -487,6 +500,7 @@ export function formatScanResultsCsv(rows: Record<string, unknown>[]): string {
     '估值模式',
     '目前股價',
     '現金股利',
+    '殖利率(%)',
     '今年預估EPS',
     '明年預估EPS',
     '營收成長率(%)',
@@ -511,6 +525,7 @@ export function formatScanResultsCsv(rows: Record<string, unknown>[]): string {
       r.valuation_mode ?? r['估值模式'] ?? 'PE',
       r.price_current ?? r['目前股價'],
       r.cash_div ?? r['現金股利'],
+      r.div_yield ?? r['殖利率(%)'],
       r.eps_this_year ?? r['今年預估EPS'],
       r.eps_next_year ?? r['明年預估EPS'],
       r.revenue_growth_rate ?? r['營收成長率(%)'],
@@ -619,7 +634,7 @@ export async function executeStrictMarketScan(
   const benchCheck = validateBenchmarkDate(getBenchFn(), getPrevBenchFn(), t0);
 
   if (!benchCheck.valid) {
-    const reason = benchCheck.reason || '本地資料庫基準日異常';
+    const reason = benchCheck.reason || '資料基準日異常';
     const coverage = emptyCoverage();
     if (shouldUpdateGlobal) {
       latestScanEvaluatedRows = [];
@@ -698,7 +713,7 @@ export async function executeStrictMarketScan(
         coverage_pct: 0,
       },
       missing_stocks: [],
-      status_text: `讀取本地 twstock.sqlite 計算中 · 基準日 ${benchCheck.iso}`,
+      status_text: `市場掃描計算中 · 基準日 ${benchCheck.iso}`,
       step: 1,
       results: [],
       total_scanned: 0,
@@ -727,7 +742,7 @@ export async function executeStrictMarketScan(
     if (nowFn() - t0 > timeoutMs) {
       throw new ScanAbortError(
         'BATCH_TIMEOUT',
-        `本地掃描逾時（超過 ${Math.round(timeoutMs / 1000)} 秒）`
+        `市場掃描逾時（超過 ${Math.round(timeoutMs / 1000)} 秒）`
       );
     }
   };
@@ -784,7 +799,7 @@ export async function executeStrictMarketScan(
         if (consecutiveDbFailures >= dbFailLimit) {
           abortErr = new ScanAbortError(
             'DB_FAILURE_LIMIT',
-            `本地資料庫讀取連續失敗 ${consecutiveDbFailures} 次`
+            `資料讀取連續失敗 ${consecutiveDbFailures} 次`
           );
           break;
         }
@@ -794,7 +809,7 @@ export async function executeStrictMarketScan(
         company_name: compName,
         industry: item.industry_name || '',
         industry_code: item.industry_code || '',
-        missing_fields: [String((err as Error)?.message || '本地計算失敗')],
+        missing_fields: [String((err as Error)?.message || '計算失敗')],
       });
     }
 
@@ -811,7 +826,7 @@ export async function executeStrictMarketScan(
       scanState.missing_count = missingStocks.length;
       scanState.missing_ratio = totalCount > 0 ? roundTo(missingStocks.length / totalCount, 4) : 0;
       scanState.passed_count = stagingRows.length;
-      scanState.status_text = `純本地 DB 計算 ${done}/${totalCount} (${pct}%) · 完整 ${completeCount} · 缺漏 ${missingStocks.length}`;
+      scanState.status_text = `計算中 ${done}/${totalCount} (${pct}%) · 完整 ${completeCount} · 缺漏 ${missingStocks.length}`;
       await yieldEventLoop();
     }
   }
@@ -922,7 +937,7 @@ export async function executeStrictMarketScan(
       abort_reason: null,
       error_code: null,
       error: null,
-      status_text: `完成（純本地 DB）· 基準日 ${benchCheck.iso} · 完整 ${completeCount}/${totalCount}`,
+      status_text: `掃描完成 · 基準日 ${benchCheck.iso} · 完整 ${completeCount}/${totalCount}`,
       results: filtered,
       completed_at: computedAt,
     });

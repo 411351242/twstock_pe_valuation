@@ -1,3 +1,7 @@
+import {
+  startBackgroundAnnualPriceFiller,
+  stopBackgroundAnnualPriceFiller,
+} from './backgroundPriceFiller.js';
 import { getFilingSeasonStatus, hasCrossedStatutoryDeadlineSince } from './mopsCalendar.js';
 import { store, SyncMode, syncTwseData } from './store.js';
 
@@ -305,9 +309,13 @@ export function startAutoSyncScheduler(): void {
     });
   }, 15 * 60 * 1000);
   timerHandle.unref();
+
+  // Gently backfill multi-year annual prices in background without blocking daily usage
+  startBackgroundAnnualPriceFiller();
 }
 
 export function stopAutoSyncScheduler(): void {
+  stopBackgroundAnnualPriceFiller();
   if (startupTimerHandle) {
     clearTimeout(startupTimerHandle);
     startupTimerHandle = null;

@@ -17,7 +17,7 @@ function renderQualityWarnings(d) {
   banner.className = `quality-warnings-banner${hasDanger ? ' has-danger' : hasWarning ? ' has-warning' : ''}`;
   banner.innerHTML = `
     <div class="qw-header">
-      <span>盈餘品質與估值規則提示</span>
+      <span>盈餘品質與估值提示</span>
     </div>
     <div class="qw-list">
       ${warnings
@@ -301,7 +301,7 @@ function renderResult(d) {
   const mopsBadge = document.getElementById('mops-source-badge');
   if (mopsBadge) {
     if (fe.mops_data_status === 'real_mops') {
-      mopsBadge.innerHTML = `<span style="color:var(--emerald); font-weight:600;">MOPS iXBRL 季報 (${fe.mops_quarters_count || 0} 季)</span>`;
+      mopsBadge.innerHTML = `<span style="color:var(--emerald); font-weight:600;">MOPS 季報 (${fe.mops_quarters_count || 0} 季)</span>`;
     } else {
       mopsBadge.innerHTML = `<span style="color:var(--orange-lite); font-weight:600;">TWSE 推估補值</span> <button type="button" class="btn-secondary btn-compact" onclick="syncActiveStockData()" style="margin-left:8px;">抓取 MOPS 財報</button>`;
     }
@@ -2536,7 +2536,7 @@ function renderValuationStages(d) {
         ? 'TWSE 資產負債表淨值'
         : d.nav_source === 'mops_equity'
         ? 'MOPS 季報權益換算'
-        : 'BWIBBU PB 反推';
+        : '市場淨值比推估';
     const divNote = d.dividend_status_label || '';
 
     container.innerHTML = `
@@ -2718,7 +2718,7 @@ function renderValuationStages(d) {
         ${
           knownQuarters > 0 && knownEpsSum != null
             ? `<div class="var-row"><span class="var-name"><span class="var-symbol">∑EPS_k</span>已公告累計 EPS</span><span class="var-val">${fmt(knownEpsSum)} 元</span></div>`
-            : `<div class="var-row"><span class="var-name"><span class="var-symbol">Mode</span>推算模式</span><span class="var-val">${marginSource === 'income_statement' ? '損益表推估' : marginSource === 'scenario_override' ? '情境參數覆寫' : 'BWIBBU 推估'}</span></div>`
+            : `<div class="var-row"><span class="var-name"><span class="var-symbol">Mode</span>推算模式</span><span class="var-val">${marginSource === 'income_statement' ? '損益表推估' : marginSource === 'scenario_override' ? '情境參數覆寫' : '市場倍數推估'}</span></div>`
         }
         <div class="var-row"><span class="var-name"><span class="var-symbol">ÊPS_cy</span>今年預估 EPS</span><span class="var-val highlight">${fmt(epsCY)} 元</span></div>
       </div>

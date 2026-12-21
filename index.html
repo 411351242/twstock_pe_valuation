@@ -17,7 +17,7 @@
       document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"><\/script>');
     }
   </script>
-  <link rel="stylesheet" href="./public/styles.css?v=20261220b" />
+  <link rel="stylesheet" href="./public/styles.css?v=20261221d" />
 </head>
 
 <body>
@@ -537,7 +537,7 @@
           </div>
         </div>
 
-        <!-- 盈餘品質與估值規則提示 -->
+        <!-- 盈餘品質與估值提示 -->
         <div id="quality-warnings-banner" class="quality-warnings-banner hidden" aria-live="polite"></div>
 
         <!-- 9 大財務診斷檢核表 -->
@@ -751,12 +751,12 @@
       </div>
     </div>
 
-    <!-- ─── TAB 3: 市場掃描（純本地 DB） ─── -->
+    <!-- ─── TAB 3: 市場掃描 ─── -->
     <div id="tab-scan" class="hidden">
       <section class="toolbar-panel" aria-label="市場掃描條件">
         <div class="scan-action-bar">
           <button type="button" class="btn-primary scan-primary-btn" id="btn-scan-start" onclick="runScan('full')">
-            <span id="scan-btn-icon"></span><span id="scan-btn-text">開始市場掃描（僅讀本地資料庫）</span>
+            <span id="scan-btn-icon"></span><span id="scan-btn-text">開始市場掃描</span>
           </button>
           <button type="button" class="btn-secondary" id="btn-scan-export" onclick="exportScanCsv()">
             匯出 CSV
@@ -764,7 +764,6 @@
           <button type="button" class="btn-secondary" id="btn-scan-open-sync" onclick="openMasterSyncModal()">
             前往資料同步
           </button>
-          <span class="scan-db-only-note">僅讀取本地 twstock.sqlite 執行估值與排序 · 不會連線外部 API</span>
         </div>
 
         <div id="scan-filter-bar" class="scan-filter-grid">
@@ -851,7 +850,7 @@
         </div>
       </div>
 
-      <div id="scan-coverage-strip" class="scan-coverage-strip hidden" aria-label="本地資料庫掃描覆蓋率">
+      <div id="scan-coverage-strip" class="scan-coverage-strip hidden" aria-label="市場掃描覆蓋率">
         <div class="scan-cov-cell">
           <div class="scan-cov-label">目標總檔數</div>
           <div class="scan-cov-val tabular-nums" id="scan-cov-total">—</div>
@@ -865,31 +864,42 @@
           <div class="scan-cov-val warn tabular-nums" id="scan-cov-missing">—</div>
         </div>
         <div class="scan-cov-cell">
-          <div class="scan-cov-label">資料庫覆蓋率</div>
+          <div class="scan-cov-label">資料覆蓋率</div>
           <div class="scan-cov-val hi tabular-nums" id="scan-cov-pct">—</div>
           <div class="scan-cov-sub" id="scan-cov-sub">—</div>
         </div>
       </div>
 
       <div id="scan-result-card" class="card hidden">
-        <div class="card-title card-title-between">
-          <span id="scan-result-title">掃描排行</span>
-          <span id="scan-meta-line" class="card-meta"></span>
+        <div class="card-title card-title-between scan-result-head">
+          <div class="scan-result-title-wrap">
+            <span id="scan-result-title">掃描排行</span>
+            <span id="scan-meta-line" class="card-meta"></span>
+          </div>
+          <div class="scan-col-mode-toggle" role="group" aria-label="表格欄位檢視模式">
+            <button type="button" class="scan-col-mode-btn active" id="btn-scan-col-compact" onclick="setScanColumnMode('compact')">精簡欄位</button>
+            <button type="button" class="scan-col-mode-btn" id="btn-scan-col-full" onclick="setScanColumnMode('full')">完整欄位</button>
+          </div>
         </div>
-        <div class="data-table-wrap">
-          <table>
+        <div class="data-table-wrap scan-table-scroll">
+          <table id="scan-results-table" class="scan-table mode-compact">
             <thead>
               <tr>
-                <th class="sortable-th" onclick="toggleScanSort('stock_id')">代號 ⇅</th>
+                <th class="scan-star-col" title="快速加入或移除自選清單">追蹤</th>
+                <th class="sortable-th" data-sort="stock_id" onclick="toggleScanSort('stock_id')">代號 <span class="sort-ind">⇅</span></th>
                 <th>名稱</th>
                 <th>產業</th>
-                <th class="sortable-th" onclick="toggleScanSort('price_current')">股價 (元) ⇅</th>
-                <th class="sortable-th" onclick="toggleScanSort('eps_this_year')">今年 EPS (元) ⇅</th>
-                <th class="sortable-th" onclick="toggleScanSort('eps_next_year')">明年 EPS (元) ⇅</th>
-                <th class="sortable-th" onclick="toggleScanSort('revenue_growth_rate')">營收成長 (%) ⇅</th>
-                <th class="sortable-th" onclick="toggleScanSort('avg_net_margin')">淨利率 (%) ⇅</th>
-                <th class="sortable-th" onclick="toggleScanSort('best_risk_reward')">盈虧比 (倍) ⇅</th>
-                <th class="sortable-th" onclick="toggleScanSort('tier')">評級 ⇅</th>
+                <th class="sortable-th num-col" data-sort="price_current" onclick="toggleScanSort('price_current')">股價 (元) <span class="sort-ind">⇅</span></th>
+                <th class="sortable-th num-col col-extra" data-sort="price_lower_con" onclick="toggleScanSort('price_lower_con')">保守區間 <span class="sort-ind">⇅</span></th>
+                <th class="sortable-th num-col col-extra" data-sort="upside_best" onclick="toggleScanSort('upside_best')">上/下檔空間 <span class="sort-ind">⇅</span></th>
+                <th class="sortable-th num-col col-extra" data-sort="div_yield" onclick="toggleScanSort('div_yield')">股利 / 殖利率 <span class="sort-ind">⇅</span></th>
+                <th class="sortable-th num-col" data-sort="eps_this_year" onclick="toggleScanSort('eps_this_year')">今年 EPS <span class="sort-ind">⇅</span></th>
+                <th class="sortable-th num-col" data-sort="eps_next_year" onclick="toggleScanSort('eps_next_year')">明年 EPS <span class="sort-ind">⇅</span></th>
+                <th class="sortable-th num-col" data-sort="revenue_growth_rate" onclick="toggleScanSort('revenue_growth_rate')">營收成長 <span class="sort-ind">⇅</span></th>
+                <th class="sortable-th num-col" data-sort="avg_net_margin" onclick="toggleScanSort('avg_net_margin')">淨利率 <span class="sort-ind">⇅</span></th>
+                <th class="sortable-th num-col col-extra" data-sort="risk_reward_con" onclick="toggleScanSort('risk_reward_con')">保守盈虧比 <span class="sort-ind">⇅</span></th>
+                <th class="sortable-th num-col" data-sort="best_risk_reward" onclick="toggleScanSort('best_risk_reward')">盈虧比 <span class="sort-ind">⇅</span></th>
+                <th class="sortable-th" data-sort="tier" onclick="toggleScanSort('tier')">評級 <span class="sort-ind">⇅</span></th>
               </tr>
             </thead>
             <tbody id="scan-table-body"></tbody>
@@ -900,7 +910,7 @@
       <div id="scan-missing-card" class="card hidden">
         <div class="card-title card-title-between">
           <div class="card-title-group">
-            <span>資料庫缺漏個股明細</span>
+            <span>資料缺漏個股明細</span>
             <span id="scan-missing-summary" class="card-meta"></span>
           </div>
           <div class="card-actions-inline">
@@ -916,7 +926,7 @@
                 <th>代號</th>
                 <th>名稱</th>
                 <th>產業</th>
-                <th>缺漏欄位與標準（須具備 14+ 季財報/CFO、24 月營收、3 年股價與最新收盤）</th>
+                <th>缺漏欄位</th>
                 <th>操作</th>
               </tr>
             </thead>
@@ -1030,6 +1040,57 @@
           </div>
         </div>
 
+        <div id="data-health-panel" class="data-health-panel">
+          <div class="health-head-row">
+            <div class="health-light-summary">
+              <span id="health-light-dot" class="health-light-dot is-yellow" aria-hidden="true"></span>
+              <div>
+                <div class="health-title-line">
+                  <span id="health-light-label" class="health-light-label">檢驗中...</span>
+                  <span id="health-season-meta" class="health-season-meta"></span>
+                </div>
+                <div id="health-rec-text" class="card-meta">正在檢驗資料狀態...</div>
+              </div>
+            </div>
+            <div class="card-actions-inline">
+              <button type="button" class="btn-secondary btn-compact" id="btn-refresh-data-health" onclick="loadDataHealthReport()">重新檢驗</button>
+              <button type="button" class="btn-ghost btn-compact" id="btn-toggle-health-missing" onclick="toggleHealthMissingDrawer()">展開缺漏明細</button>
+            </div>
+          </div>
+          <div id="health-dimensions-grid" class="health-dims-grid"></div>
+          <div id="health-checkpoint-line" class="health-checkpoint-line">尚無檢驗紀錄</div>
+          <div id="health-missing-drawer" class="health-missing-drawer hidden">
+            <div class="health-missing-toolbar">
+              <select id="health-missing-dim" onchange="loadDataHealthReport()">
+                <option value="all">全部維度缺漏</option>
+                <option value="annual_prices">年度股價</option>
+                <option value="mops_financials">季報 / CFO</option>
+                <option value="monthly_revenue">月營收</option>
+                <option value="quotes">每日收盤行情</option>
+              </select>
+              <input id="health-missing-search" type="text" placeholder="搜尋代號、名稱或原因..." oninput="applyHealthMissingSearchDebounced()" />
+              <span id="health-missing-count" class="card-meta"></span>
+            </div>
+            <div class="health-missing-table-wrap">
+              <table class="health-missing-table">
+                <thead>
+                  <tr>
+                    <th>代號</th>
+                    <th>名稱</th>
+                    <th>維度</th>
+                    <th>標記原因</th>
+                    <th>明細</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody id="health-missing-tbody">
+                  <tr><td colspan="6" class="empty-cell">尚無缺漏項目</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
         <div class="mops-progress-wrap">
           <div class="modal-progress-head">
             <span id="mops-status-text" class="modal-status-label">就緒</span>
@@ -1056,8 +1117,8 @@
               <div class="mops-stat-val" id="mops-speed-val">0.0 檔/秒</div>
             </div>
             <div class="mops-stat-item">
-              <div class="mops-stat-label">剩餘時間</div>
-              <div class="mops-stat-val accent-orange-text" id="mops-eta-val">—</div>
+              <div class="mops-stat-label">已耗時</div>
+              <div class="mops-stat-val accent-orange-text" id="mops-elapsed-val">—</div>
             </div>
           </div>
         </div>
@@ -1103,12 +1164,12 @@
     資料來源：<a href="https://openapi.twse.com.tw" target="_blank" rel="noopener noreferrer">TWSE OpenAPI</a> · MOPS · TDCC
   </footer>
 
-  <script src="./public/js/core.js?v=20261220b"></script>
+  <script src="./public/js/core.js?v=20261221d"></script>
   <script src="./public/js/shareholding.js?v=20261220b"></script>
-  <script src="./public/js/financials.js?v=20261220b"></script>
-  <script src="./public/js/valuation.js?v=20261220b"></script>
-  <script src="./public/js/scanner.js?v=20261220b"></script>
-  <script src="./public/js/watchlist.js?v=20261219a"></script>
+  <script src="./public/js/financials.js?v=20261221d"></script>
+  <script src="./public/js/valuation.js?v=20261221d"></script>
+  <script src="./public/js/scanner.js?v=20261221d"></script>
+  <script src="./public/js/watchlist.js?v=20261221a"></script>
 </body>
 
 </html>

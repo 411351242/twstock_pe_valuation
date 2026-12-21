@@ -253,6 +253,37 @@ export class MarketDatabase {
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS sync_checkpoints (
+        run_key TEXT PRIMARY KEY,
+        run_id TEXT,
+        status TEXT NOT NULL DEFAULT 'idle',
+        phase TEXT,
+        phase_label TEXT,
+        last_stock_id TEXT,
+        last_stock_name TEXT,
+        processed_count INTEGER DEFAULT 0,
+        total_count INTEGER DEFAULT 0,
+        success_count INTEGER DEFAULT 0,
+        error_count INTEGER DEFAULT 0,
+        skipped_count INTEGER DEFAULT 0,
+        message TEXT,
+        started_at TEXT,
+        updated_at TEXT,
+        completed_at TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS stock_data_flags (
+        stock_id TEXT NOT NULL,
+        dimension TEXT NOT NULL,
+        reason_code TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT '',
+        retry_count INTEGER DEFAULT 0,
+        detail TEXT NOT NULL DEFAULT '',
+        last_attempt_at TEXT,
+        updated_at TEXT,
+        PRIMARY KEY (stock_id, dimension)
+      );
     `);
 
     const mopsCols = new Set(
@@ -288,6 +319,7 @@ export class MarketDatabase {
       'mops_financial_reports',
       'twsthr_shareholding',
       'watchlist',
+      'stock_data_flags',
     ];
     let removed = 0;
     this.runInTransaction(() => {
@@ -709,6 +741,181 @@ export class MarketDatabase {
   removeWatchlistItem(stockId: string): boolean {
     const res = this.db.prepare('DELETE FROM watchlist WHERE stock_id = ?').run(stockId.trim());
     return Number(res.changes ?? 0) > 0;
+  }
+
+  upsertSyncCheckpoint(row: {
+    run_key: string;
+    run_id?: string | null;
+    status: 'idle' | 'running' | 'completed' | 'aborted' | 'failed';
+    phase?: string | null;
+    phase_label?: string | null;
+    last_stock_id?: string | null;
+    last_stock_name?: string | null;
+    processed_count?: number;
+    total_count?: number;
+    success_count?: number;
+    error_count?: number;
+    skipped_count?: number;
+    message?: string | null;
+    started_at?: string | null;
+    completed_at?: string | null;
+  }): void {
+    const nowTs = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO sync_checkpoints (
+          run_key, run_id, status, phase, phase_label,
+          last_stock_id, last_stock_name, processed_count, total_count,
+          success_count, error_count, skipped_count, message,
+          started_at, updated_at, completed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        row.run_key,
+        row.run_id ?? '',
+        row.status,
+        row.phase ?? '',
+        row.phase_label ?? '',
+        row.last_stock_id ?? '',
+        row.last_stock_name ?? '',
+        Math.max(0, Math.round(Number(row.processed_count ?? 0))),
+        Math.max(0, Math.round(Number(row.total_count ?? 0))),
+        Math.max(0, Math.round(Number(row.success_count ?? 0))),
+        Math.max(0, Math.round(Number(row.error_count ?? 0))),
+        Math.max(0, Math.round(Number(row.skipped_count ?? 0))),
+        String(row.message ?? '').slice(0, 400),
+        row.started_at ?? '',
+        nowTs,
+        row.completed_at ?? ''
+      );
+  }
+
+  getSyncCheckpoints(): Array<{
+    run_key: string;
+    run_id: string;
+    status: string;
+    phase: string;
+    phase_label: string;
+    last_stock_id: string;
+    last_stock_name: string;
+    processed_count: number;
+    total_count: number;
+    success_count: number;
+    error_count: number;
+    skipped_count: number;
+    message: string;
+    started_at: string;
+    updated_at: string;
+    completed_at: string;
+  }> {
+    return this.db
+      .prepare('SELECT * FROM sync_checkpoints ORDER BY updated_at DESC')
+      .all() as Array<{
+      run_key: string;
+      run_id: string;
+      status: string;
+      phase: string;
+      phase_label: string;
+      last_stock_id: string;
+      last_stock_name: string;
+      processed_count: number;
+      total_count: number;
+      success_count: number;
+      error_count: number;
+      skipped_count: number;
+      message: string;
+      started_at: string;
+      updated_at: string;
+      completed_at: string;
+    }>;
+  }
+
+  getSyncCheckpoint(runKey: string) {
+    return (
+      this.db.prepare('SELECT * FROM sync_checkpoints WHERE run_key = ?').get(runKey) as
+        | {
+            run_key: string;
+            run_id: string;
+            status: string;
+            phase: string;
+            phase_label: string;
+            last_stock_id: string;
+            last_stock_name: string;
+            processed_count: number;
+            total_count: number;
+            success_count: number;
+            error_count: number;
+            skipped_count: number;
+            message: string;
+            started_at: string;
+            updated_at: string;
+            completed_at: string;
+          }
+        | undefined
+    ) ?? null;
+  }
+
+  upsertStockDataFlag(flag: {
+    stock_id: string;
+    dimension: string;
+    reason_code: string;
+    source?: string;
+    detail?: string;
+    increment_retry?: boolean;
+  }): void {
+    const sid = String(flag.stock_id ?? '').trim();
+    const dim = String(flag.dimension ?? '').trim();
+    if (!sid || !dim) return;
+    const nowTs = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    const prev = this.db
+      .prepare('SELECT retry_count FROM stock_data_flags WHERE stock_id = ? AND dimension = ?')
+      .get(sid, dim) as { retry_count: number } | undefined;
+    const nextRetry =
+      flag.reason_code === 'ok'
+        ? 0
+        : flag.increment_retry
+        ? Number(prev?.retry_count ?? 0) + 1
+        : Number(prev?.retry_count ?? 0);
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO stock_data_flags (
+          stock_id, dimension, reason_code, source, retry_count, detail, last_attempt_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        sid,
+        dim,
+        String(flag.reason_code || 'partial_data'),
+        String(flag.source || ''),
+        nextRetry,
+        String(flag.detail || '').slice(0, 300),
+        nowTs,
+        nowTs
+      );
+  }
+
+  clearStockDataFlag(stockId: string, dimension: string): void {
+    this.db
+      .prepare('DELETE FROM stock_data_flags WHERE stock_id = ? AND dimension = ?')
+      .run(stockId.trim(), dimension.trim());
+  }
+
+  getStockDataFlags(dimension?: string): Array<{
+    stock_id: string;
+    dimension: string;
+    reason_code: string;
+    source: string;
+    retry_count: number;
+    detail: string;
+    last_attempt_at: string;
+    updated_at: string;
+  }> {
+    if (dimension) {
+      return this.db
+        .prepare('SELECT * FROM stock_data_flags WHERE dimension = ? ORDER BY updated_at DESC')
+        .all(dimension) as any[];
+    }
+    return this.db.prepare('SELECT * FROM stock_data_flags ORDER BY updated_at DESC').all() as any[];
   }
 
   close(): void {
