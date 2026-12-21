@@ -5,8 +5,9 @@ dist-pages/
 public/published/
 coverage/
 
-# Runtime SQLite WAL database files (twstock.sqlite synced live from TWSE / MOPS / FinMind)
+# Track the checkpointed main SQLite snapshot (data/twstock.sqlite), ignore WAL/SHM & temp DB files
 data/*.sqlite
+!data/twstock.sqlite
 data/*.sqlite-wal
 data/*.sqlite-shm
 data/*.db

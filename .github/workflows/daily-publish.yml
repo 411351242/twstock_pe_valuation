@@ -16,7 +16,7 @@ on:
           - full
 
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 
@@ -35,13 +35,35 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: true
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: '22'
 
-      - name: Restore SQLite market cache
+      - name: Check tracked SQLite snapshot
+        id: check-repo-db
+        run: |
+          node -e "
+            const fs = require('node:fs');
+            let count = 0;
+            if (fs.existsSync('data/twstock.sqlite') && fs.statSync('data/twstock.sqlite').size > 0) {
+              const { DatabaseSync } = require('node:sqlite');
+              const db = new DatabaseSync('data/twstock.sqlite');
+              try {
+                count = Number(db.prepare('SELECT COUNT(*) AS c FROM companies').get()?.c ?? 0);
+              } catch {}
+              db.close();
+            }
+            console.log('Tracked data/twstock.sqlite companies=' + count);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, 'has_data=' + (count > 0 ? 'true' : 'false') + '\n');
+          "
+
+      - name: Restore SQLite market cache (fallback when repo snapshot is empty)
+        if: steps.check-repo-db.outputs.has_data != 'true'
         id: restore-sqlite
         uses: actions/cache/restore@v4
         with:
@@ -69,6 +91,10 @@ jobs:
           SYNC_MODE: ${{ github.event.inputs.sync_mode || 'light' }}
         run: npm run pages:publish -- --sync-mode="${SYNC_MODE}" --out="dist-pages/public/published"
 
+      - name: Checkpoint WAL into single data/twstock.sqlite snapshot
+        if: always()
+        run: npm run db:checkpoint
+
       - name: Save SQLite market cache (preserves backfill progress even on abort)
         if: always()
         uses: actions/cache/save@v4
@@ -78,6 +104,39 @@ jobs:
             data/twstock.sqlite-wal
             data/twstock.sqlite-shm
           key: twse-sqlite-${{ github.run_id }}
+
+      - name: Overwrite data/twstock.sqlite on main branch
+        if: always()
+        run: |
+          COMPANY_COUNT=$(node -e "
+            const fs = require('node:fs');
+            if (!fs.existsSync('data/twstock.sqlite') || fs.statSync('data/twstock.sqlite').size === 0) {
+              console.log(0);
+              process.exit(0);
+            }
+            const { DatabaseSync } = require('node:sqlite');
+            const db = new DatabaseSync('data/twstock.sqlite');
+            try {
+              console.log(Number(db.prepare('SELECT COUNT(*) AS c FROM companies').get()?.c ?? 0));
+            } catch {
+              console.log(0);
+            }
+            db.close();
+          ")
+          echo "Verified companies count before commit: ${COMPANY_COUNT}"
+          if [ "${COMPANY_COUNT}" -le 0 ]; then
+            echo "Skipping overwrite commit because data/twstock.sqlite has no company records."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/twstock.sqlite
+          if git diff --cached --quiet; then
+            echo "No changes to data/twstock.sqlite to commit."
+            exit 0
+          fi
+          git commit -m "chore(data): overwrite data/twstock.sqlite snapshot [skip ci]"
+          git push origin "HEAD:${GITHUB_REF_NAME:-main}"
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5

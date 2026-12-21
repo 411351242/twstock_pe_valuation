@@ -82,6 +82,7 @@ export async function publishStrictPagesBundle(opts: PublishOptions): Promise<Pu
     const mode = opts.syncMode === 'full' ? 'full' : 'light';
     const runSync = opts.syncFn ?? ((m: 'light' | 'full') => syncTwseData(m));
     await runSync(mode);
+    store.db.checkpointWal();
   }
 
   const baseEval =
@@ -217,6 +218,7 @@ async function main(): Promise<void> {
     syncMode,
   });
 
+  store.db.checkpointWal();
   if (!outcome.published || !outcome.manifest) {
     console.error(
       `[PagesPublish] ABORTED [${outcome.error_code}]: ${outcome.abort_reason} (previous published bundle preserved)`

@@ -125,6 +125,9 @@ function persistFullSyncCheckpoint(
       started_at: crawlerState.started_at,
       completed_at: crawlerState.completed_at,
     });
+    if (status === 'completed' || status === 'aborted' || status === 'failed') {
+      store.db.checkpointWal();
+    }
   } catch {
     // non-fatal checkpoint guard
   }
@@ -652,6 +655,7 @@ export async function syncSingleStockAllData(stockId: string): Promise<Record<st
     const reports = realReports.length > 0 ? realReports : getMopsReports(sid);
     const newlyAdded = Math.max(0, realReports.length - beforeCount);
     const valRes = peValuation({ stock_id: sid });
+    store.db.checkpointWal();
 
     return {
       stock_id: sid,

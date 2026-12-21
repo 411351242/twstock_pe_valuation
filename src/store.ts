@@ -2559,6 +2559,10 @@ export async function syncTwseData(
 
     store.refreshLastQuoteDate();
     store.bumpBenchmarkVersion();
+    const walRes = store.db.checkpointWal();
+    if (!walRes.ok) {
+      console.warn('[TWSE Sync] WAL checkpoint warning:', walRes.error);
+    }
     if (syncErrors.length) {
       store.lastSyncError = syncErrors.join('; ');
       console.warn(`[TWSE Sync:${effectiveMode}] Partial errors:`, store.lastSyncError);

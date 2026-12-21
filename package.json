@@ -13,7 +13,8 @@
     "start": "node dist/server.js",
     "lint": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
-    "pages:publish": "tsx scripts/publish-strict-pages-data.ts"
+    "pages:publish": "tsx scripts/publish-strict-pages-data.ts",
+    "db:checkpoint": "tsx scripts/checkpoint-db.ts"
   },
   "dependencies": {
     "cors": "^2.8.5",

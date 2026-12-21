@@ -918,12 +918,65 @@ export class MarketDatabase {
     return this.db.prepare('SELECT * FROM stock_data_flags ORDER BY updated_at DESC').all() as any[];
   }
 
-  close(): void {
+  checkpointWal(): {
+    ok: boolean;
+    busy: number;
+    log: number;
+    checkpointed: number;
+    error?: string;
+  } {
     try {
-      this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
-    } catch {
-      // ignore checkpoint failure during shutdown
+      const row = this.db.prepare('PRAGMA wal_checkpoint(TRUNCATE);').get() as
+        | { busy?: number; log?: number; checkpointed?: number }
+        | undefined;
+      return {
+        ok: true,
+        busy: Number(row?.busy ?? 0),
+        log: Number(row?.log ?? 0),
+        checkpointed: Number(row?.checkpointed ?? 0),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        busy: 0,
+        log: 0,
+        checkpointed: 0,
+        error: (err as Error).message,
+      };
     }
+  }
+
+  getTableRowCounts(): Record<string, number> {
+    const tables = [
+      'companies',
+      'daily_bwibbu',
+      'monthly_revenues',
+      'income_statements',
+      'balance_sheets',
+      'dividends',
+      'annual_prices',
+      'mops_financial_reports',
+      'twsthr_shareholding',
+      'watchlist',
+      'sync_checkpoints',
+      'stock_data_flags',
+    ];
+    const counts: Record<string, number> = {};
+    for (const table of tables) {
+      try {
+        const row = this.db.prepare(`SELECT COUNT(*) AS cnt FROM ${table}`).get() as
+          | { cnt?: number }
+          | undefined;
+        counts[table] = Number(row?.cnt ?? 0);
+      } catch {
+        counts[table] = 0;
+      }
+    }
+    return counts;
+  }
+
+  close(): void {
+    this.checkpointWal();
     this.db.close();
   }
 }

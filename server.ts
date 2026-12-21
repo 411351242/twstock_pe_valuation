@@ -737,6 +737,7 @@ export function createApp(): Express {
       targetCheck.value !== null ? Math.round(targetCheck.value * 100) / 100 : null;
 
     store.db.upsertWatchlistItem(sid, note, targetBuyPrice);
+    store.db.checkpointWal();
     return ok(res, buildEnrichedWatchlist());
   });
 
@@ -744,6 +745,7 @@ export function createApp(): Express {
     const sid = validateStockParam(req, res);
     if (!sid) return;
     store.db.removeWatchlistItem(sid);
+    store.db.checkpointWal();
     return ok(res, buildEnrichedWatchlist());
   });
 

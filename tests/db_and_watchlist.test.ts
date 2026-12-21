@@ -183,3 +183,34 @@ test('Store utility helpers normalize units, years, industries, and NaN/Infinity
   assert.equal(cleaned.c, null);
   assert.deepEqual(cleaned.d, [true, null, 'ok']);
 });
+
+test('MarketDatabase checkpointWal flushes WAL writes into the single main sqlite file', () => {
+  const tempFile = `test_wal_${process.pid}_${Date.now()}.sqlite`;
+  const copyFile = `test_wal_copy_${process.pid}_${Date.now()}.sqlite`;
+  const db1 = new MarketDatabase(tempFile);
+  const fullPath = db1.dbPath;
+  const copyPath = path.join(path.dirname(fullPath), copyFile);
+
+  try {
+    db1.upsertWatchlistItem('2330', 'Snapshot check', 950);
+    const ck = db1.checkpointWal();
+    assert.equal(ck.ok, true);
+    assert.equal(ck.busy, 0);
+
+    const counts = db1.getTableRowCounts();
+    assert.equal(counts.watchlist, 1);
+
+    // Copy ONLY the main .sqlite file (no -wal / -shm) and verify the row survives
+    fs.copyFileSync(fullPath, copyPath);
+    const dbCopy = new MarketDatabase(copyFile);
+    const copiedList = dbCopy.getWatchlist();
+    assert.equal(copiedList.length, 1);
+    assert.equal(copiedList[0].stock_id, '2330');
+    assert.equal(copiedList[0].note, 'Snapshot check');
+    dbCopy.close();
+    db1.close();
+  } finally {
+    cleanupTempDb(fullPath);
+    cleanupTempDb(copyPath);
+  }
+});
