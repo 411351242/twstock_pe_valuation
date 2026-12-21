@@ -59,6 +59,10 @@ window.switchEpsChartMode = switchEpsChartMode;
 
 function renderResult(d) {
   currentValuationData = d;
+  const singleEmpty = document.getElementById('single-empty-state');
+  const resultArea = document.getElementById('result-area');
+  if (singleEmpty) singleEmpty.classList.add('hidden');
+  if (resultArea) resultArea.classList.remove('hidden');
   const bmHost = document.getElementById('card-peer-benchmarks');
   if (bmHost && bmHost.clientWidth > 0) {
     lastDistTrackContainerW = bmHost.clientWidth;
@@ -292,6 +296,7 @@ function renderResult(d) {
   badge.textContent = isPbMode
     ? `P/B 淨值模式 · 淨值 $${fmt(d.nav_per_share)} · PB ${fmt(d.pb_current)}x · ${cls.label || '—'}`
     : cls.label || '—';
+  renderExitDecisionPanel(d);
 
   const mopsBadge = document.getElementById('mops-source-badge');
   if (mopsBadge) {
@@ -2023,6 +2028,9 @@ function renderDistributionBenchmarkTrack(key, dist, compFallback, meanFallback,
     numsEl.classList.toggle('hidden', parts.length === 0);
   }
 
+  const isVertical = Boolean(trackEl.closest('#card-peer-benchmarks'));
+  trackEl.classList.toggle('dist-track-v', isVertical);
+
   // 採用該產業實際全距 [min, max]；僅當全距為零時依數值比例微調
   if (hiBound - loBound <= 1e-6) {
     const halfSpan = Math.max(0.5, Math.abs(loBound) * 0.08);
@@ -2030,6 +2038,149 @@ function renderDistributionBenchmarkTrack(key, dist, compFallback, meanFallback,
     hiBound += halfSpan;
   }
   const span = hiBound - loBound || 1;
+  const minText = fmt(rawLoShow);
+  const maxText = fmt(rawHiShow);
+
+  // 繪製產業內全部同業樣本點（無 5 筆截斷，亦不被 IQR 上下限裁切）
+  const peerSource =
+    Array.isArray(dist?.peer_points) && dist.peer_points.length
+      ? dist.peer_points
+      : (dist?.bins || []).flatMap((b) => (Array.isArray(b.peers_sample) ? b.peers_sample : []));
+
+  if (isVertical) {
+    if (headEl) headEl.style.marginBottom = '';
+    if (rowEl) rowEl.style.marginBottom = '';
+
+    const toPctV = (v) => Math.max(4, Math.min(96, 4 + ((v - loBound) / span) * 92));
+    const q1Pct = toPctV(q1);
+    const q3Pct = toPctV(q3);
+    const meanPct = toPctV(meanVal);
+    const medPct = toPctV(medVal);
+    const cPct = cVal != null ? toPctV(cVal) : null;
+    const vPeerTicks = peerSource.map((p) => ({
+      pct: toPctV(Number(p.value)),
+      title: `${p.stock_id} ${p.name}: ${fmt(p.value)}`,
+    }));
+
+    const compPinHtml =
+      cPct != null
+        ? `<div class="dist-v-pin-wrap" style="bottom:${cPct.toFixed(1)}%;" title="${escapeHtml(rawCompName || '本企業')}: ${fmtSignedUnit(cVal)}">
+             <div class="dist-v-pin"></div>
+           </div>`
+        : '';
+
+    const compDisplayVal = cVal != null ? fmtSignedUnit(cVal) : 'N/A';
+    const statRows = [
+      {
+        val: rawHiShow,
+        tie: 0,
+        cls: 'is-edge',
+        swatch: 'tick-edge',
+        label: '最高',
+        valueText: maxText,
+        title: `同業最高: ${maxText}`,
+      },
+      {
+        val: q3,
+        tie: 1,
+        cls: 'is-iqr',
+        swatch: 'box-iqr',
+        label: 'P75',
+        valueText: fmt(q3),
+        title: `P75 上四分位: ${fmt(q3)}`,
+      },
+      {
+        val: medVal,
+        tie: 2,
+        cls: 'is-median',
+        swatch: 'line-median',
+        label: '中位',
+        valueText: fmt(medVal),
+        title: `產業中位數: ${fmt(medVal)}`,
+      },
+      {
+        val: meanVal,
+        tie: 3,
+        cls: 'is-mean',
+        swatch: 'line-mean',
+        label: '平均',
+        valueText: fmt(meanVal),
+        title: `產業平均: ${fmt(meanVal)}`,
+      },
+      {
+        val: q1,
+        tie: 5,
+        cls: 'is-iqr',
+        swatch: 'box-iqr',
+        label: 'P25',
+        valueText: fmt(q1),
+        title: `P25 下四分位: ${fmt(q1)}`,
+      },
+      {
+        val: rawLoShow,
+        tie: 6,
+        cls: 'is-edge',
+        swatch: 'tick-edge',
+        label: '最低',
+        valueText: minText,
+        title: `同業最低: ${minText}`,
+      },
+    ];
+
+    if (cVal != null) {
+      statRows.push({
+        val: cVal,
+        tie: 4,
+        cls: 'is-company',
+        swatch: 'dot',
+        label: shortCompName,
+        valueText: compDisplayVal,
+        title: `${rawCompName || '本企業'}: ${compDisplayVal}`,
+      });
+    }
+
+    statRows.sort((a, b) => (Math.abs(b.val - a.val) > 1e-9 ? b.val - a.val : a.tie - b.tie));
+
+    if (cVal == null) {
+      statRows.push({
+        val: null,
+        tie: 7,
+        cls: 'is-company is-na',
+        swatch: 'dot',
+        label: shortCompName,
+        valueText: 'N/A',
+        title: `${rawCompName || '本企業'}: N/A`,
+      });
+    }
+
+    const statRowsHtml = statRows
+      .map(
+        (r) => `
+        <div class="dist-v-stat-row ${r.cls}" title="${escapeHtml(r.title)}">
+          <span class="dist-v-stat-lbl"><span class="dist-v-swatch ${r.swatch}"></span>${escapeHtml(r.label)}</span>
+          <span class="dist-v-stat-val">${escapeHtml(r.valueText)}</span>
+        </div>`
+      )
+      .join('');
+
+    trackEl.title = `產業全距 ${minText} ~ ${maxText}`;
+    trackEl.innerHTML = `
+      <div class="dist-v-rail-col">
+        <div class="dist-v-rail">
+          <div class="dist-v-iqr" style="bottom:${q1Pct.toFixed(1)}%;height:${Math.max(2, q3Pct - q1Pct).toFixed(1)}%;" title="同業 P25~P75: ${fmt(q1)}~${fmt(q3)}"></div>
+          ${vPeerTicks.map((pt) => `<span class="dist-v-peer" style="bottom:${pt.pct.toFixed(1)}%;" title="${escapeHtml(pt.title)}"></span>`).join('')}
+          <div class="dist-v-line mean" style="bottom:${meanPct.toFixed(1)}%;" title="產業平均: ${fmt(meanVal)}"></div>
+          <div class="dist-v-line median" style="bottom:${medPct.toFixed(1)}%;" title="產業中位數: ${fmt(medVal)}"></div>
+          ${compPinHtml}
+        </div>
+      </div>
+      <div class="dist-v-stats-panel">
+        ${statRowsHtml}
+      </div>
+    `;
+    return;
+  }
+
   const toPct = (v) => Math.max(2, Math.min(98, 2 + ((v - loBound) / span) * 96));
 
   const q1Pct = toPct(q1);
@@ -2108,8 +2259,6 @@ function renderDistributionBenchmarkTrack(key, dist, compFallback, meanFallback,
   const compLane = topLaneOf('company');
 
   // Bottom zone: min edge at left, max edge at right, median at medPct
-  const minText = fmt(rawLoShow);
-  const maxText = fmt(rawHiShow);
   const medText = `中位 ${fmt(medVal)}`;
   const minRight = estPctWidth(minText);
   const maxLeft = 100 - estPctWidth(maxText);
@@ -2136,11 +2285,6 @@ function renderDistributionBenchmarkTrack(key, dist, compFallback, meanFallback,
          </div>`
       : '';
 
-  // 繪製產業內全部同業樣本點（無 5 筆截斷，亦不被 IQR 上下限裁切）
-  const peerSource =
-    Array.isArray(dist?.peer_points) && dist.peer_points.length
-      ? dist.peer_points
-      : (dist?.bins || []).flatMap((b) => (Array.isArray(b.peers_sample) ? b.peers_sample : []));
   const peerTicks = peerSource.map((p) => ({
     pct: toPct(Number(p.value)),
     title: `${p.stock_id} ${p.name}: ${fmt(p.value)}`,
@@ -2297,6 +2441,55 @@ function renderGauge(rr) {
     rrEl.textContent = rr == null || !isFinite(rr) ? '99.0' : Number(rr).toFixed(2);
     rrEl.style.color = tierColor;
   }
+}
+
+function renderExitDecisionPanel(fullData) {
+  const panelEl = document.getElementById('rr-exit-decision-panel');
+  if (!panelEl) return;
+  const s5 = fullData?.spec_evaluation?.section5_exit_rules;
+  if (!s5) {
+    panelEl.innerHTML = '';
+    panelEl.classList.add('hidden');
+    return;
+  }
+
+  const rules = Array.isArray(s5.rules) ? s5.rules : [];
+  const activeRules = rules.filter((r) => r.id === 'drawdown_20' || r.id === 'upside_under_5');
+
+  panelEl.className = 'rr-exit-panel';
+  panelEl.innerHTML = `
+    <div class="cm-list">
+      ${activeRules
+        .map((r) => {
+          const cls =
+            r.status === 'triggered_stoploss'
+              ? 'stoploss'
+              : r.status === 'triggered_sell'
+              ? 'fail'
+              : r.status === 'safe'
+              ? 'pass'
+              : 'na';
+          const tag = r.triggered ? r.recommended_action : r.status === 'safe' ? '正常' : '資訊';
+          return `
+            <div class="cm-list-row" title="${escapeHtml(r.detail || '')}">
+              <span class="cm-row-lbl">${escapeHtml(r.title)}</span>
+              <span class="cm-row-right">
+                <span class="cm-row-num">${escapeHtml(r.current_value_label)}</span>
+                <span class="cm-chip ${cls}">${escapeHtml(tag)}</span>
+              </span>
+            </div>
+          `;
+        })
+        .join('')}
+      <div class="cm-list-row cm-list-row-link" role="button" tabindex="0" onclick="switchTab('shareholding'); window.scrollTo({ top: 0, behavior: 'smooth' });" onkeydown="if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); switchTab('shareholding'); window.scrollTo({ top: 0, behavior: 'smooth' }); }">
+        <span class="cm-row-lbl">大股東出貨</span>
+        <span class="cm-row-right">
+          <span class="cm-chip notice">注意</span>
+          <span class="cm-row-arrow" aria-hidden="true">›</span>
+        </span>
+      </div>
+    </div>
+  `;
 }
 
 function renderValuationStages(d) {
@@ -2733,7 +2926,7 @@ function renderLeverageBreakdownSection(levObj, ind) {
 let lastDistTrackContainerW = 0;
 let distTrackResizeTimer = null;
 function scheduleDistTrackRelayout() {
-  if (!currentValuationData) return;
+  if (typeof currentValuationData === 'undefined' || !currentValuationData) return;
   const host = document.getElementById('card-peer-benchmarks');
   const w = host ? host.clientWidth : (typeof window !== 'undefined' ? window.innerWidth : 0);
   if (w <= 0 || Math.abs(w - lastDistTrackContainerW) < 12) return;

@@ -159,7 +159,7 @@ export interface MopsReportRow {
   auditor_opinion: string;
   is_unqualified_opinion: number | boolean;
   is_estimated?: boolean;
-  data_source?: 'mops_ixbrl' | 'finmind_statements' | 'synthesized_from_twse';
+  data_source?: 'mops_ixbrl' | 'mops_summary' | 'finmind_statements' | 'synthesized_from_twse';
   updated_at?: string;
 }
 
@@ -338,7 +338,7 @@ export function cleanJsonData(obj: unknown): unknown {
 }
 
 class MemoryStore {
-  public readonly db = new MarketDatabase('market_cache.sqlite');
+  public readonly db = new MarketDatabase('twstock.sqlite');
   companies = new Map<string, CompanyRow>();
   monthlyRevenues = new Map<string, MonthlyRevenueRow[]>();
   incomeStatements = new Map<string, IncomeStatementRow[]>();
@@ -359,7 +359,7 @@ class MemoryStore {
   dataVersion = 1;
 
   constructor() {
-    this.loadSeedData();
+    this.hydrateFromDatabase();
   }
 
   bumpBenchmarkVersion(): void {
@@ -367,167 +367,12 @@ class MemoryStore {
     this.dataVersion += 1;
     try {
       this.db.setMeta('scan_data_version', String(this.dataVersion));
-    } catch {
-      // non-fatal
-    }
-  }
-
-  private seedDatabaseFromJsonIfEmpty(): void {
-    if (!this.db.isEmpty()) return;
-    const dataPath = resolveRootPath('data', 'twse_data.json');
-    if (!fs.existsSync(dataPath)) {
-      console.warn('[Store] data/twse_data.json not found — starting with empty SQLite DB');
-      return;
-    }
-    try {
-      const raw = JSON.parse(fs.readFileSync(dataPath, 'utf-8')) as Record<string, any[]>;
-      const companies: CompanyRow[] = [];
-      for (const r of raw.companies ?? []) {
-        const sid = String(r.stock_id ?? '').trim();
-        if (!sid) continue;
-        const indCode = String(r.industry_code ?? '').trim().padStart(2, '0');
-        let indName = String(r.industry_name ?? '').trim();
-        if (!indName || indName.startsWith('產業')) {
-          indName = INDUSTRY_CODE_MAP[indCode] ?? (indName || `產業${indCode}`);
-        }
-        companies.push({
-          stock_id: sid,
-          company_name: String(r.company_name ?? ''),
-          short_name: String(r.short_name || r.company_name || ''),
-          industry_code: indCode,
-          industry_name: indName,
-          ind_code: indCode,
-          ind_name: indName,
-          industry: indCode,
-          paid_capital: Number(r.paid_capital ?? 0),
-          shares_outstanding: Number(r.shares_outstanding ?? 0),
-          preferred_shares: Number(r.preferred_shares ?? 0),
-          private_placement_shares: Number(r.private_placement_shares ?? 0),
-          par_value: String(r.par_value ?? ''),
-          setup_date: String(r.setup_date ?? ''),
-          listed_date: String(r.listed_date ?? ''),
-          cpa_firm: String(r.cpa_firm ?? ''),
-          website: String(r.website ?? ''),
-          updated_at: r.updated_at,
-        });
-      }
-      this.db.upsertCompanies(companies);
-
-      this.db.upsertMonthlyRevenues(
-        (raw.monthly_revenues ?? []).map((r) => ({
-          stock_id: String(r.stock_id ?? '').trim(),
-          year: Number(r.year),
-          month: Number(r.month),
-          data_ym: String(r.data_ym ?? ''),
-          rev_month: Number(r.rev_month ?? 0),
-          rev_ytd: Number(r.rev_ytd ?? 0),
-          rev_last_year: Number(r.rev_last_year ?? 0),
-          rev_month_ly: Number(r.rev_last_year ?? 0),
-          rev_yoy_pct: Number(r.rev_yoy_pct ?? 0),
-          rev_mom_pct: Number(r.rev_mom_pct ?? 0),
-          company_name: String(r.company_name ?? ''),
-        })).filter((r) => r.stock_id)
-      );
-
-      this.db.upsertIncomeStatements(
-        (raw.income_statements ?? []).map((r) => ({
-          stock_id: String(r.stock_id ?? '').trim(),
-          year: Number(r.year),
-          quarter: Number(r.quarter),
-          company_name: String(r.company_name ?? ''),
-          revenue: Number(r.revenue ?? 0),
-          net_income: Number(r.net_income ?? 0),
-          eps_basic: Number(r.eps_basic ?? 0),
-          operating_profit: Number(r.operating_profit ?? 0),
-          updated_at: r.updated_at,
-        })).filter((r) => r.stock_id)
-      );
-
-      this.db.upsertAnnualPrices(
-        (raw.annual_prices ?? []).map((r) => ({
-          stock_id: String(r.stock_id ?? '').trim(),
-          year: Number(r.year),
-          year_tw: String(r.year_tw ?? ''),
-          price_high: Number(r.price_high ?? 0),
-          price_low: Number(r.price_low ?? 0),
-          avg_close: Number(r.avg_close ?? 0),
-          trade_volume: Number(r.trade_volume ?? 0),
-        })).filter((r) => r.stock_id)
-      );
-
-      this.db.upsertDailyBwibbu(
-        (raw.daily_bwibbu ?? []).map((r) => {
-          const divYield = r.dividend_yield !== null && r.dividend_yield !== undefined ? Number(r.dividend_yield) : null;
-          return {
-            stock_id: String(r.stock_id ?? '').trim(),
-            company_name: String(r.company_name ?? ''),
-            date: String(r.date ?? ''),
-            close_price: r.close_price !== null && r.close_price !== undefined ? Number(r.close_price) : null,
-            pe_ratio: r.pe_ratio !== null && r.pe_ratio !== undefined ? Number(r.pe_ratio) : null,
-            dividend_yield: divYield,
-            div_yield: divYield,
-            pb_ratio: r.pb_ratio !== null && r.pb_ratio !== undefined ? Number(r.pb_ratio) : null,
-            dividend_year: String(r.dividend_year ?? ''),
-            fiscal_year_quarter: String(r.fiscal_year_quarter ?? ''),
-            implied_ttm_eps: r.implied_ttm_eps !== null && r.implied_ttm_eps !== undefined ? Number(r.implied_ttm_eps) : null,
-            updated_at: r.updated_at,
-          };
-        }).filter((r) => r.stock_id)
-      );
-
-      this.db.upsertBalanceSheets(
-        (raw.balance_sheets ?? []).filter((r) => String(r.stock_id ?? '').trim()) as BalanceSheetRow[]
-      );
-
-      this.db.upsertDividends(
-        (raw.dividends ?? []).map((r) => ({
-          stock_id: String(r.stock_id ?? '').trim(),
-          company_name: String(r.company_name ?? ''),
-          dividend_year: String(r.dividend_year ?? ''),
-          period: String(r.period ?? ''),
-          cash_div_earnings: Number(r.cash_div_earnings ?? 0),
-          cash_div_reserve: Number(r.cash_div_reserve ?? 0),
-          cash_div_capital: Number(r.cash_div_capital ?? 0),
-          cash_div_total: Number(r.cash_div_total ?? 0),
-          stock_div_earnings: Number(r.stock_div_earnings ?? 0),
-          net_income: Number(r.net_income ?? 0),
-          ex_div_date: String(r.ex_div_date ?? ''),
-          updated_at: r.updated_at,
-        })).filter((r) => r.stock_id)
-      );
-
-      this.db.upsertMopsReports(
-        (raw.mops_financial_reports ?? []).map((r) => ({
-          ...(r as MopsReportRow),
-          is_estimated: Boolean(r.is_estimated ?? false),
-          data_source: r.data_source || 'mops_ixbrl',
-        })).filter((r) => r.stock_id)
-      );
-
-      for (const r of raw.twsthr_shareholding ?? []) {
-        const sid = String(r.stock_id ?? '').trim();
-        if (!sid || !r.data_json) continue;
-        try {
-          this.db.upsertShareholding(sid, JSON.parse(r.data_json));
-        } catch {
-          // ignore malformed cached entry
-        }
-      }
-
-      for (const r of raw.sync_metadata ?? []) {
-        if (r.key && r.value) {
-          this.db.setMeta(String(r.key), String(r.value));
-        }
-      }
-      console.log('[Store] Seeded SQLite database (data/market_cache.sqlite) from twse_data.json');
     } catch (err) {
-      console.error('[Store] Failed to seed SQLite database:', err);
+      console.error('[Store] Failed to persist scan_data_version:', err);
     }
   }
 
-  private loadSeedData(): void {
-    this.seedDatabaseFromJsonIfEmpty();
-
+  private hydrateFromDatabase(): void {
     try {
       const raw = this.db.loadAll();
       this.dataFileSizeMb = this.db.getDbFileSizeMb();
@@ -763,15 +608,16 @@ class MemoryStore {
       dividends_count: countMapValues(this.dividends),
       balance_sheets_count: countMapValues(this.balanceSheets),
       mops_reports_count: countMapValues(this.mopsReports),
+      mops_stocks_count: this.mopsReports.size,
       shareholding_count: this.shareholding.size,
       fifo_limits: {
         monthly_revenues: 36,
-        income_statements: 12,
-        annual_prices: 10,
-        dividends: 10,
-        balance_sheets: 20,
+        income_statements: 28,
+        annual_prices: 12,
+        dividends: 16,
+        balance_sheets: 28,
         twsthr_shareholding: 12,
-        mops_financial_reports: 24,
+        mops_financial_reports: 28,
       },
       last_sync_time: this.lastSyncTime,
       last_full_sync_time: this.lastFullSyncTime,
@@ -1213,18 +1059,8 @@ function meanValue(nums: number[]): number | null {
   return nums.reduce((a, b) => a + b, 0) / nums.length;
 }
 
-let cachedBenchmarkVersion = -1;
-const dynamicBenchmarkCache = new Map<string, DynamicBenchmarkResult>();
-
 export function getDynamicIndustryBenchmark(industryCodeInput: string): DynamicBenchmarkResult {
-  if (cachedBenchmarkVersion !== store.benchmarkVersion) {
-    dynamicBenchmarkCache.clear();
-    cachedBenchmarkVersion = store.benchmarkVersion;
-  }
-
   const code = String(industryCodeInput || '').trim().padStart(2, '0');
-  const cached = dynamicBenchmarkCache.get(code);
-  if (cached) return cached;
 
   const staticBench = INDUSTRY_BENCHMARKS[code] ?? DEFAULT_BENCHMARK;
   const peers = Array.from(store.companies.values()).filter(
@@ -1706,7 +1542,6 @@ export function getDynamicIndustryBenchmark(industryCodeInput: string): DynamicB
     spec_metrics,
   };
 
-  dynamicBenchmarkCache.set(code, result);
   return result;
 }
 
@@ -2312,6 +2147,7 @@ export async function syncTwseData(
 
   const syncCompaniesTask = async (): Promise<void> => {
     const compRows = await fetchTwseJson('/opendata/t187ap03_L');
+    const updatedRows: CompanyRow[] = [];
     for (const r of compRows) {
       const sid = String(r['公司代號'] ?? '').trim();
       if (!sid) continue;
@@ -2323,7 +2159,7 @@ export async function syncTwseData(
         r['已發行普通股數或TDR原股發行股數'],
         existing?.shares_outstanding ?? 0
       );
-      store.companies.set(sid, {
+      const row: CompanyRow = {
         stock_id: sid,
         company_name: String(r['公司名稱'] || existing?.company_name || ''),
         short_name: String(r['公司簡稱'] || existing?.short_name || r['公司名稱'] || ''),
@@ -2342,7 +2178,13 @@ export async function syncTwseData(
         cpa_firm: String(r['簽證會計師事務所'] || existing?.cpa_firm || ''),
         website: String(r['網址'] || existing?.website || ''),
         updated_at: nowTs,
-      });
+      };
+      store.companies.set(sid, row);
+      updatedRows.push(row);
+    }
+    if (updatedRows.length > 0) {
+      store.db.upsertCompanies(updatedRows);
+      console.log(`[TWSE Sync] Committed ${updatedRows.length} company rows to twstock.sqlite`);
     }
   };
 
@@ -2351,17 +2193,22 @@ export async function syncTwseData(
     if (!fetched.rows.length) {
       throw new Error('BWIBBU_d returned 0 rows');
     }
+    const updatedRows: DailyBwibbuRow[] = [];
     for (const row of fetched.rows) {
       const merged = mergeDailyBwibbuRow(store.dailyBwibbu.get(row.stock_id), row);
       store.dailyBwibbu.set(row.stock_id, merged);
+      updatedRows.push(merged);
     }
+    store.db.upsertDailyBwibbu(updatedRows);
     quoteSource = fetched.source;
     quoteDate = fetched.quoteDate || store.refreshLastQuoteDate();
     criticalQuoteOk = true;
+    console.log(`[TWSE Sync] Committed ${updatedRows.length} daily_bwibbu rows (${quoteDate || 'unknown'}) to twstock.sqlite`);
   };
 
   const syncMonthlyRevenueTask = async (): Promise<void> => {
     const revRows = await fetchTwseJson('/opendata/t187ap05_L');
+    const committedRows: MonthlyRevenueRow[] = [];
     for (const r of revRows) {
       const sid = String(r['公司代號'] ?? '').trim();
       const dataYm = String(r['資料年月'] ?? '').trim();
@@ -2391,6 +2238,11 @@ export async function syncTwseData(
       else list.push(row);
       list.sort((a, b) => (b.year !== a.year ? b.year - a.year : b.month - a.month));
       store.monthlyRevenues.set(sid, list.slice(0, 36));
+      committedRows.push(row);
+    }
+    if (committedRows.length > 0) {
+      store.db.upsertMonthlyRevenues(committedRows);
+      console.log(`[TWSE Sync] Committed ${committedRows.length} monthly_revenue rows to twstock.sqlite`);
     }
   };
 
@@ -2408,6 +2260,7 @@ export async function syncTwseData(
     if (failedCount === incEndpoints.length) {
       throw new Error('All t187ap06_L_* endpoints failed');
     }
+    const touchedIds = new Set<string>();
     for (const batch of incBatches) {
       if (batch.status !== 'fulfilled') continue;
       for (const r of batch.value) {
@@ -2472,8 +2325,14 @@ export async function syncTwseData(
         if (idx >= 0) list[idx] = row;
         else list.push(row);
         list.sort((a, b) => (b.year !== a.year ? b.year - a.year : b.quarter - a.quarter));
-        store.incomeStatements.set(sid, list.slice(0, 24));
+        store.incomeStatements.set(sid, list.slice(0, 28));
+        touchedIds.add(sid);
       }
+    }
+    const toCommit = Array.from(touchedIds).flatMap((sid) => store.incomeStatements.get(sid) ?? []);
+    if (toCommit.length > 0) {
+      store.db.upsertIncomeStatements(toCommit);
+      console.log(`[TWSE Sync] Committed ${toCommit.length} income_statement rows to twstock.sqlite`);
     }
   };
 
@@ -2491,6 +2350,7 @@ export async function syncTwseData(
     if (failedCount === bsEndpoints.length) {
       throw new Error('All t187ap07_L_* endpoints failed');
     }
+    const touchedIds = new Set<string>();
     for (const batch of bsBatches) {
       if (batch.status !== 'fulfilled') continue;
       for (const r of batch.value) {
@@ -2541,13 +2401,20 @@ export async function syncTwseData(
         if (idx >= 0) list[idx] = row;
         else list.push(row);
         list.sort((a, b) => (b.year !== a.year ? b.year - a.year : b.quarter - a.quarter));
-        store.balanceSheets.set(sid, list.slice(0, 12));
+        store.balanceSheets.set(sid, list.slice(0, 28));
+        touchedIds.add(sid);
       }
+    }
+    const toCommit = Array.from(touchedIds).flatMap((sid) => store.balanceSheets.get(sid) ?? []);
+    if (toCommit.length > 0) {
+      store.db.upsertBalanceSheets(toCommit);
+      console.log(`[TWSE Sync] Committed ${toCommit.length} balance_sheet rows to twstock.sqlite`);
     }
   };
 
   const syncDividendsTask = async (): Promise<void> => {
     const divRows = await fetchTwseJson('/opendata/t187ap45_L');
+    const touchedIds = new Set<string>();
     for (const r of divRows) {
       const sid = String(r['公司代號'] ?? '').trim();
       const divYear = String(r['股利年度'] ?? '').trim();
@@ -2578,6 +2445,12 @@ export async function syncTwseData(
       else list.push(row);
       list.sort(compareDividendRowsDesc);
       store.dividends.set(sid, list.slice(0, 16));
+      touchedIds.add(sid);
+    }
+    const toCommit = Array.from(touchedIds).flatMap((sid) => store.dividends.get(sid) ?? []);
+    if (toCommit.length > 0) {
+      store.db.upsertDividends(toCommit);
+      console.log(`[TWSE Sync] Committed ${toCommit.length} dividend rows to twstock.sqlite`);
     }
   };
 
@@ -2605,6 +2478,7 @@ export async function syncTwseData(
       grouped.set(key, cur);
     }
 
+    const touchedIds = new Set<string>();
     for (const [key, agg] of grouped.entries()) {
       const sid = key.split(':')[0];
       const list = [...(store.annualPrices.get(sid) ?? [])];
@@ -2632,7 +2506,13 @@ export async function syncTwseData(
         });
       }
       list.sort((a, b) => b.year - a.year);
-      store.annualPrices.set(sid, list.slice(0, 10));
+      store.annualPrices.set(sid, list.slice(0, 12));
+      touchedIds.add(sid);
+    }
+    const toCommit = Array.from(touchedIds).flatMap((sid) => store.annualPrices.get(sid) ?? []);
+    if (toCommit.length > 0) {
+      store.db.upsertAnnualPrices(toCommit);
+      console.log(`[TWSE Sync] Committed ${toCommit.length} annual_price rows to twstock.sqlite`);
     }
   };
 
@@ -2661,18 +2541,8 @@ export async function syncTwseData(
       }
     }
 
-    // Persist synchronized tables to SQLite
+    // Persist sync metadata immediately upon completion
     try {
-      store.db.upsertDailyBwibbu(Array.from(store.dailyBwibbu.values()));
-      store.db.upsertMonthlyRevenues(Array.from(store.monthlyRevenues.values()).flat());
-      if (effectiveMode === 'full') {
-        store.db.upsertCompanies(Array.from(store.companies.values()));
-        store.db.upsertIncomeStatements(Array.from(store.incomeStatements.values()).flat());
-        store.db.upsertBalanceSheets(Array.from(store.balanceSheets.values()).flat());
-        store.db.upsertDividends(Array.from(store.dividends.values()).flat());
-        store.db.upsertAnnualPrices(Array.from(store.annualPrices.values()).flat());
-      }
-
       if (criticalQuoteOk) {
         store.lastSyncTime = nowTs;
         store.lastSyncMode = effectiveMode;

@@ -7,14 +7,6 @@ const TIER_LABELS = [
   '200~400張', '400~600張', '600~800張', '800~1000張', '1000張以上',
 ];
 
-const TDCC_TTL_MS = 6 * 60 * 60 * 1000;
-let tdccCache: {
-  fetchedAtMs: number;
-  byStock: Map<string, any>;
-} = {
-  fetchedAtMs: 0,
-  byStock: new Map(),
-};
 let tdccInFlight: Promise<Map<string, any>> | null = null;
 
 function round2(v: number): number {
@@ -171,12 +163,7 @@ function calculateLongtermAnalytics(weeklyRecords: any[], stockId: string): Reco
   };
 }
 
-async function fetchTdccOpenDataSnapshot(forceRefresh = false): Promise<Map<string, any>> {
-  const now = Date.now();
-  const isFresh = tdccCache.byStock.size > 0 && now - tdccCache.fetchedAtMs < TDCC_TTL_MS;
-  if (isFresh && (!forceRefresh || now - tdccCache.fetchedAtMs < 60_000)) {
-    return tdccCache.byStock;
-  }
+async function fetchTdccOpenDataSnapshot(): Promise<Map<string, any>> {
   if (tdccInFlight) return tdccInFlight;
 
   tdccInFlight = (async () => {
@@ -191,7 +178,7 @@ async function fetchTdccOpenDataSnapshot(forceRefresh = false): Promise<Map<stri
       if (!resp.ok) throw new Error(`TDCC HTTP ${resp.status}`);
       const rows = (await resp.json()) as any[];
       if (!Array.isArray(rows) || !rows.length) {
-        return tdccCache.byStock;
+        return new Map<string, any>();
       }
 
       const grouped = new Map<string, { date: string; tiers: number[]; totalHolders: number }>();
@@ -231,11 +218,10 @@ async function fetchTdccOpenDataSnapshot(forceRefresh = false): Promise<Map<stri
         });
       }
 
-      tdccCache = { fetchedAtMs: Date.now(), byStock: map };
       return map;
     } catch (e) {
       console.warn('[TDCC] OpenData fetch failed:', (e as Error).message);
-      return tdccCache.byStock;
+      return new Map<string, any>();
     } finally {
       tdccInFlight = null;
     }
@@ -345,8 +331,8 @@ export async function getShareholdingData(stockId: string, forceRefresh = false)
   let hasLiveTdcc = false;
   let hasLiveTwsthr = false;
 
-  // 1. Always try official TDCC OpenData (fast cached bulk map or live fetch)
-  const tdccMap = await fetchTdccOpenDataSnapshot(forceRefresh);
+  // 1. Always fetch official TDCC OpenData snapshot on single-stock demand
+  const tdccMap = await fetchTdccOpenDataSnapshot();
   const tdccLatest = tdccMap.get(sid);
   if (tdccLatest) {
     hasLiveTdcc = true;

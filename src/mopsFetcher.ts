@@ -1,6 +1,12 @@
 import { fetchWithRetry } from './httpClient.js';
 import {
+  getCandidateQuartersForCompany,
+  getExpectedLatestMopsQuarterForCompany,
+  QuarterFilingSchedule,
+} from './mopsCalendar.js';
+import {
   BalanceSheetRow,
+  CompanyRow,
   IncomeStatementRow,
   MopsReportRow,
   store,
@@ -342,155 +348,239 @@ export async function fetchMopsReportForQuarter(
 }
 
 /**
- * 依據台灣公開發行公司財報法定期限推算「目前應已公告之最新季度」：
- * - Q3 財報（11/14 截止）→ 11/15 起應具備當年 Q3
- * - Q2 財報（8/14 截止）→ 8/15 起應具備當年 Q2
- * - Q1 財報（5/15 截止）→ 5/16 起應具備當年 Q1
- * - 年報/Q4（3/31 截止）→ 4/1 起應具備去年 Q4
+ * 依據台灣公開發行公司財報法定期限推算「該公司目前已過截止日、理應公告之最新季度」：
+ * 若傳入 company，將依金控（5/30、11/29）、金融/KY 股（8/31）及百億資本額/金融（年報 75 日：平年 3/16、閏年 3/15）精準判定。
  */
-export function getExpectedLatestMopsQuarter(now = new Date()): { year: number; quarter: number } {
-  const y = now.getFullYear();
-  const m = now.getMonth() + 1;
-  const d = now.getDate();
-
-  if ((m === 11 && d >= 15) || m >= 12) return { year: y, quarter: 3 };
-  if ((m === 8 && d >= 15) || m >= 9) return { year: y, quarter: 2 };
-  if ((m === 5 && d >= 16) || m >= 6) return { year: y, quarter: 1 };
-  if (m >= 4) return { year: y - 1, quarter: 4 };
-  return { year: y - 1, quarter: 3 };
+export function getExpectedLatestMopsQuarter(
+  now = new Date(),
+  company?: Partial<CompanyRow> | null
+): { year: number; quarter: number } {
+  return getExpectedLatestMopsQuarterForCompany(now, company);
 }
 
 export function hasFreshLatestMopsQuarter(
   reports: MopsReportRow[],
   targetQuarters = 4,
-  now = new Date()
+  now = new Date(),
+  company?: Partial<CompanyRow> | null
 ): boolean {
   const real = reports.filter((r) => !r.is_estimated);
   const minCount = Math.max(1, Math.min(4, targetQuarters));
   if (real.length < minCount) return false;
-  const expected = getExpectedLatestMopsQuarter(now);
+  const expected = getExpectedLatestMopsQuarter(now, company);
   return real.some((r) => r.year === expected.year && r.quarter === expected.quarter);
 }
 
-export function getRecentCandidateQuarters(count = 8, now = new Date()): { year: number; quarter: number }[] {
-  const y = now.getFullYear();
-  const m = now.getMonth() + 1;
+export function getRecentCandidateQuarters(
+  count = 8,
+  now = new Date(),
+  company?: Partial<CompanyRow> | null
+): { year: number; quarter: number }[] {
+  return getCandidateQuartersForCompany(count, now, company).map(({ year, quarter }) => ({
+    year,
+    quarter,
+  }));
+}
 
-  // Allow fetching early-filed quarters from start of filing month (11/8/5/4)
-  let curY = y;
-  let curQ: number;
-  if (m >= 11) curQ = 3;
-  else if (m >= 8) curQ = 2;
-  else if (m >= 5) curQ = 1;
-  else if (m >= 4) {
-    curY = y - 1;
-    curQ = 4;
-  } else {
-    curY = y - 1;
-    curQ = 3;
+export const getCandidateQuarters = getRecentCandidateQuarters;
+
+const MOPS_OPTIONAL_NUMERIC_FIELDS: Array<keyof MopsReportRow> = [
+  'revenue',
+  'gross_profit',
+  'operating_profit',
+  'net_income',
+  'eps_basic',
+  'operating_expenses',
+  'selling_expenses',
+  'rd_expenses',
+  'non_op_income_expenses',
+  'pretax_income',
+  'total_assets',
+  'total_liabilities',
+  'total_equity',
+  'current_assets',
+  'current_liabilities',
+  'cash_and_equivalents',
+  'inventories',
+  'accounts_receivable',
+  'accounts_payable',
+  'bad_debt_allowance',
+  'fixed_assets',
+  'share_capital',
+  'cfo',
+  'cfi',
+  'cff',
+  'capex',
+  'fcf',
+];
+
+/**
+ * 非破壞性合併兩筆同公司同季別之 MOPS 財報資料：
+ * - mops_ixbrl（單股完整 iXBRL 解析，含研發/推銷費用、存貨、應收/應付帳款、CapEx）永遠優先保留精細欄位，不被 mops_summary 或 finmind 的 null 覆蓋。
+ * - 若既有僅為推估值或較粗略來源，則以新來源補齊並保留雙方非 null 欄位。
+ */
+export function mergeMopsReportPreferRicher(
+  existing: MopsReportRow | undefined,
+  incoming: MopsReportRow
+): MopsReportRow {
+  if (!existing || existing.is_estimated) {
+    return incoming;
   }
 
-  const out: { year: number; quarter: number }[] = [];
-  for (let i = 0; i < count; i++) {
-    out.push({ year: curY, quarter: curQ });
-    curQ -= 1;
-    if (curQ < 1) {
-      curQ = 4;
-      curY -= 1;
+  const existingIsIxbrl = existing.data_source === 'mops_ixbrl';
+  const incomingIsIxbrl = incoming.data_source === 'mops_ixbrl';
+  const preferExisting = existingIsIxbrl && !incomingIsIxbrl;
+
+  const primary = preferExisting ? existing : incoming;
+  const secondary = preferExisting ? incoming : existing;
+  const merged: MopsReportRow = { ...primary };
+
+  for (const field of MOPS_OPTIONAL_NUMERIC_FIELDS) {
+    const pVal = primary[field];
+    const sVal = secondary[field];
+    if ((pVal === null || pVal === undefined) && sVal !== null && sVal !== undefined) {
+      (merged as unknown as Record<string, unknown>)[field] = sVal;
     }
   }
-  return out;
+
+  if (
+    merged.bad_debt_allowance !== null &&
+    merged.bad_debt_allowance !== undefined &&
+    (primary.bad_debt_allowance === null || primary.bad_debt_allowance === undefined)
+  ) {
+    merged.bad_debt_is_flow = secondary.bad_debt_is_flow ?? 0;
+  }
+
+  if (merged.fcf === null && merged.cfo !== null && merged.capex !== null) {
+    merged.fcf = Number(merged.cfo) - Number(merged.capex);
+  }
+
+  if (existingIsIxbrl || incomingIsIxbrl) {
+    merged.data_source = 'mops_ixbrl';
+    merged.auditor_opinion = existingIsIxbrl
+      ? existing.auditor_opinion
+      : incoming.auditor_opinion;
+    merged.is_unqualified_opinion = existingIsIxbrl
+      ? existing.is_unqualified_opinion
+      : incoming.is_unqualified_opinion;
+  }
+
+  return merged;
+}
+
+export function upsertMopsReportsBatchIntoStore(rows: MopsReportRow[]): void {
+  if (!rows.length) return;
+  const mopsToPersist: MopsReportRow[] = [];
+  const incToPersist: IncomeStatementRow[] = [];
+  const bsToPersist: BalanceSheetRow[] = [];
+
+  for (const rawRow of rows) {
+    const sid = rawRow.stock_id;
+    const existingList = [...(store.mopsReports.get(sid) ?? [])];
+    const idx = existingList.findIndex(
+      (r) => r.year === rawRow.year && r.quarter === rawRow.quarter
+    );
+    const mergedRow = mergeMopsReportPreferRicher(
+      idx >= 0 ? existingList[idx] : undefined,
+      rawRow
+    );
+
+    if (idx >= 0) existingList[idx] = mergedRow;
+    else existingList.push(mergedRow);
+    existingList.sort((a, b) => (b.year !== a.year ? b.year - a.year : b.quarter - a.quarter));
+    store.mopsReports.set(sid, existingList.slice(0, 28));
+    mopsToPersist.push(mergedRow);
+
+    if (mergedRow.revenue !== null && mergedRow.net_income !== null) {
+      const incList = [...(store.incomeStatements.get(sid) ?? [])];
+      const iIdx = incList.findIndex(
+        (r) => r.year === mergedRow.year && r.quarter === mergedRow.quarter
+      );
+      const compName = store.companies.get(sid)?.short_name || '';
+      const incRow: IncomeStatementRow = {
+        stock_id: sid,
+        year: mergedRow.year,
+        quarter: mergedRow.quarter,
+        company_name: compName,
+        revenue: Number(mergedRow.revenue ?? 0),
+        net_income: Number(mergedRow.net_income ?? 0),
+        eps_basic: Number(mergedRow.eps_basic ?? 0),
+        operating_profit: Number(mergedRow.operating_profit ?? 0),
+        updated_at: mergedRow.updated_at,
+      };
+      if (iIdx >= 0) incList[iIdx] = incRow;
+      else incList.push(incRow);
+      incList.sort((a, b) => (b.year !== a.year ? b.year - a.year : b.quarter - a.quarter));
+      store.incomeStatements.set(sid, incList.slice(0, 28));
+      incToPersist.push(incRow);
+    }
+
+    if (mergedRow.total_assets !== null) {
+      const bsList = [...(store.balanceSheets.get(sid) ?? [])];
+      const bIdx = bsList.findIndex(
+        (r) => r.year === mergedRow.year && r.quarter === mergedRow.quarter
+      );
+      const totA = mergedRow.total_assets;
+      const totL = mergedRow.total_liabilities;
+      const debtRatio =
+        totA && totL !== null && totA > 0 ? Math.round((totL / totA) * 10000) / 100 : null;
+      const bsRow: BalanceSheetRow = {
+        stock_id: sid,
+        year: mergedRow.year,
+        quarter: mergedRow.quarter,
+        date_str: `${mergedRow.year}Q${mergedRow.quarter}`,
+        total_assets: mergedRow.total_assets,
+        current_assets: mergedRow.current_assets,
+        non_current_assets:
+          mergedRow.total_assets !== null && mergedRow.current_assets !== null
+            ? mergedRow.total_assets - mergedRow.current_assets
+            : null,
+        total_liab: mergedRow.total_liabilities,
+        current_liab: mergedRow.current_liabilities,
+        non_current_liab:
+          mergedRow.total_liabilities !== null && mergedRow.current_liabilities !== null
+            ? mergedRow.total_liabilities - mergedRow.current_liabilities
+            : null,
+        total_equity: mergedRow.total_equity,
+        stock_capital: mergedRow.share_capital,
+        retained_earnings: null,
+        nav_per_share: null,
+        debt_ratio: debtRatio,
+        updated_at: mergedRow.updated_at,
+      };
+      if (bIdx >= 0) bsList[bIdx] = bsRow;
+      else bsList.push(bsRow);
+      bsList.sort((a, b) => (b.year !== a.year ? b.year - a.year : b.quarter - a.quarter));
+      store.balanceSheets.set(sid, bsList.slice(0, 28));
+      bsToPersist.push(bsRow);
+    }
+  }
+
+  store.bumpBenchmarkVersion();
+  try {
+    if (mopsToPersist.length) store.db.upsertMopsReports(mopsToPersist);
+    if (incToPersist.length) store.db.upsertIncomeStatements(incToPersist);
+    if (bsToPersist.length) store.db.upsertBalanceSheets(bsToPersist);
+  } catch (err) {
+    console.warn('[DB] Failed to persist MOPS batch:', (err as Error).message);
+  }
 }
 
 export function upsertMopsReportIntoStore(row: MopsReportRow): void {
-  const sid = row.stock_id;
-  const existing = [...(store.mopsReports.get(sid) ?? [])];
-  const idx = existing.findIndex((r) => r.year === row.year && r.quarter === row.quarter);
-  if (idx >= 0) existing[idx] = row;
-  else existing.push(row);
-  existing.sort((a, b) => (b.year !== a.year ? b.year - a.year : b.quarter - a.quarter));
-  store.mopsReports.set(sid, existing.slice(0, 28));
-  store.bumpBenchmarkVersion();
-  try {
-    store.db.upsertMopsReports([row]);
-  } catch (err) {
-    console.warn('[DB] Failed to persist MOPS report:', (err as Error).message);
-  }
-
-  // Sync into incomeStatements if income numbers exist
-  if (row.revenue !== null && row.net_income !== null) {
-    const incList = [...(store.incomeStatements.get(sid) ?? [])];
-    const iIdx = incList.findIndex((r) => r.year === row.year && r.quarter === row.quarter);
-    const compName = store.companies.get(sid)?.short_name || '';
-    const incRow: IncomeStatementRow = {
-      stock_id: sid,
-      year: row.year,
-      quarter: row.quarter,
-      company_name: compName,
-      revenue: Number(row.revenue ?? 0),
-      net_income: Number(row.net_income ?? 0),
-      eps_basic: Number(row.eps_basic ?? 0),
-      operating_profit: Number(row.operating_profit ?? 0),
-      updated_at: row.updated_at,
-    };
-    if (iIdx >= 0) incList[iIdx] = incRow;
-    else incList.push(incRow);
-    incList.sort((a, b) => (b.year !== a.year ? b.year - a.year : b.quarter - a.quarter));
-    store.incomeStatements.set(sid, incList.slice(0, 24));
-    try {
-      store.db.upsertIncomeStatements([incRow]);
-    } catch {
-      // ignore non-fatal SQLite write error
-    }
-  }
-
-  // Sync into balanceSheets if balance sheet numbers exist
-  if (row.total_assets !== null) {
-    const bsList = [...(store.balanceSheets.get(sid) ?? [])];
-    const bIdx = bsList.findIndex((r) => r.year === row.year && r.quarter === row.quarter);
-    const totA = row.total_assets;
-    const totL = row.total_liabilities;
-    const debtRatio =
-      totA && totL !== null && totA > 0 ? Math.round((totL / totA) * 10000) / 100 : null;
-    const bsRow: BalanceSheetRow = {
-      stock_id: sid,
-      year: row.year,
-      quarter: row.quarter,
-      date_str: `${row.year}Q${row.quarter}`,
-      total_assets: row.total_assets,
-      current_assets: row.current_assets,
-      non_current_assets:
-        row.total_assets !== null && row.current_assets !== null
-          ? row.total_assets - row.current_assets
-          : null,
-      total_liab: row.total_liabilities,
-      current_liab: row.current_liabilities,
-      non_current_liab:
-        row.total_liabilities !== null && row.current_liabilities !== null
-          ? row.total_liabilities - row.current_liabilities
-          : null,
-      total_equity: row.total_equity,
-      stock_capital: row.share_capital,
-      retained_earnings: null,
-      nav_per_share: null,
-      debt_ratio: debtRatio,
-      updated_at: row.updated_at,
-    };
-    if (bIdx >= 0) bsList[bIdx] = bsRow;
-    else bsList.push(bsRow);
-    bsList.sort((a, b) => (b.year !== a.year ? b.year - a.year : b.quarter - a.quarter));
-    store.balanceSheets.set(sid, bsList.slice(0, 20));
-    try {
-      store.db.upsertBalanceSheets([bsRow]);
-    } catch {
-      // ignore non-fatal SQLite write error
-    }
-  }
+  upsertMopsReportsBatchIntoStore([row]);
 }
 
-export function isMopsRowUpgraded(row: MopsReportRow): boolean {
+export function isMopsRowUpgraded(
+  row: MopsReportRow,
+  requireIxbrlDetails = false
+): boolean {
   if (row.is_estimated) return false;
-  if (row.data_source === 'finmind_statements') return true;
+  if (requireIxbrlDetails) {
+    return row.data_source === 'mops_ixbrl' || row.data_source === 'finmind_statements';
+  }
+  if (row.data_source === 'finmind_statements' || row.data_source === 'mops_summary') {
+    return true;
+  }
   return (
     (row.pretax_income !== null && row.pretax_income !== undefined) ||
     (row.selling_expenses !== null && row.selling_expenses !== undefined) ||
@@ -498,34 +588,120 @@ export function isMopsRowUpgraded(row: MopsReportRow): boolean {
   );
 }
 
+export interface StockMopsNeedEvaluation {
+  overdue_quarters: QuarterFilingSchedule[];
+  overdue_upgrade_quarters: QuarterFilingSchedule[];
+  in_window_quarters: QuarterFilingSchedule[];
+  needs_overdue_sync: boolean;
+  needs_in_window_probe: boolean;
+  needs_upgrade: boolean;
+}
+
+export function evaluateStockMopsNeed(
+  _stockId: string,
+  reports: MopsReportRow[],
+  targetQuarters = 18,
+  now = new Date(),
+  company?: Partial<CompanyRow> | null,
+  requireIxbrlDetails = false
+): StockMopsNeedEvaluation {
+  const candidates = getCandidateQuartersForCompany(targetQuarters, now, company);
+  const overdue: QuarterFilingSchedule[] = [];
+  const overdueUpgrade: QuarterFilingSchedule[] = [];
+  const inWindow: QuarterFilingSchedule[] = [];
+
+  for (const cand of candidates) {
+    const hit = reports.find(
+      (r) => r.year === cand.year && r.quarter === cand.quarter && !r.is_estimated
+    );
+    if (hit && isMopsRowUpgraded(hit, requireIxbrlDetails)) continue;
+
+    if (cand.phase === 'past_deadline') {
+      if (!hit) {
+        overdue.push(cand);
+      } else {
+        overdueUpgrade.push(cand);
+      }
+    } else if (cand.phase === 'in_window') {
+      if (!hit) {
+        inWindow.push(cand);
+      }
+    }
+  }
+
+  return {
+    overdue_quarters: overdue,
+    overdue_upgrade_quarters: overdueUpgrade,
+    in_window_quarters: inWindow,
+    needs_overdue_sync: overdue.length > 0,
+    needs_in_window_probe: inWindow.length > 0,
+    needs_upgrade: overdueUpgrade.length > 0,
+  };
+}
+
 export async function fetchMopsHistoryForStock(
   stockId: string,
-  targetQuarters = 19,
+  targetQuarters = 18,
   forceRefresh = false,
-  quarterConcurrency = 4
-): Promise<{ synced: MopsReportRow[]; newlyAdded: number }> {
+  quarterConcurrency = 4,
+  now = new Date(),
+  requireIxbrlDetails = false
+): Promise<{
+  synced: MopsReportRow[];
+  newlyAdded: number;
+  overdueMissing: number;
+  pendingNotDue: number;
+}> {
   const sid = stockId.trim();
-  const candidates = getRecentCandidateQuarters(targetQuarters);
+  const company = store.companies.get(sid) ?? null;
   const existing = store.mopsReports.get(sid) ?? [];
-  const missing = forceRefresh
-    ? candidates
-    : candidates.filter((q) => {
-        const hit = existing.find((r) => r.year === q.year && r.quarter === q.quarter && !r.is_estimated);
-        if (!hit) return true;
-        return !isMopsRowUpgraded(hit);
-      });
+
+  let toFetch: QuarterFilingSchedule[];
+
+  if (forceRefresh) {
+    toFetch = getCandidateQuartersForCompany(targetQuarters, now, company);
+  } else {
+    const evalRes = evaluateStockMopsNeed(
+      sid,
+      existing,
+      targetQuarters,
+      now,
+      company,
+      requireIxbrlDetails
+    );
+    toFetch = [
+      ...evalRes.overdue_quarters,
+      ...evalRes.overdue_upgrade_quarters,
+      ...evalRes.in_window_quarters,
+    ];
+  }
 
   let newlyAdded = 0;
+  let overdueMissing = 0;
+  let pendingNotDue = 0;
+
   const step = Math.max(1, quarterConcurrency);
-  for (let i = 0; i < missing.length; i += step) {
-    const batch = missing.slice(i, i + step);
+  for (let i = 0; i < toFetch.length; i += step) {
+    const batch = toFetch.slice(i, i + step);
     const results = await Promise.all(
-      batch.map((q) => fetchMopsReportForQuarter(sid, q.year, q.quarter))
+      batch.map(async (q) => ({
+        schedule: q,
+        row: await fetchMopsReportForQuarter(sid, q.year, q.quarter),
+      }))
     );
-    for (const row of results) {
+    for (const { schedule, row } of results) {
       if (row) {
         upsertMopsReportIntoStore(row);
         newlyAdded += 1;
+      } else {
+        const alreadyInStore = existing.some(
+          (r) => r.year === schedule.year && r.quarter === schedule.quarter && !r.is_estimated
+        );
+        if (schedule.phase === 'in_window') {
+          if (!alreadyInStore) pendingNotDue += 1;
+        } else if (!alreadyInStore) {
+          overdueMissing += 1;
+        }
       }
     }
   }
@@ -533,5 +709,7 @@ export async function fetchMopsHistoryForStock(
   return {
     synced: store.mopsReports.get(sid) ?? [],
     newlyAdded,
+    overdueMissing,
+    pendingNotDue,
   };
 }

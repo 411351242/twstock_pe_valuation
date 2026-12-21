@@ -47,17 +47,14 @@ test('publishStrictPagesBundle atomically writes manifest, companies, scan_pe, s
         setLastBenchmarkDate: () => {},
         isStockComplete: () => true,
         evaluateStock: ({ stock_id }) => makeEvalResult(stock_id, stock_id === '2881' ? 'PB' : 'PE', 2.6),
-        readCache: () => null,
-        writeCache: () => {},
         nowMs: () => Date.parse('2026-12-18T10:00:00Z'),
-        sleepMs: async () => {},
       },
     });
 
     assert.equal(outcome.published, true);
     assert.equal(outcome.aborted, false);
     assert.ok(outcome.manifest);
-    assert.equal(outcome.manifest.schema_version, 2);
+    assert.equal(outcome.manifest.schema_version, 3);
     assert.equal(outcome.manifest.source, 'strict_full_market_publish');
     assert.equal(outcome.manifest.benchmark_date_iso, '2026-12-18');
     assert.equal(outcome.manifest.pe_count, 1);
@@ -101,6 +98,8 @@ test('publishStrictPagesBundle aborts and preserves previous published bundle wh
     const outcome = await publishStrictPagesBundle({
       outDir,
       skipSync: true,
+      maxMissingCount: 50,
+      maxMissingRatio: 0.05,
       getCompanies: () => targets,
       deps: {
         getTargets: () => targets,
@@ -112,13 +111,7 @@ test('publishStrictPagesBundle aborts and preserves previous published bundle wh
           if (stock_id === '1000') throw new Error('missing data');
           return makeEvalResult(stock_id, 'PE', 2.0);
         },
-        readCache: () => null,
-        writeCache: () => {},
         nowMs: () => Date.parse('2026-12-18T10:00:00Z'),
-        sleepMs: async () => {},
-        abortMissingCount: 50,
-        abortMissingRatio: 0.05,
-        backfillConcurrency: 1,
       },
     });
 

@@ -1,7 +1,7 @@
 /**
- * SQLite (node:sqlite WAL 模式) 持久化資料庫模組：
+ * SQLite (node:sqlite WAL 模式) 持久化資料庫模組 (data/twstock.sqlite)：
  * 管理上市公司資料、日行情、月營收、季損益、資產負債表、股利、年度價格、
- * MOPS iXBRL 四大報表、集保股權快取、掃描快取 (scan_cache) 與觀察清單 (watchlist)。
+ * MOPS/FinMind 四大報表、集保股權資料與觀察清單 (watchlist)。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -36,12 +36,53 @@ export class MarketDatabase {
   public readonly dbPath: string;
   private db: DatabaseSync;
 
-  constructor(dbFileName = 'market_cache.sqlite') {
+  constructor(dbFileName = 'twstock.sqlite') {
     const dataDir = resolveDataDir();
     fs.mkdirSync(dataDir, { recursive: true });
     this.dbPath = path.join(dataDir, dbFileName);
+    if (dbFileName === 'twstock.sqlite') {
+      this.migrateLegacyDatabase(dataDir);
+    }
     this.db = new DatabaseSync(this.dbPath);
     this.initSchema();
+  }
+
+  private migrateLegacyDatabase(dataDir: string): void {
+    const legacyPath = path.join(dataDir, 'market_cache.sqlite');
+    if (!fs.existsSync(legacyPath)) return;
+
+    if (!fs.existsSync(this.dbPath)) {
+      let legacyDb: DatabaseSync | null = null;
+      try {
+        legacyDb = new DatabaseSync(legacyPath);
+        legacyDb.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+        legacyDb.close();
+        legacyDb = null;
+        fs.copyFileSync(legacyPath, this.dbPath);
+        console.log('[DB] Migrated legacy market_cache.sqlite -> twstock.sqlite');
+      } catch (err) {
+        console.error('[DB] Legacy market_cache.sqlite migration failed:', err);
+        if (legacyDb) {
+          try {
+            legacyDb.close();
+          } catch {
+            // ignore close error
+          }
+        }
+        return;
+      }
+    }
+
+    for (const suffix of ['', '-wal', '-shm']) {
+      const target = `${legacyPath}${suffix}`;
+      if (fs.existsSync(target)) {
+        try {
+          fs.unlinkSync(target);
+        } catch {
+          // ignore if held by another exiting handle
+        }
+      }
+    }
   }
 
   private initSchema(): void {
@@ -203,14 +244,7 @@ export class MarketDatabase {
         updated_at TEXT
       );
 
-      CREATE TABLE IF NOT EXISTS scan_cache (
-        cache_key TEXT PRIMARY KEY,
-        data_version INTEGER NOT NULL DEFAULT 1,
-        include_pb INTEGER NOT NULL DEFAULT 0,
-        total_scanned INTEGER NOT NULL DEFAULT 0,
-        payload_json TEXT NOT NULL,
-        computed_at TEXT NOT NULL
-      );
+      DROP TABLE IF EXISTS scan_cache;
 
       CREATE TABLE IF NOT EXISTS watchlist (
         stock_id TEXT PRIMARY KEY,
@@ -236,6 +270,36 @@ export class MarketDatabase {
         this.db.exec(`ALTER TABLE mops_financial_reports ADD COLUMN ${col} ${def}`);
       }
     }
+
+    this.purgeStockRecords('9999');
+  }
+
+  public purgeStockRecords(stockId: string): number {
+    const sid = stockId.trim();
+    if (!sid) return 0;
+    const tables = [
+      'companies',
+      'monthly_revenues',
+      'income_statements',
+      'annual_prices',
+      'daily_bwibbu',
+      'balance_sheets',
+      'dividends',
+      'mops_financial_reports',
+      'twsthr_shareholding',
+      'watchlist',
+    ];
+    let removed = 0;
+    this.runInTransaction(() => {
+      for (const tbl of tables) {
+        const res = this.db.prepare(`DELETE FROM ${tbl} WHERE stock_id = ?`).run(sid);
+        removed += Number(res.changes ?? 0);
+      }
+    });
+    if (removed > 0) {
+      console.log(`[DB] Purged ${removed} legacy/fake rows for stock_id=${sid}`);
+    }
+    return removed;
   }
 
   private runInTransaction(fn: () => void): void {
@@ -261,6 +325,42 @@ export class MarketDatabase {
     } catch {
       return 0;
     }
+  }
+
+  getDatabaseStats(): {
+    companies_count: number;
+    mops_stocks_count: number;
+    mops_reports_count: number;
+    monthly_revenues_count: number;
+    daily_bwibbu_count: number;
+    watchlist_count: number;
+    file_size_mb: number;
+  } {
+    const getCount = (tbl: string) => {
+      try {
+        const row = this.db.prepare(`SELECT COUNT(*) AS c FROM ${tbl}`).get() as { c: number } | undefined;
+        return Number(row?.c ?? 0);
+      } catch {
+        return 0;
+      }
+    };
+    const getDistinctStocks = (tbl: string) => {
+      try {
+        const row = this.db.prepare(`SELECT COUNT(DISTINCT stock_id) AS c FROM ${tbl}`).get() as { c: number } | undefined;
+        return Number(row?.c ?? 0);
+      } catch {
+        return 0;
+      }
+    };
+    return {
+      companies_count: getCount('companies'),
+      mops_stocks_count: getDistinctStocks('mops_financial_reports'),
+      mops_reports_count: getCount('mops_financial_reports'),
+      monthly_revenues_count: getCount('monthly_revenues'),
+      daily_bwibbu_count: getCount('daily_bwibbu'),
+      watchlist_count: getCount('watchlist'),
+      file_size_mb: this.getDbFileSizeMb(),
+    };
   }
 
   getMeta(key: string): string | null {
@@ -562,69 +662,6 @@ export class MarketDatabase {
       twsthr_shareholding: this.db.prepare('SELECT * FROM twsthr_shareholding').all(),
       sync_metadata: this.db.prepare('SELECT * FROM sync_metadata').all(),
     };
-  }
-
-  getScanCache(cacheKey: string): {
-    cache_key: string;
-    data_version: number;
-    include_pb: boolean;
-    total_scanned: number;
-    payload_json: string;
-    computed_at: string;
-  } | null {
-    const row = this.db
-      .prepare('SELECT cache_key, data_version, include_pb, total_scanned, payload_json, computed_at FROM scan_cache WHERE cache_key = ?')
-      .get(cacheKey) as
-      | {
-          cache_key: string;
-          data_version: number;
-          include_pb: number;
-          total_scanned: number;
-          payload_json: string;
-          computed_at: string;
-        }
-      | undefined;
-    if (!row) return null;
-    return {
-      cache_key: row.cache_key,
-      data_version: Number(row.data_version ?? 0),
-      include_pb: Boolean(row.include_pb),
-      total_scanned: Number(row.total_scanned ?? 0),
-      payload_json: row.payload_json,
-      computed_at: row.computed_at,
-    };
-  }
-
-  saveScanCache(entry: {
-    cache_key: string;
-    data_version: number;
-    include_pb: boolean;
-    total_scanned: number;
-    payload_json: string;
-    computed_at: string;
-  }): void {
-    this.db
-      .prepare(
-        `INSERT OR REPLACE INTO scan_cache
-          (cache_key, data_version, include_pb, total_scanned, payload_json, computed_at)
-         VALUES (?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        entry.cache_key,
-        entry.data_version,
-        entry.include_pb ? 1 : 0,
-        entry.total_scanned,
-        entry.payload_json,
-        entry.computed_at
-      );
-  }
-
-  clearScanCache(): void {
-    this.db.exec('DELETE FROM scan_cache');
-  }
-
-  deleteScanCacheKey(cacheKey: string): void {
-    this.db.prepare('DELETE FROM scan_cache WHERE cache_key = ?').run(cacheKey);
   }
 
   getWatchlist(): {

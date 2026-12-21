@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
-  SCAN_CACHE_SCHEMA_VERSION,
   SCAN_MARKET,
+  SCAN_SCHEMA_VERSION,
   executeStrictMarketScan,
   type ScanBatchDependencies,
   type ScanErrorCode,
@@ -22,7 +22,6 @@ export interface PublishedManifestV2 {
   total_scanned: number;
   evaluated_count: number;
   skipped_count: number;
-  backfilled_count: number;
   missing_count: number;
   missing_ratio: number;
   pe_count: number;
@@ -38,12 +37,14 @@ export interface PublishOptions {
   deps?: ScanBatchDependencies;
   getCompanies?: () => Array<Record<string, unknown>>;
   syncFn?: (mode: 'light' | 'full') => Promise<unknown>;
+  maxMissingCount?: number;
+  maxMissingRatio?: number;
 }
 
 export interface PublishOutcome {
   published: boolean;
   aborted: boolean;
-  error_code: ScanErrorCode | null;
+  error_code: ScanErrorCode | 'MISSING_THRESHOLD_EXCEEDED' | null;
   abort_reason: string | null;
   manifest: PublishedManifestV2 | null;
 }
@@ -103,9 +104,8 @@ export async function publishStrictPagesBundle(opts: PublishOptions): Promise<Pu
     {
       include_pb: true,
       rr_threshold: 0,
-      force: true,
     },
-    wrappedDeps
+    { ...wrappedDeps, updateGlobalState: false }
   );
 
   if (scanRes.aborted || !scanRes.benchmark_date) {
@@ -114,6 +114,18 @@ export async function publishStrictPagesBundle(opts: PublishOptions): Promise<Pu
       aborted: true,
       error_code: scanRes.error_code ?? 'INTERNAL_ERROR',
       abort_reason: scanRes.abort_reason ?? '掃描中止，保留前一版發布資料',
+      manifest: null,
+    };
+  }
+
+  const maxMissingCount = opts.maxMissingCount ?? 50;
+  const maxMissingRatio = opts.maxMissingRatio ?? 0.05;
+  if (scanRes.missing_count > maxMissingCount || scanRes.missing_ratio > maxMissingRatio) {
+    return {
+      published: false,
+      aborted: true,
+      error_code: 'MISSING_THRESHOLD_EXCEEDED',
+      abort_reason: `發布品質門檻未達標：缺漏 ${scanRes.missing_count}/${scanRes.total_scanned} 檔 (${(scanRes.missing_ratio * 100).toFixed(1)}%)`,
       manifest: null,
     };
   }
@@ -131,7 +143,7 @@ export async function publishStrictPagesBundle(opts: PublishOptions): Promise<Pu
 
   const benchmarkYmd = scanRes.benchmark_date.replace(/\D/g, '');
   const manifest: PublishedManifestV2 = {
-    schema_version: SCAN_CACHE_SCHEMA_VERSION,
+    schema_version: SCAN_SCHEMA_VERSION,
     market: SCAN_MARKET,
     benchmark_date: benchmarkYmd,
     benchmark_date_iso: scanRes.benchmark_date,
@@ -141,7 +153,6 @@ export async function publishStrictPagesBundle(opts: PublishOptions): Promise<Pu
     total_scanned: scanRes.total_scanned,
     evaluated_count: scanRes.evaluated_count,
     skipped_count: scanRes.skipped_count,
-    backfilled_count: scanRes.backfilled_count,
     missing_count: scanRes.missing_count,
     missing_ratio: scanRes.missing_ratio,
     pe_count: peRows.length,

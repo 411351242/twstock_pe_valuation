@@ -56,15 +56,15 @@ test('MarketDatabase watchlist CRUD persists across re-instantiation', () => {
   }
 });
 
-test('MarketDatabase scan cache and core table upserts round-trip accurately', () => {
+test('MarketDatabase persists companies and MOPS reports, eliminates scan_cache, and purges fake stock 9999', () => {
   const tempFile = `test_db_${process.pid}_${Date.now()}.sqlite`;
-  const db = new MarketDatabase(tempFile);
-  const fullPath = db.dbPath;
+  const db1 = new MarketDatabase(tempFile);
+  const fullPath = db1.dbPath;
 
   try {
-    assert.equal(db.isEmpty(), true);
+    assert.equal(db1.isEmpty(), true);
 
-    db.upsertCompanies([
+    db1.upsertCompanies([
       {
         stock_id: '9991',
         company_name: '測試半導體股份有限公司',
@@ -84,27 +84,74 @@ test('MarketDatabase scan cache and core table upserts round-trip accurately', (
         cpa_firm: '勤業眾信',
         website: 'example.com',
       },
+      {
+        stock_id: '9999',
+        company_name: '舊種子測試公司',
+        short_name: '假資料9999',
+        industry_code: '24',
+        industry_name: '半導體業',
+        ind_code: '24',
+        ind_name: '半導體業',
+        industry: '24',
+        paid_capital: 1_000_000_000,
+        shares_outstanding: 100_000_000,
+        preferred_shares: 0,
+        private_placement_shares: 0,
+        par_value: '新台幣 10 元',
+        setup_date: '20000101',
+        listed_date: '20100101',
+        cpa_firm: '勤業眾信',
+        website: 'example.com',
+      },
     ]);
-    assert.equal(db.isEmpty(), false);
 
-    db.saveScanCache({
-      cache_key: 'pe_only',
-      data_version: 7,
-      include_pb: false,
-      total_scanned: 1,
-      payload_json: JSON.stringify([{ stock_id: '9991', best_risk_reward: 3.1 }]),
-      computed_at: '2026-12-15 00:00:00',
-    });
+    db1.upsertMopsReports([
+      {
+        stock_id: '9991',
+        year: 2026,
+        quarter: 3,
+        revenue: 1000,
+        gross_profit: 500,
+        operating_profit: 350,
+        net_income: 300,
+        eps_basic: 3.0,
+        operating_expenses: 150,
+        non_op_income_expenses: 10,
+        total_assets: 5000,
+        total_liabilities: 1000,
+        total_equity: 4000,
+        current_assets: 2000,
+        current_liabilities: 500,
+        cash_and_equivalents: 1000,
+        inventories: 300,
+        accounts_receivable: 300,
+        accounts_payable: 200,
+        fixed_assets: 2000,
+        share_capital: 1000,
+        cfo: 380,
+        cfi: -80,
+        cff: -40,
+        capex: 80,
+        fcf: 300,
+        auditor_opinion: '無保留意見',
+        is_unqualified_opinion: 1,
+        is_estimated: false,
+      },
+    ]);
 
-    const cached = db.getScanCache('pe_only');
-    assert.ok(cached);
-    assert.equal(cached.data_version, 7);
-    assert.equal(cached.include_pb, false);
-    assert.equal(cached.total_scanned, 1);
-    assert.equal(JSON.parse(cached.payload_json)[0].stock_id, '9991');
+    assert.equal(db1.isEmpty(), false);
+    db1.close();
 
-    db.clearScanCache();
-    assert.equal(db.getScanCache('pe_only'), null);
+    // Re-open database: schema init must auto-purge 9999 and preserve legitimate 9991 rows
+    const db2 = new MarketDatabase(path.basename(fullPath));
+    const snap = db2.loadAll();
+    assert.equal(snap.companies.some((c: any) => c.stock_id === '9991'), true);
+    assert.equal(snap.companies.some((c: any) => c.stock_id === '9999'), false);
+    const mops9991 = snap.mops_financial_reports.filter((m: any) => m.stock_id === '9991');
+    assert.equal(mops9991.length, 1);
+    assert.equal(mops9991[0].cfo, 380);
+    assert.equal(db2.getDatabaseStats().companies_count, 1);
+    db2.close();
   } finally {
     cleanupTempDb(fullPath);
   }

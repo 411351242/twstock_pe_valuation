@@ -1,20 +1,27 @@
-import { fetchWithRetry } from './httpClient.js';
+import {
+  TARGET_MIN_QUARTERS,
+  evaluateStockCompleteness,
+  parseListedYearsAgo,
+  resolveDesiredHistoryDepth,
+} from './completeness.js';
+import {
+  fetchWithRetry,
+  isFinMindBlocked,
+  tripFinMindCircuitBreaker,
+} from './httpClient.js';
+import { getCandidateQuartersForCompany } from './mopsCalendar.js';
 import {
   fetchMopsHistoryForStock,
-  getRecentCandidateQuarters,
-  hasFreshLatestMopsQuarter,
-  isMopsRowUpgraded,
-  upsertMopsReportIntoStore,
+  upsertMopsReportsBatchIntoStore,
 } from './mopsFetcher.js';
 import { ensureMonthlyRevenueHistory } from './revenueFetcher.js';
 import { getShareholdingData } from './shareholding.js';
 import { AnnualPriceRow, MopsReportRow, store } from './store.js';
 
-const HISTORY_COOLDOWN_MS = 6 * 60 * 60 * 1000;
-const lastComprehensiveFetchMs = new Map<string, number>();
-const inFlightComprehensive = new Map<string, Promise<void>>();
-const peerPrefetchLastMs = new Map<string, number>();
-const peerPrefetchActive = new Set<string>();
+export { parseListedYearsAgo, resolveDesiredHistoryDepth };
+export const DISPLAY_QUARTER_DEPTH = TARGET_MIN_QUARTERS;
+
+const inFlightComprehensive = new Map<string, Promise<{ newlyAddedQuarters: number }>>();
 
 interface FinMindRow {
   date?: string;
@@ -24,56 +31,6 @@ interface FinMindRow {
   min?: number | string;
   close?: number | string;
   Trading_Volume?: number | string;
-}
-
-export function parseListedYearsAgo(rawDate?: string | null, now = new Date()): number | null {
-  if (!rawDate) return null;
-  const digits = String(rawDate).replace(/\D/g, '');
-  let year: number;
-  let month = 1;
-  let day = 1;
-  if (digits.length >= 8 && (digits.startsWith('19') || digits.startsWith('20'))) {
-    year = parseInt(digits.slice(0, 4), 10);
-    month = Math.min(12, Math.max(1, parseInt(digits.slice(4, 6), 10) || 1));
-    day = Math.min(28, Math.max(1, parseInt(digits.slice(6, 8), 10) || 1));
-  } else if (digits.length === 7) {
-    const roc = parseInt(digits.slice(0, 3), 10);
-    if (!Number.isFinite(roc) || roc <= 0 || roc > 300) return null;
-    year = roc + 1911;
-    month = Math.min(12, Math.max(1, parseInt(digits.slice(3, 5), 10) || 1));
-    day = Math.min(28, Math.max(1, parseInt(digits.slice(5, 7), 10) || 1));
-  } else if (digits.length >= 4) {
-    year = parseInt(digits.slice(0, 4), 10);
-    if (!Number.isFinite(year) || year < 1950 || year > 2100) return null;
-  } else {
-    return null;
-  }
-  const listedMs = Date.UTC(year, month - 1, day);
-  if (!Number.isFinite(listedMs)) return null;
-  const years = (now.getTime() - listedMs) / (365.25 * 24 * 60 * 60 * 1000);
-  return Math.max(0, years);
-}
-
-export const DISPLAY_QUARTER_DEPTH = 14;
-
-export function resolveDesiredHistoryDepth(
-  stockId: string,
-  now = new Date()
-): { desiredQuarters: number; fetchQuarters: number; desiredPriceYears: number; listedYears: number | null } {
-  const company = store.companies.get(stockId.trim());
-  const listedYears = parseListedYearsAgo(company?.listed_date, now);
-  if (listedYears !== null && listedYears < 4.0) {
-    const monthsListed = Math.max(3, Math.floor(listedYears * 12));
-    const desiredQuarters = Math.max(2, Math.min(DISPLAY_QUARTER_DEPTH, Math.floor(monthsListed / 3) + 2));
-    const fetchQuarters = Math.min(24, desiredQuarters + 4);
-    const desiredPriceYears = Math.max(1, Math.min(6, Math.ceil(listedYears) + 1));
-    return { desiredQuarters, fetchQuarters, desiredPriceYears, listedYears };
-  }
-  const baseFetch = DISPLAY_QUARTER_DEPTH + 4;
-  const oldest = getRecentCandidateQuarters(baseFetch, now).at(-1);
-  const extraToQ1 = oldest ? oldest.quarter - 1 : 0;
-  const fetchQuarters = Math.min(24, baseFetch + extraToQ1);
-  return { desiredQuarters: DISPLAY_QUARTER_DEPTH, fetchQuarters, desiredPriceYears: 6, listedYears };
 }
 
 function dateToYearQuarter(dateStr: string): { year: number; quarter: number } | null {
@@ -86,11 +43,90 @@ function dateToYearQuarter(dateStr: string): { year: number; quarter: number } |
   return { year, quarter };
 }
 
+function parseTwseNum(raw: unknown): number {
+  const n = Number(String(raw ?? '').replace(/,/g, '').trim());
+  return Number.isFinite(n) ? n : NaN;
+}
+
+/**
+ * 解析 TWSE 個股歷年股價成交資訊 (/rwd/zh/afterTrading/FMNPTK?stockNo=...&response=json)
+ */
+export function parseTwseFmnptkPayload(
+  stockId: string,
+  payload: any
+): AnnualPriceRow[] {
+  const tables = Array.isArray(payload?.tables) ? payload.tables : [];
+  const mainTable = tables.find(
+    (t: any) => Array.isArray(t?.fields) && Array.isArray(t?.data) && t.fields.includes('年度')
+  );
+  const fields: string[] = mainTable?.fields ?? (Array.isArray(payload?.fields) ? payload.fields : []);
+  const rows: unknown[][] = mainTable?.data ?? (Array.isArray(payload?.data) ? payload.data : []);
+  if (!fields.length || !rows.length) return [];
+
+  const idxYear = fields.indexOf('年度');
+  const idxVol = fields.indexOf('成交股數');
+  const idxHigh = fields.indexOf('最高價');
+  const idxLow = fields.indexOf('最低價');
+  const idxAvg = fields.indexOf('收盤平均價');
+  if (idxYear < 0 || idxHigh < 0 || idxLow < 0) return [];
+
+  const out: AnnualPriceRow[] = [];
+  for (const r of rows) {
+    if (!Array.isArray(r)) continue;
+    const rawYr = parseInt(String(r[idxYear] ?? '').replace(/\D/g, ''), 10);
+    if (!Number.isInteger(rawYr) || rawYr <= 0) continue;
+    const year = rawYr < 1911 ? rawYr + 1911 : rawYr;
+    const yearTw = String(year - 1911);
+    const hi = parseTwseNum(r[idxHigh]);
+    const lo = parseTwseNum(r[idxLow]);
+    const avg = idxAvg >= 0 ? parseTwseNum(r[idxAvg]) : hi;
+    const vol = idxVol >= 0 ? parseTwseNum(r[idxVol]) : 0;
+    if (!Number.isFinite(hi) || !Number.isFinite(lo) || hi <= 0 || lo <= 0) continue;
+
+    out.push({
+      stock_id: stockId,
+      year,
+      year_tw: yearTw,
+      price_high: hi,
+      price_low: lo,
+      avg_close: Number.isFinite(avg) && avg > 0 ? Math.round(avg * 100) / 100 : hi,
+      trade_volume: Number.isFinite(vol) && vol > 0 ? Math.round(vol) : 0,
+    });
+  }
+
+  return out.sort((a, b) => b.year - a.year).slice(0, 12);
+}
+
+async function fetchTwseFmnptkAnnualPrices(stockId: string): Promise<AnnualPriceRow[]> {
+  const url = `https://www.twse.com.tw/rwd/zh/afterTrading/FMNPTK?stockNo=${encodeURIComponent(
+    stockId
+  )}&response=json`;
+  try {
+    const resp = await fetchWithRetry(
+      url,
+      {
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) StockValuationBot/1.0',
+        },
+      },
+      { timeoutMs: 12000, retries: 1, baseDelayMs: 350, hostKey: 'www.twse.com.tw' }
+    );
+    if (!resp.ok) return [];
+    const json = await resp.json();
+    if (json?.stat && json.stat !== 'OK') return [];
+    return parseTwseFmnptkPayload(stockId, json);
+  } catch {
+    return [];
+  }
+}
+
 async function fetchFinMindDataset(
   dataset: string,
   stockId: string,
   startDate: string
 ): Promise<FinMindRow[]> {
+  if (isFinMindBlocked()) return [];
   const url = `https://api.finmindtrade.com/api/v4/data?dataset=${encodeURIComponent(
     dataset
   )}&data_id=${encodeURIComponent(stockId)}&start_date=${encodeURIComponent(startDate)}`;
@@ -100,8 +136,16 @@ async function fetchFinMindDataset(
       { headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0' } },
       { timeoutMs: 12000, retries: 1, baseDelayMs: 350, hostKey: 'api.finmindtrade.com' }
     );
+    if (resp.status === 403 || resp.status === 429) {
+      tripFinMindCircuitBreaker(20 * 60 * 1000, `HTTP ${resp.status}`);
+      return [];
+    }
     if (!resp.ok) return [];
-    const payload = (await resp.json()) as { status?: number; data?: FinMindRow[] };
+    const payload = (await resp.json()) as { status?: number; msg?: string; data?: FinMindRow[] };
+    if (payload?.status === 403 || payload?.status === 429) {
+      tripFinMindCircuitBreaker(20 * 60 * 1000, payload.msg || `status ${payload.status}`);
+      return [];
+    }
     return Array.isArray(payload?.data) ? payload.data : [];
   } catch {
     return [];
@@ -112,7 +156,7 @@ async function backfillMissingQuartersFromFinMind(
   stockId: string,
   missingQuarters: Array<{ year: number; quarter: number }>
 ): Promise<number> {
-  if (!missingQuarters.length) return 0;
+  if (!missingQuarters.length || isFinMindBlocked()) return 0;
   const minYear = Math.min(...missingQuarters.map((q) => q.year));
   const startDate = `${minYear}-01-01`;
 
@@ -122,7 +166,7 @@ async function backfillMissingQuartersFromFinMind(
     fetchFinMindDataset('TaiwanStockCashFlowsStatement', stockId, startDate),
   ]);
 
-  if (!isRows.length && !bsRows.length) return 0;
+  if (!isRows.length && !bsRows.length && !cfRows.length) return 0;
 
   const mapByQuarter = (rows: FinMindRow[]) => {
     const out = new Map<string, Map<string, number>>();
@@ -160,14 +204,14 @@ async function backfillMissingQuartersFromFinMind(
     return null;
   };
 
-  let added = 0;
+  const toPersist: MopsReportRow[] = [];
   const nowTs = new Date().toISOString().slice(0, 19).replace('T', ' ');
   for (const q of missingQuarters) {
     const key = `${q.year}Q${q.quarter}`;
     const im = isMap.get(key);
     const bm = bsMap.get(key);
     const cm = cfMap.get(key);
-    if (!im && !bm) continue;
+    if (!im && !bm && !cm) continue;
 
     const rev = pickK(im, ['Revenue']);
     const gp = pickK(im, ['GrossProfit']);
@@ -180,13 +224,29 @@ async function backfillMissingQuartersFromFinMind(
 
     if (rev === null && ni === null && pickK(bm, ['TotalAssets']) === null) continue;
 
-    const cfo = pickK(cm, ['CashFlowsFromOperatingActivities', 'NetCashInflowFromOperatingActivities']);
-    const cfi = pickK(cm, ['CashProvidedByInvestingActivities']);
-    const cff = pickK(cm, ['CashFlowsProvidedFromFinancingActivities']);
-    const ppeOut = pickK(cm, ['PropertyAndPlantAndEquipment']);
+    const cfo = pickK(cm, [
+      'CashFlowsFromOperatingActivities',
+      'CashFlowsFromUsedInOperatingActivities',
+      'NetCashInflowFromOperatingActivities',
+    ]);
+    const cfi = pickK(cm, [
+      'CashProvidedByInvestingActivities',
+      'CashFlowsFromUsedInInvestingActivities',
+      'NetCashFlowsFromUsedInInvestingActivities',
+    ]);
+    const cff = pickK(cm, [
+      'CashFlowsProvidedFromFinancingActivities',
+      'CashFlowsFromUsedInFinancingActivities',
+      'NetCashFlowsFromUsedInFinancingActivities',
+    ]);
+    const ppeOut = pickK(cm, [
+      'PropertyAndPlantAndEquipment',
+      'PurchaseOfPropertyPlantAndEquipment',
+      'PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities',
+    ]);
     const capex = ppeOut !== null ? Math.abs(ppeOut) : null;
 
-    const row: MopsReportRow = {
+    toPersist.push({
       stock_id: stockId,
       year: q.year,
       quarter: q.quarter,
@@ -223,13 +283,13 @@ async function backfillMissingQuartersFromFinMind(
       is_estimated: false,
       data_source: 'finmind_statements',
       updated_at: nowTs,
-    };
-
-    upsertMopsReportIntoStore(row);
-    added += 1;
+    });
   }
 
-  return added;
+  if (toPersist.length > 0) {
+    upsertMopsReportsBatchIntoStore(toPersist);
+  }
+  return toPersist.length;
 }
 
 async function ensureAnnualPriceHistory(
@@ -245,208 +305,215 @@ async function ensureAnnualPriceHistory(
     return;
   }
 
-  const startYear = Math.max(2015, currentYear - Math.max(5, desiredPriceYears));
-  const dailyRows = await fetchFinMindDataset('TaiwanStockPrice', stockId, `${startYear}-01-01`);
-  if (!dailyRows.length) return;
-
-  const byYear = new Map<
-    number,
-    { hi: number; lo: number; closeSum: number; closeCount: number; vol: number }
-  >();
-
-  for (const r of dailyRows) {
-    const yr = parseInt(String(r.date || '').slice(0, 4), 10);
-    if (!Number.isInteger(yr) || yr < 1990) continue;
-    const hi = Number(r.max);
-    const lo = Number(r.min);
-    const close = Number(r.close);
-    const vol = Number(r.Trading_Volume ?? 0);
-    if (!Number.isFinite(hi) || hi <= 0) continue;
-
-    const acc = byYear.get(yr) ?? {
-      hi: -Infinity,
-      lo: Infinity,
-      closeSum: 0,
-      closeCount: 0,
-      vol: 0,
-    };
-    if (hi > acc.hi) acc.hi = hi;
-    if (Number.isFinite(lo) && lo > 0 && lo < acc.lo) acc.lo = lo;
-    if (Number.isFinite(close) && close > 0) {
-      acc.closeSum += close;
-      acc.closeCount += 1;
-    }
-    if (Number.isFinite(vol) && vol > 0) acc.vol += vol;
-    byYear.set(yr, acc);
-  }
-
-  if (!byYear.size) return;
-
   const merged = new Map<number, AnnualPriceRow>(existing.map((r) => [r.year, { ...r }]));
-  for (const [yr, agg] of byYear.entries()) {
-    const cur = merged.get(yr);
-    const avgClose =
-      agg.closeCount > 0 ? Math.round((agg.closeSum / agg.closeCount) * 100) / 100 : agg.hi;
-    const loVal = Number.isFinite(agg.lo) && agg.lo < Infinity ? agg.lo : agg.hi;
+  const twseAnnual = await fetchTwseFmnptkAnnualPrices(stockId);
+  for (const row of twseAnnual) {
+    const cur = merged.get(row.year);
     if (cur) {
-      merged.set(yr, {
+      merged.set(row.year, {
         ...cur,
-        price_high: Math.max(cur.price_high || 0, agg.hi),
-        price_low: cur.price_low > 0 ? Math.min(cur.price_low, loVal) : loVal,
-        avg_close: cur.avg_close > 0 ? cur.avg_close : avgClose,
-        trade_volume: Math.max(cur.trade_volume || 0, Math.round(agg.vol)),
+        price_high: Math.max(cur.price_high || 0, row.price_high),
+        price_low: cur.price_low > 0 ? Math.min(cur.price_low, row.price_low) : row.price_low,
+        avg_close: cur.avg_close > 0 ? cur.avg_close : row.avg_close,
+        trade_volume: Math.max(cur.trade_volume || 0, row.trade_volume),
       });
     } else {
-      merged.set(yr, {
-        stock_id: stockId,
-        year: yr,
-        year_tw: String(yr - 1911),
-        price_high: agg.hi,
-        price_low: loVal,
-        avg_close: avgClose,
-        trade_volume: Math.round(agg.vol),
-      });
+      merged.set(row.year, row);
     }
   }
 
-  const nextList = Array.from(merged.values())
-    .sort((a, b) => b.year - a.year)
-    .slice(0, 12);
-  store.annualPrices.set(stockId, nextList);
-  try {
+  // Fallback to FinMind only if TWSE FMNPTK didn't yield enough years and FinMind isn't blocked
+  if (merged.size < desiredPriceYears && !isFinMindBlocked()) {
+    const startYear = Math.max(2015, currentYear - Math.max(5, desiredPriceYears));
+    const dailyRows = await fetchFinMindDataset('TaiwanStockPrice', stockId, `${startYear}-01-01`);
+    if (dailyRows.length) {
+      const byYear = new Map<
+        number,
+        { hi: number; lo: number; closeSum: number; closeCount: number; vol: number }
+      >();
+
+      for (const r of dailyRows) {
+        const yr = parseInt(String(r.date || '').slice(0, 4), 10);
+        if (!Number.isInteger(yr) || yr < 1990) continue;
+        const hi = Number(r.max);
+        const lo = Number(r.min);
+        const close = Number(r.close);
+        const vol = Number(r.Trading_Volume ?? 0);
+        if (!Number.isFinite(hi) || hi <= 0) continue;
+
+        const acc = byYear.get(yr) ?? {
+          hi: -Infinity,
+          lo: Infinity,
+          closeSum: 0,
+          closeCount: 0,
+          vol: 0,
+        };
+        if (hi > acc.hi) acc.hi = hi;
+        if (Number.isFinite(lo) && lo > 0 && lo < acc.lo) acc.lo = lo;
+        if (Number.isFinite(close) && close > 0) {
+          acc.closeSum += close;
+          acc.closeCount += 1;
+        }
+        if (Number.isFinite(vol) && vol > 0) acc.vol += vol;
+        byYear.set(yr, acc);
+      }
+
+      for (const [yr, agg] of byYear.entries()) {
+        const cur = merged.get(yr);
+        const avgClose =
+          agg.closeCount > 0 ? Math.round((agg.closeSum / agg.closeCount) * 100) / 100 : agg.hi;
+        const loVal = Number.isFinite(agg.lo) && agg.lo < Infinity ? agg.lo : agg.hi;
+        if (cur) {
+          merged.set(yr, {
+            ...cur,
+            price_high: Math.max(cur.price_high || 0, agg.hi),
+            price_low: cur.price_low > 0 ? Math.min(cur.price_low, loVal) : loVal,
+            avg_close: cur.avg_close > 0 ? cur.avg_close : avgClose,
+            trade_volume: Math.max(cur.trade_volume || 0, Math.round(agg.vol)),
+          });
+        } else {
+          merged.set(yr, {
+            stock_id: stockId,
+            year: yr,
+            year_tw: String(yr - 1911),
+            price_high: agg.hi,
+            price_low: loVal,
+            avg_close: avgClose,
+            trade_volume: Math.round(agg.vol),
+          });
+        }
+      }
+    }
+  }
+
+  if (merged.size > existing.length || twseAnnual.length > 0) {
+    const nextList = Array.from(merged.values())
+      .sort((a, b) => b.year - a.year)
+      .slice(0, 12);
+    store.annualPrices.set(stockId, nextList);
     store.db.upsertAnnualPrices(nextList);
-  } catch (err) {
-    console.warn('[DB] Failed to persist expanded annual prices:', (err as Error).message);
   }
 }
 
-export function prefetchIndustryPeersIfSparse(industryCode: string, excludeStockId: string): void {
-  const code = String(industryCode || '').trim().padStart(2, '0');
-  if (!code || peerPrefetchActive.has(code)) return;
-
-  const lastAt = peerPrefetchLastMs.get(code) ?? 0;
-  if (Date.now() - lastAt < HISTORY_COOLDOWN_MS) return;
-
-  const peers = Array.from(store.companies.values()).filter(
-    (c) => String(c.industry_code || c.ind_code || '').trim().padStart(2, '0') === code
-  );
-  const upgradedCount = peers.filter((p) => {
-    const reps = (store.mopsReports.get(p.stock_id) ?? []).filter(
-      (r) => !r.is_estimated && isMopsRowUpgraded(r)
-    );
-    return reps.length >= 8;
-  }).length;
-
-  if (upgradedCount >= 5) return;
-
-  const candidates = peers
-    .filter((p) => p.stock_id !== excludeStockId)
-    .map((p) => {
-      const cp = store.dailyBwibbu.get(p.stock_id)?.close_price ?? 0;
-      const cap = cp > 0 && p.shares_outstanding > 0 ? cp * p.shares_outstanding : 0;
-      const reps = (store.mopsReports.get(p.stock_id) ?? []).filter(
-        (r) => !r.is_estimated && isMopsRowUpgraded(r)
-      ).length;
-      return { stock_id: p.stock_id, cap, reps };
-    })
-    .filter((p) => p.reps < 8)
-    .sort((a, b) => b.cap - a.cap)
-    .slice(0, 5);
-
-  if (!candidates.length) return;
-
-  peerPrefetchActive.add(code);
-  peerPrefetchLastMs.set(code, Date.now());
-  void (async () => {
-    try {
-      for (const peer of candidates) {
-        try {
-          await fetchMopsHistoryForStock(peer.stock_id, 12, false, 2);
-        } catch {
-          // non-fatal background hydration
-        }
+function withStockTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`${label} timeout (${Math.round(timeoutMs / 1000)}s)`));
+    }, timeoutMs);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
       }
-      store.bumpBenchmarkVersion();
-    } finally {
-      peerPrefetchActive.delete(code);
-    }
-  })();
+    );
+  });
 }
 
 export async function ensureComprehensiveFinancialHistory(
   stockId: string,
   forceRefresh = false,
-  opts: { includeShareholding?: boolean } = {}
-): Promise<void> {
+  opts: { includeShareholding?: boolean; batchMode?: boolean } = {}
+): Promise<{ newlyAddedQuarters: number }> {
   const sid = stockId.trim();
-  if (!sid) return;
+  if (!sid) return { newlyAddedQuarters: 0 };
   const includeShareholding = opts.includeShareholding !== false;
+  const batchMode = Boolean(opts.batchMode);
 
   const inFlight = inFlightComprehensive.get(sid);
   if (inFlight) return inFlight;
 
-  const lastAt = lastComprehensiveFetchMs.get(sid) ?? 0;
-  const existingMops = (store.mopsReports.get(sid) ?? []).filter((r) => !r.is_estimated);
-  const upgradedCount = existingMops.filter((r) => isMopsRowUpgraded(r)).length;
-  const { desiredQuarters, fetchQuarters, desiredPriceYears, listedYears } = resolveDesiredHistoryDepth(sid);
-  const minUpgradedTarget = listedYears !== null && listedYears < 4.0 ? desiredQuarters : fetchQuarters;
-  const hasAllDesired =
-    upgradedCount >= minUpgradedTarget && hasFreshLatestMopsQuarter(existingMops, minUpgradedTarget);
-  const existingPrices = store.annualPrices.get(sid) ?? [];
+  const completeness = evaluateStockCompleteness(sid);
   const hasShareholding = !includeShareholding || store.shareholding.has(sid);
+  const existingReports = (store.mopsReports.get(sid) ?? []).filter((r) => !r.is_estimated);
+  const needsSingleStockIxbrlUpgrade =
+    !batchMode && existingReports.slice(0, 8).some((r) => r.data_source !== 'mops_ixbrl');
 
-  if (
-    !forceRefresh &&
-    hasAllDesired &&
-    existingPrices.length >= desiredPriceYears &&
-    hasShareholding
-  ) {
-    const comp = store.companies.get(sid);
-    if (comp) {
-      prefetchIndustryPeersIfSparse(comp.industry_code || comp.ind_code, sid);
-    }
-    return;
+  if (!forceRefresh && completeness.complete && hasShareholding && !needsSingleStockIxbrlUpgrade) {
+    return { newlyAddedQuarters: 0 };
   }
 
-  if (!forceRefresh && Date.now() - lastAt < HISTORY_COOLDOWN_MS && upgradedCount >= minUpgradedTarget) {
-    return;
-  }
+  const comp = store.companies.get(sid) ?? null;
+  const depth = resolveDesiredHistoryDepth(sid);
 
-  const task = (async () => {
-    lastComprehensiveFetchMs.set(sid, Date.now());
-    try {
-      const mopsNeed =
-        forceRefresh ||
-        upgradedCount < fetchQuarters ||
-        !hasFreshLatestMopsQuarter(existingMops, desiredQuarters);
+  const runSync = async (): Promise<{ newlyAddedQuarters: number }> => {
+    let newlyAddedQuarters = 0;
 
-      await Promise.all([
-        ensureMonthlyRevenueHistory(sid, forceRefresh),
-        mopsNeed ? fetchMopsHistoryForStock(sid, fetchQuarters, forceRefresh, 4) : Promise.resolve(),
-        ensureAnnualPriceHistory(sid, desiredPriceYears, forceRefresh),
-        includeShareholding && !store.shareholding.has(sid)
-          ? getShareholdingData(sid).catch(() => undefined)
-          : Promise.resolve(),
-      ]);
+    const needFinancials =
+      forceRefresh ||
+      !completeness.metrics.has_latest_quarter ||
+      completeness.metrics.mops_quarters < depth.minQuarters ||
+      completeness.metrics.cfo_quarters < depth.minQuarters ||
+      needsSingleStockIxbrlUpgrade;
 
-      // Backfill any quarters still missing from MOPS via FinMind 3-statements
-      const candidates = getRecentCandidateQuarters(fetchQuarters);
+    const needRevenue =
+      forceRefresh || completeness.metrics.revenue_months < depth.minRevenueMonths;
+    const needPrices =
+      forceRefresh || completeness.metrics.annual_price_years < depth.desiredPriceYears;
+
+    // In batch mode, summary 3-statements are sufficient; in single-stock view, upgrade recent 12 quarters to iXBRL details
+    const mopsTargetQuarters = batchMode
+      ? depth.fetchQuarters
+      : Math.min(12, depth.fetchQuarters);
+
+    const mopsPromise = needFinancials
+      ? fetchMopsHistoryForStock(
+          sid,
+          mopsTargetQuarters,
+          forceRefresh,
+          batchMode ? 2 : 4,
+          new Date(),
+          !batchMode
+        ).then((r) => {
+          newlyAddedQuarters += r.newlyAdded;
+        })
+      : Promise.resolve();
+
+    await Promise.all([
+      needRevenue
+        ? ensureMonthlyRevenueHistory(sid, forceRefresh, depth.minRevenueMonths, {
+            allowMopsBatchFallback: !batchMode,
+          })
+        : Promise.resolve(),
+      mopsPromise,
+      needPrices
+        ? ensureAnnualPriceHistory(sid, depth.desiredPriceYears, forceRefresh)
+        : Promise.resolve(),
+      includeShareholding && (!store.shareholding.has(sid) || forceRefresh)
+        ? getShareholdingData(sid, forceRefresh).catch(() => undefined)
+        : Promise.resolve(),
+    ]);
+
+    // Fill any remaining past-deadline gaps via FinMind ONLY if FinMind is not rate-limited
+    if (!isFinMindBlocked()) {
+      const candidates = getCandidateQuartersForCompany(depth.fetchQuarters, new Date(), comp).filter(
+        (q) => q.phase === 'past_deadline'
+      );
       const afterMops = (store.mopsReports.get(sid) ?? []).filter((r) => !r.is_estimated);
       const stillMissing = candidates.filter(
-        (q) => !afterMops.some((r) => r.year === q.year && r.quarter === q.quarter)
+        (q) =>
+          !afterMops.some(
+            (r) =>
+              r.year === q.year && r.quarter === q.quarter && r.cfo !== null && r.cfo !== undefined
+          )
       );
-      if (stillMissing.length > 0 && afterMops.length < fetchQuarters) {
-        await backfillMissingQuartersFromFinMind(sid, stillMissing);
+      if (stillMissing.length > 0 && (afterMops.length < depth.fetchQuarters || !completeness.complete)) {
+        const fmAdded = await backfillMissingQuartersFromFinMind(sid, stillMissing);
+        newlyAddedQuarters += fmAdded;
       }
+    }
 
-      const comp = store.companies.get(sid);
-      if (comp) {
-        prefetchIndustryPeersIfSparse(comp.industry_code || comp.ind_code, sid);
-      }
-    } finally {
+    return { newlyAddedQuarters };
+  };
+
+  const task = (batchMode ? withStockTimeout(runSync(), 35_000, `sync:${sid}`) : runSync()).finally(
+    () => {
       inFlightComprehensive.delete(sid);
     }
-  })();
+  );
 
   inFlightComprehensive.set(sid, task);
   return task;

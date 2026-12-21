@@ -17,7 +17,7 @@
       document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"><\/script>');
     }
   </script>
-  <link rel="stylesheet" href="./public/styles.css?v=20261219m" />
+  <link rel="stylesheet" href="./public/styles.css?v=20261220b" />
 </head>
 
 <body>
@@ -56,8 +56,8 @@
         <div class="search-grid">
           <div class="field-group field-search">
             <label for="input-stock-id">股票代號 / 名稱</label>
-            <input id="input-stock-id" type="text" placeholder="2330 或 台積電" maxlength="10"
-              autocomplete="off" value="2330" oninput="onStockInput(this.value)" onfocus="onStockInput(this.value)" />
+            <input id="input-stock-id" type="text" placeholder="輸入代號或名稱（例：2330、台積電）" maxlength="10"
+              autocomplete="off" value="" oninput="onStockInput(this.value)" onfocus="onStockInput(this.value)" />
             <div id="autocomplete-box" class="autocomplete-box hidden"></div>
           </div>
 
@@ -76,7 +76,7 @@
           </div>
 
           <div class="search-actions-row">
-            <button type="button" class="btn-primary" id="btn-valuate" onclick="runAutoValuation()">
+            <button type="button" class="btn-primary" id="btn-valuate" onclick="runAutoValuation(true)">
               <span id="btn-text">估值</span>
               <span id="btn-spinner" class="hidden"><span class="spinner"></span></span>
             </button>
@@ -96,7 +96,26 @@
 
       <div id="alert-area" aria-live="polite"></div>
 
-      <div id="result-area">
+      <section id="single-empty-state" class="card empty-selection-card" aria-label="尚未選擇分析標的">
+        <div class="empty-selection-icon" aria-hidden="true">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none">
+            <circle cx="11" cy="11" r="7" stroke="#f97316" stroke-width="1.8" />
+            <path d="M16.5 16.5L21 21" stroke="#f97316" stroke-width="1.8" stroke-linecap="round" />
+            <path d="M8.5 12V10M11 12V8.5M13.5 12V9.5" stroke="#fb923c" stroke-width="1.6" stroke-linecap="round" />
+          </svg>
+        </div>
+        <h2 class="empty-selection-title">請選擇欲分析的台灣上市企業</h2>
+        <p class="empty-selection-desc">
+          在上方輸入公司代號或名稱搜尋，或依產業類別挑選標的，也可以從市場掃描或自選清單點選進入即時估值與歷史趨勢分析。
+        </p>
+        <div class="empty-selection-actions">
+          <button type="button" class="btn-primary" onclick="focusStockSearchInput()">輸入代號搜尋</button>
+          <button type="button" class="btn-secondary" onclick="switchTab('scan')">瀏覽市場掃描</button>
+          <button type="button" class="btn-secondary" onclick="switchTab('watchlist')">開啟自選清單</button>
+        </div>
+      </section>
+
+      <div id="result-area" class="hidden">
         <!-- 企業基本快照列 -->
         <div class="profile-strip">
           <div class="profile-cell">
@@ -143,26 +162,28 @@
           <div class="card">
             <div class="card-title">預估合理股價區間</div>
 
-            <div class="price-bar-row">
-              <div class="benchmark-label"><span id="lbl-con-title">保守估算（歷史均值）</span></div>
-              <div class="price-bar-wrap">
-                <div class="price-bar-range conservative" id="fill-con" style="left:0%;width:60%;">
-                  <span class="price-range-txt" id="txt-fill-con">—</span>
-                </div>
-                <div class="price-bar-current" id="cur-con" style="left:50%;">
-                  <span class="cur-price-pill" id="txt-cur-con">—</span>
+            <div class="price-bars-stack">
+              <div class="price-bar-row">
+                <div class="benchmark-label"><span id="lbl-con-title">保守估算（歷史均值）</span></div>
+                <div class="price-bar-wrap">
+                  <div class="price-bar-range conservative" id="fill-con" style="left:0%;width:60%;">
+                    <span class="price-range-txt" id="txt-fill-con">—</span>
+                  </div>
+                  <div class="price-bar-current" id="cur-con" style="left:50%;">
+                    <span class="cur-price-pill" id="txt-cur-con">—</span>
+                  </div>
                 </div>
               </div>
-            </div>
 
-            <div class="price-bar-row">
-              <div class="benchmark-label"><span id="lbl-sta-title">近一年基準</span></div>
-              <div class="price-bar-wrap">
-                <div class="price-bar-range static-pe" id="fill-sta" style="left:0%;width:60%;">
-                  <span class="price-range-txt" id="txt-fill-sta">—</span>
-                </div>
-                <div class="price-bar-current" id="cur-sta" style="left:50%;">
-                  <span class="cur-price-pill" id="txt-cur-sta">—</span>
+              <div class="price-bar-row">
+                <div class="benchmark-label"><span id="lbl-sta-title">近一年基準</span></div>
+                <div class="price-bar-wrap">
+                  <div class="price-bar-range static-pe" id="fill-sta" style="left:0%;width:60%;">
+                    <span class="price-range-txt" id="txt-fill-sta">—</span>
+                  </div>
+                  <div class="price-bar-current" id="cur-sta" style="left:50%;">
+                    <span class="cur-price-pill" id="txt-cur-sta">—</span>
+                  </div>
                 </div>
               </div>
             </div>
@@ -178,51 +199,54 @@
               <span>盈虧比與評級</span>
               <span class="card-meta">風險報酬倍數</span>
             </div>
-            <div class="rr-gauge-wrap">
-              <div class="rr-gauge">
-                <svg viewBox="0 0 220 116" aria-label="盈虧比儀表板">
-                  <defs>
-                    <linearGradient id="gaugeGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-                      <stop offset="0%" stop-color="#ef4444" />
-                      <stop offset="28%" stop-color="#f97316" />
-                      <stop offset="55%" stop-color="#facc15" />
-                      <stop offset="100%" stop-color="#22c55e" />
-                    </linearGradient>
-                  </defs>
-                  <path d="M 34 102 A 76 76 0 0 1 186 102" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="12"
-                    stroke-linecap="round" />
-                  <path id="gauge-arc" d="M 34 102 A 76 76 0 0 1 186 102" fill="none" stroke="url(#gaugeGrad)"
-                    stroke-width="12" stroke-linecap="round" stroke-dasharray="238.8" stroke-dashoffset="238.8" />
-                  <!-- 刻度與 1.5x 門檻線 -->
-                  <line x1="44" y1="102" x2="49" y2="102" class="rr-gauge-tick" />
-                  <line x1="63.3" y1="55.3" x2="49.2" y2="41.2" class="rr-gauge-tick threshold" />
-                  <line x1="110" y1="36" x2="110" y2="41" class="rr-gauge-tick" />
-                  <line x1="156.7" y1="55.3" x2="153.1" y2="58.9" class="rr-gauge-tick" />
-                  <line x1="176" y1="102" x2="171" y2="102" class="rr-gauge-tick" />
-                  <text x="16" y="106" text-anchor="middle" class="rr-gauge-scale">0</text>
-                  <text x="38" y="34" text-anchor="middle" class="rr-gauge-scale threshold">1.5</text>
-                  <text x="110" y="15" text-anchor="middle" class="rr-gauge-scale">3</text>
-                  <text x="181" y="34" text-anchor="middle" class="rr-gauge-scale">4.5</text>
-                  <text x="204" y="106" text-anchor="middle" class="rr-gauge-scale">6+</text>
-                  <!-- 儀表板指針 -->
-                  <g id="gauge-needle" class="rr-gauge-needle">
-                    <polygon points="110,33 106.5,105 113.5,105" fill="#f8fafc" />
-                  </g>
-                  <circle cx="110" cy="102" r="7.5" fill="#09090b" stroke="rgba(255,255,255,0.28)" stroke-width="1.5" />
-                  <circle id="gauge-pivot-dot" cx="110" cy="102" r="3.8" fill="#fb923c" />
-                </svg>
-                <div class="rr-label">
-                  <div class="rr-value" id="g-rr-value">—</div>
-                  <div class="rr-sub">盈虧比</div>
+            <div class="rr-card-body">
+              <div class="rr-gauge-wrap">
+                <div class="rr-gauge">
+                  <svg viewBox="0 0 220 116" aria-label="盈虧比儀表板">
+                    <defs>
+                      <linearGradient id="gaugeGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                        <stop offset="0%" stop-color="#ef4444" />
+                        <stop offset="28%" stop-color="#f97316" />
+                        <stop offset="55%" stop-color="#facc15" />
+                        <stop offset="100%" stop-color="#22c55e" />
+                      </linearGradient>
+                    </defs>
+                    <path d="M 34 102 A 76 76 0 0 1 186 102" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="12"
+                      stroke-linecap="round" />
+                    <path id="gauge-arc" d="M 34 102 A 76 76 0 0 1 186 102" fill="none" stroke="url(#gaugeGrad)"
+                      stroke-width="12" stroke-linecap="round" stroke-dasharray="238.8" stroke-dashoffset="238.8" />
+                    <!-- 刻度與 1.5x 門檻線 -->
+                    <line x1="44" y1="102" x2="49" y2="102" class="rr-gauge-tick" />
+                    <line x1="63.3" y1="55.3" x2="49.2" y2="41.2" class="rr-gauge-tick threshold" />
+                    <line x1="110" y1="36" x2="110" y2="41" class="rr-gauge-tick" />
+                    <line x1="156.7" y1="55.3" x2="153.1" y2="58.9" class="rr-gauge-tick" />
+                    <line x1="176" y1="102" x2="171" y2="102" class="rr-gauge-tick" />
+                    <text x="16" y="106" text-anchor="middle" class="rr-gauge-scale">0</text>
+                    <text x="38" y="34" text-anchor="middle" class="rr-gauge-scale threshold">1.5</text>
+                    <text x="110" y="15" text-anchor="middle" class="rr-gauge-scale">3</text>
+                    <text x="181" y="34" text-anchor="middle" class="rr-gauge-scale">4.5</text>
+                    <text x="204" y="106" text-anchor="middle" class="rr-gauge-scale">6+</text>
+                    <!-- 儀表板指針 -->
+                    <g id="gauge-needle" class="rr-gauge-needle">
+                      <polygon points="110,33 106.5,105 113.5,105" fill="#f8fafc" />
+                    </g>
+                    <circle cx="110" cy="102" r="7.5" fill="#09090b" stroke="rgba(255,255,255,0.28)" stroke-width="1.5" />
+                    <circle id="gauge-pivot-dot" cx="110" cy="102" r="3.8" fill="#fb923c" />
+                  </svg>
+                  <div class="rr-label">
+                    <div class="rr-value" id="g-rr-value">—</div>
+                    <div class="rr-sub">盈虧比</div>
+                  </div>
                 </div>
+                <div id="classification-badge" class="badge tier-0">—</div>
               </div>
-              <div id="classification-badge" class="badge tier-0">—</div>
+              <div id="rr-exit-decision-panel" class="rr-exit-panel hidden"></div>
             </div>
           </div>
         </div>
 
         <!-- 股價走勢與估值驅動（河流圖 + EPS 歷史與預估） -->
-        <div class="two-col">
+        <div class="two-col two-col-stretch">
           <div class="card">
             <div class="card-title card-title-between river-card-head">
               <span id="chart-river-title">歷史本益比河流圖</span>
@@ -261,7 +285,7 @@
         </div>
 
         <!-- 營運動能與 ROE 杜邦拆解 -->
-        <div class="two-col">
+        <div class="two-col two-col-stretch">
           <div class="card">
             <div class="card-title" id="chart-monthly-rev-title">近 12 月營收與年增率</div>
             <div class="chart-box"><canvas id="chart-monthly-rev"></canvas></div>
@@ -470,7 +494,7 @@
           </div>
 
           <div class="bm-subgroup-header">存貨與週轉效率（近四季 TTM）</div>
-          <div class="bm-grid">
+          <div class="bm-grid bm-grid-5">
             <div class="benchmark-dist-row" id="bm-dist-inventory_revenue_ratio">
               <div class="benchmark-dist-head">
                 <span class="benchmark-dist-name">存貨營收比 <span class="bm-rule-hint">越低越精實</span></span>
@@ -513,6 +537,18 @@
           </div>
         </div>
 
+        <!-- 盈餘品質與估值規則提示 -->
+        <div id="quality-warnings-banner" class="quality-warnings-banner hidden" aria-live="polite"></div>
+
+        <!-- 9 大財務診斷檢核表 -->
+        <div class="card">
+          <div class="card-title card-title-between">
+            <span>財務指標檢核 (9 項)</span>
+            <span id="mops-source-badge" class="card-meta"></span>
+          </div>
+          <div class="checklist-grid" id="checklist-grid-area"></div>
+        </div>
+
         <!-- 情境敏感度試算 -->
         <div class="card" id="scenario-simulator-card">
           <div class="card-title card-title-between">
@@ -550,18 +586,6 @@
           </div>
         </div>
 
-        <!-- 盈餘品質與估值規則提示 -->
-        <div id="quality-warnings-banner" class="quality-warnings-banner hidden" aria-live="polite"></div>
-
-        <!-- 9 大財務診斷檢核表 -->
-        <div class="card">
-          <div class="card-title card-title-between">
-            <span>財務指標檢核 (10 項)</span>
-            <span id="mops-source-badge" class="card-meta"></span>
-          </div>
-          <div class="checklist-grid" id="checklist-grid-area"></div>
-        </div>
-
         <!-- 估值推導公式 -->
         <div class="card" id="card-valuation-stages">
           <div class="card-title card-title-between">
@@ -577,6 +601,23 @@
 
     <!-- ─── TAB 2: 股權籌碼 ─── -->
     <div id="tab-shareholding" class="hidden">
+      <section id="sh-empty-state" class="card empty-selection-card" aria-label="尚未選擇籌碼標的">
+        <div class="empty-selection-icon" aria-hidden="true">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none">
+            <path d="M4 18V10M9.5 18V6M15 18V12M20 18V8" stroke="#f97316" stroke-width="2" stroke-linecap="round" />
+          </svg>
+        </div>
+        <h2 class="empty-selection-title">尚未選取企業標的</h2>
+        <p class="empty-selection-desc">
+          請先至「個股估值」分頁搜尋或挑選一家公司，即可於此檢視集保大股東（&gt;400 張／&gt;1000 張）與散戶持股籌碼趨勢。
+        </p>
+        <div class="empty-selection-actions">
+          <button type="button" class="btn-primary" onclick="focusStockSearchInput()">前往挑選企業</button>
+          <button type="button" class="btn-secondary" onclick="switchTab('scan')">從市場掃描挑選</button>
+        </div>
+      </section>
+
+      <div id="sh-content-area" class="hidden">
       <div class="card">
         <div class="card-title card-title-between sh-header-bar">
           <div>
@@ -614,7 +655,7 @@
       </div>
 
       <div id="subview-panel-flow" class="subview-panel">
-        <div class="two-col">
+        <div class="two-col two-col-stretch">
           <div class="card">
             <div class="card-title">四大族群單期變動 (Δ%)</div>
             <div class="chart-box chart-box-lg"><canvas id="chartStackedAreaCanvas"></canvas></div>
@@ -627,7 +668,7 @@
       </div>
 
       <div id="subview-panel-structure" class="subview-panel">
-        <div class="two-col two-col-struct">
+        <div class="two-col two-col-struct two-col-stretch">
           <div class="card">
             <div class="card-title">最新持股結構占比</div>
             <div class="chart-box chart-box-lg"><canvas id="chartGroupedDoughnutCanvas"></canvas></div>
@@ -640,7 +681,7 @@
       </div>
 
       <div id="subview-panel-matrix" class="subview-panel">
-        <div class="two-col">
+        <div class="two-col two-col-stretch">
           <div class="card">
             <div class="card-title">多期籌碼異動對比</div>
             <div class="chart-box chart-box-md"><canvas id="chartMultiPeriodDeltaCanvas"></canvas></div>
@@ -707,21 +748,23 @@
           </div>
         </div>
       </div>
+      </div>
     </div>
 
-    <!-- ─── TAB 3: 市場掃描 ─── -->
+    <!-- ─── TAB 3: 市場掃描（純本地 DB） ─── -->
     <div id="tab-scan" class="hidden">
       <section class="toolbar-panel" aria-label="市場掃描條件">
         <div class="scan-action-bar">
-          <button type="button" class="btn-primary scan-primary-btn" id="btn-scan-start" onclick="runScan('full', false)">
-            <span id="scan-btn-icon"></span><span id="scan-btn-text">開始掃描</span>
-          </button>
-          <button type="button" class="btn-secondary" id="btn-scan-force" onclick="runScan('full', true)">
-            強制重算
+          <button type="button" class="btn-primary scan-primary-btn" id="btn-scan-start" onclick="runScan('full')">
+            <span id="scan-btn-icon"></span><span id="scan-btn-text">開始市場掃描（僅讀本地資料庫）</span>
           </button>
           <button type="button" class="btn-secondary" id="btn-scan-export" onclick="exportScanCsv()">
             匯出 CSV
           </button>
+          <button type="button" class="btn-secondary" id="btn-scan-open-sync" onclick="openMasterSyncModal()">
+            前往資料同步
+          </button>
+          <span class="scan-db-only-note">僅讀取本地 twstock.sqlite 執行估值與排序 · 不會連線外部 API</span>
         </div>
 
         <div id="scan-filter-bar" class="scan-filter-grid">
@@ -778,9 +821,18 @@
       </section>
 
       <div id="scan-progress-card" class="card hidden">
-        <div class="card-title">掃描進度</div>
+        <div class="card-title card-title-between workflow-progress-head">
+          <div class="card-title-group">
+            <span id="workflow-progress-title">執行進度</span>
+            <span id="workflow-progress-mode" class="workflow-mode-pill hidden">進行中</span>
+          </div>
+          <div class="workflow-progress-head-actions">
+            <button type="button" class="btn-secondary btn-compact hidden" id="btn-shared-open-sync-modal" onclick="openMasterSyncModal()">同步日誌與設定</button>
+            <button type="button" class="btn-danger btn-compact hidden" id="btn-shared-stop-sync" onclick="stopMasterMarketSync()">停止同步</button>
+          </div>
+        </div>
         <div class="scan-progress-box">
-          <div class="radar-spinner-wrap"><div class="radar-spinner"></div></div>
+          <div class="radar-spinner-wrap"><div class="radar-spinner" id="workflow-progress-spinner"></div></div>
           <div class="scan-progress-detail">
             <div class="scan-status-header">
               <span class="scan-status-title" id="scan-status-text">掃描準備中...</span>
@@ -789,20 +841,40 @@
             <div class="scan-progress-bar-bg">
               <div class="scan-progress-bar-fill" id="scan-bar-fill"></div>
             </div>
-            <div class="scan-steps-grid">
-              <div class="scan-step-item active" id="step-scan-1"><span class="step-dot"></span>載入清單</div>
-              <div class="scan-step-item" id="step-scan-2"><span class="step-dot"></span>估值計算</div>
-              <div class="scan-step-item" id="step-scan-3"><span class="step-dot"></span>財務診斷</div>
-              <div class="scan-step-item" id="step-scan-4"><span class="step-dot"></span>排行完成</div>
+            <div class="scan-steps-grid" id="workflow-steps-grid">
+              <div class="scan-step-item active" id="step-scan-1"><span class="step-dot"></span>讀取清單</div>
+              <div class="scan-step-item" id="step-scan-2"><span class="step-dot"></span>完整性檢核</div>
+              <div class="scan-step-item" id="step-scan-3"><span class="step-dot"></span>估值計算</div>
+              <div class="scan-step-item" id="step-scan-4"><span class="step-dot"></span>排行彙整</div>
             </div>
           </div>
+        </div>
+      </div>
+
+      <div id="scan-coverage-strip" class="scan-coverage-strip hidden" aria-label="本地資料庫掃描覆蓋率">
+        <div class="scan-cov-cell">
+          <div class="scan-cov-label">目標總檔數</div>
+          <div class="scan-cov-val tabular-nums" id="scan-cov-total">—</div>
+        </div>
+        <div class="scan-cov-cell">
+          <div class="scan-cov-label">完整可計算</div>
+          <div class="scan-cov-val pos tabular-nums" id="scan-cov-complete">—</div>
+        </div>
+        <div class="scan-cov-cell">
+          <div class="scan-cov-label">缺漏略過</div>
+          <div class="scan-cov-val warn tabular-nums" id="scan-cov-missing">—</div>
+        </div>
+        <div class="scan-cov-cell">
+          <div class="scan-cov-label">資料庫覆蓋率</div>
+          <div class="scan-cov-val hi tabular-nums" id="scan-cov-pct">—</div>
+          <div class="scan-cov-sub" id="scan-cov-sub">—</div>
         </div>
       </div>
 
       <div id="scan-result-card" class="card hidden">
         <div class="card-title card-title-between">
           <span id="scan-result-title">掃描排行</span>
-          <span id="scan-cache-badge" class="card-meta"></span>
+          <span id="scan-meta-line" class="card-meta"></span>
         </div>
         <div class="data-table-wrap">
           <table>
@@ -821,6 +893,34 @@
               </tr>
             </thead>
             <tbody id="scan-table-body"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div id="scan-missing-card" class="card hidden">
+        <div class="card-title card-title-between">
+          <div class="card-title-group">
+            <span>資料庫缺漏個股明細</span>
+            <span id="scan-missing-summary" class="card-meta"></span>
+          </div>
+          <div class="card-actions-inline">
+            <input type="text" id="scan-missing-search" class="inline-search-input" placeholder="篩選代號、名稱或缺漏欄位..."
+              oninput="filterMissingStocksTable(this.value)" />
+            <button type="button" class="btn-primary btn-compact" onclick="openMasterSyncModal()">前往資料同步補齊</button>
+          </div>
+        </div>
+        <div class="data-table-wrap table-scroll-md">
+          <table>
+            <thead>
+              <tr>
+                <th>代號</th>
+                <th>名稱</th>
+                <th>產業</th>
+                <th>缺漏欄位與標準（須具備 14+ 季財報/CFO、24 月營收、3 年股價與最新收盤）</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="scan-missing-table-body"></tbody>
           </table>
         </div>
       </div>
@@ -1003,11 +1103,11 @@
     資料來源：<a href="https://openapi.twse.com.tw" target="_blank" rel="noopener noreferrer">TWSE OpenAPI</a> · MOPS · TDCC
   </footer>
 
-  <script src="./public/js/core.js?v=20261219a"></script>
-  <script src="./public/js/shareholding.js?v=20261219a"></script>
-  <script src="./public/js/financials.js?v=20261219k"></script>
-  <script src="./public/js/valuation.js?v=20261219n"></script>
-  <script src="./public/js/scanner.js?v=20261219j"></script>
+  <script src="./public/js/core.js?v=20261220b"></script>
+  <script src="./public/js/shareholding.js?v=20261220b"></script>
+  <script src="./public/js/financials.js?v=20261220b"></script>
+  <script src="./public/js/valuation.js?v=20261220b"></script>
+  <script src="./public/js/scanner.js?v=20261220b"></script>
   <script src="./public/js/watchlist.js?v=20261219a"></script>
 </body>
 

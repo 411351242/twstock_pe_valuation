@@ -43,11 +43,11 @@ let API = resolveDefaultApiBase();
 let isBackendConnected = true;
 let isReadOnlyPublishedMode = false;
 let publishedManifest = null;
-const _publishedJsonCache = new Map();
 
 function isValidPublishedManifest(m) {
   if (!m || typeof m !== 'object') return false;
-  if (Number(m.schema_version) !== 2) return false;
+  const sv = Number(m.schema_version);
+  if (sv !== 2 && sv !== 3) return false;
   if (m.market !== 'TWSE') return false;
   if (m.source !== 'strict_full_market_publish') return false;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(m.benchmark_date_iso || ''))) return false;
@@ -59,12 +59,9 @@ function isValidPublishedManifest(m) {
 }
 
 async function fetchPublishedJson(relPath) {
-  if (_publishedJsonCache.has(relPath)) return _publishedJsonCache.get(relPath);
   const resp = await fetch(`./public/published/${relPath}`, { cache: 'no-store' });
   if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-  const data = await resp.json();
-  _publishedJsonCache.set(relPath, data);
-  return data;
+  return await resp.json();
 }
 
 async function detectReadOnlyPublishedBundle() {
@@ -87,7 +84,6 @@ async function detectApiConnectionMode() {
   API = resolveDefaultApiBase();
   isReadOnlyPublishedMode = false;
   publishedManifest = null;
-  _publishedJsonCache.clear();
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 3500);
@@ -255,7 +251,11 @@ async function saveCustomApiBase() {
   await checkDbStatus();
   await loadCompaniesData();
   await loadWatchlist();
-  await runAutoValuation();
+  if ((document.getElementById('input-stock-id')?.value || '').trim()) {
+    await runAutoValuation();
+  } else {
+    syncEmptyStockViewStates();
+  }
 }
 
 async function resetCustomApiBase() {
@@ -270,7 +270,11 @@ async function resetCustomApiBase() {
   await checkDbStatus();
   await loadCompaniesData();
   await loadWatchlist();
-  await runAutoValuation();
+  if ((document.getElementById('input-stock-id')?.value || '').trim()) {
+    await runAutoValuation();
+  } else {
+    syncEmptyStockViewStates();
+  }
 }
 
 function escapeHtml(val) {
@@ -326,7 +330,7 @@ function switchTab(tab) {
     loadShareholdingData();
   } else if (tab === 'scan') {
     if (tabScan) tabScan.classList.remove('hidden');
-    loadCachedScanIfAvailable();
+    loadScanStatusIfAvailable();
   } else if (tab === 'watchlist') {
     if (tabWatchlist) tabWatchlist.classList.remove('hidden');
     loadWatchlist();
@@ -353,7 +357,7 @@ async function loadCompaniesData() {
     if (btnTxtEl) {
       btnTxtEl.textContent = isReadOnlyPublishedMode
         ? `瀏覽發布結果 (${peEligibleCount} 檔)`
-        : `開始掃描 (${peEligibleCount} 檔)`;
+        : `開始市場掃描（僅讀本地資料庫 · ${peEligibleCount} 檔）`;
     }
     initIndustryDropdown();
   } catch (e) {
@@ -548,9 +552,45 @@ async function syncMopsForActiveStock() {
   }
 }
 
-async function runAutoValuation() {
+function syncEmptyStockViewStates() {
+  const sid = (document.getElementById('input-stock-id')?.value || '').trim();
+  const hasStockResult = Boolean(sid) && Boolean(currentValuationData && currentValuationData.stock_id === sid);
+  const singleEmpty = document.getElementById('single-empty-state');
+  const resultArea = document.getElementById('result-area');
+  if (singleEmpty) singleEmpty.classList.toggle('hidden', hasStockResult);
+  if (resultArea) resultArea.classList.toggle('hidden', !hasStockResult);
+
+  const hasShData = Boolean(sid) && Boolean(currentShareholdingData && String(currentShareholdingData.stock_id || '') === sid);
+  const shEmpty = document.getElementById('sh-empty-state');
+  const shContent = document.getElementById('sh-content-area');
+  if (shEmpty && !hasShData) {
+    shEmpty.classList.remove('hidden');
+  }
+  if (shContent && !hasShData) {
+    shContent.classList.add('hidden');
+  }
+}
+
+function focusStockSearchInput() {
+  switchTab('single');
+  const inp = document.getElementById('input-stock-id');
+  if (inp) {
+    inp.focus();
+    inp.select();
+  }
+}
+
+async function runAutoValuation(userTriggered = false) {
   const stockId = (document.getElementById('input-stock-id')?.value || '').trim();
-  if (!stockId) return;
+  if (!stockId) {
+    currentValuationData = null;
+    syncEmptyStockViewStates();
+    if (userTriggered) {
+      showAlert('請先輸入或選擇欲分析的股票代號或名稱', 'warning');
+      focusStockSearchInput();
+    }
+    return;
+  }
 
   setLoading(true);
   clearAlert();
@@ -612,6 +652,17 @@ function clearAlert() {
 }
 
 window.addEventListener('DOMContentLoaded', async () => {
+  const stockInput = document.getElementById('input-stock-id');
+  if (stockInput) {
+    stockInput.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        hideAutocomplete();
+        runAutoValuation(true);
+      }
+    });
+  }
+  syncEmptyStockViewStates();
   await detectApiConnectionMode();
   updateApiConnectionPanelUi();
   if (!isBackendConnected && !isReadOnlyPublishedMode) {
@@ -620,5 +671,10 @@ window.addEventListener('DOMContentLoaded', async () => {
   await checkDbStatus();
   await loadCompaniesData();
   await loadWatchlist();
-  runAutoValuation();
+  if (typeof initWorkflowProgressPoller === 'function') {
+    await initWorkflowProgressPoller();
+  }
+  if ((document.getElementById('input-stock-id')?.value || '').trim()) {
+    runAutoValuation();
+  }
 });

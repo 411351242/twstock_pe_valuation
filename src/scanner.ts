@@ -1,19 +1,12 @@
-import { ensureComprehensiveFinancialHistory, resolveDesiredHistoryDepth } from './financialHistoryFetcher.js';
-import { hasFreshLatestMopsQuarter } from './mopsFetcher.js';
+import { evaluateStockCompleteness } from './completeness.js';
 import { isMopsBatchRunning, setScannerWorkflowRunning } from './syncCoordinator.js';
 import { getCompanyList, store } from './store.js';
 import { RR_THRESHOLD, peValuation } from './valuationEngine.js';
 
 export const SCAN_MARKET = 'TWSE';
-export const SCAN_CACHE_SCHEMA_VERSION = 2;
-export const SCAN_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24h same-benchmark-date TTL
-export const SCAN_MAX_RETRY_PER_STOCK = 3;
-export const SCAN_RETRY_BASE_MS = 600;
-export const SCAN_ABORT_MISSING_COUNT = 50;
-export const SCAN_ABORT_MISSING_RATIO = 0.05;
+export const SCAN_SCHEMA_VERSION = 3;
 export const SCAN_DB_CONSECUTIVE_FAIL_LIMIT = 5;
-export const SCAN_BATCH_TIMEOUT_MS = 15 * 60 * 1000; // 15 min
-export const SCAN_BACKFILL_CONCURRENCY = 3;
+export const SCAN_BATCH_TIMEOUT_MS = 2 * 60 * 1000; // 2 min local DB scan guard
 
 export type ScanSortBy =
   | 'best_risk_reward'
@@ -30,7 +23,6 @@ export type ScanSortBy =
 
 export type ScanErrorCode =
   | 'INVALID_BENCHMARK_DATE'
-  | 'MISSING_THRESHOLD_EXCEEDED'
   | 'DB_FAILURE_LIMIT'
   | 'BATCH_TIMEOUT'
   | 'SYNC_IN_PROGRESS'
@@ -47,68 +39,44 @@ export interface ScanFilterOptions {
   sort_by?: ScanSortBy;
   sort_dir?: 'asc' | 'desc';
   include_pb?: boolean;
-  force?: boolean;
+  stock_ids?: string[];
+  target_mode?: 'all' | 'custom' | 'db_only';
 }
 
-export interface ScanCachePayloadV2 {
-  schema_version: number;
-  market: string;
-  benchmark_date: string; // YYYYMMDD
-  benchmark_date_iso: string; // YYYY-MM-DD
-  include_pb: boolean;
-  data_version: number;
-  computed_at: string;
-  computed_at_ms: number;
-  expires_at: string;
-  expires_at_ms: number;
-  total_scanned: number;
-  evaluated_count: number;
-  skipped_count: number;
-  backfilled_count: number;
-  missing_count: number;
-  missing_ratio: number;
-  missing_ids: string[];
-  rows: Record<string, unknown>[];
+export interface MissingScanStock {
+  stock_id: string;
+  company_name: string;
+  industry: string;
+  industry_code: string;
+  missing_fields: string[];
 }
 
-export interface ScanCacheBucket {
-  cache_key: string;
-  market: string;
-  benchmark_date: string; // YYYYMMDD
-  benchmark_date_iso: string; // YYYY-MM-DD
-  data_version: number;
-  include_pb: boolean;
-  total_scanned: number;
+export interface ScanCoverageSummary {
+  total_targets: number;
+  complete_count: number;
   evaluated_count: number;
   skipped_count: number;
-  backfilled_count: number;
   missing_count: number;
-  missing_ratio: number;
-  missing_ids: string[];
-  computed_at: string;
-  computed_at_ms: number;
-  expires_at: string;
-  expires_at_ms: number;
-  duration_ms: number;
-  all_evaluated: Record<string, unknown>[];
+  coverage_pct: number;
 }
 
 export interface ScanState {
   is_scanning: boolean;
+  db_only: boolean;
   market: string;
   benchmark_date: string | null;
-  cache_key: string | null;
-  cache_expires_at: string | null;
   total: number;
   current: number;
   percent: number;
   current_stock: string;
   current_name: string;
   passed_count: number;
-  backfilled_count: number;
+  complete_count: number;
   skipped_count: number;
   missing_count: number;
   missing_ratio: number;
+  coverage_summary: ScanCoverageSummary;
+  missing_stocks: MissingScanStock[];
   status_text: string;
   step: number;
   results: Record<string, unknown>[];
@@ -139,49 +107,74 @@ export interface ScanBatchDependencies {
   getPrevBenchmarkDate?: () => string | null;
   setLastBenchmarkDate?: (ymd: string) => void;
   isStockComplete?: (stockId: string) => boolean;
-  backfillStock?: (stockId: string) => Promise<void>;
+  checkCompleteness?: (stockId: string) => { complete: boolean; missing_fields: string[] };
   evaluateStock?: (params: {
     stock_id: string;
     shares_outstanding: number | null;
     allow_pb_mode: boolean;
   }) => Record<string, unknown>;
-  readCache?: (cacheKey: string) => ScanCacheBucket | null;
-  writeCache?: (bucket: ScanCacheBucket) => void;
-  deleteCacheKey?: (cacheKey: string) => void;
   nowMs?: () => number;
-  sleepMs?: (ms: number) => Promise<void>;
-  maxRetryPerStock?: number;
-  retryBaseMs?: number;
-  abortMissingCount?: number;
-  abortMissingRatio?: number;
   dbConsecutiveFailLimit?: number;
   batchTimeoutMs?: number;
-  backfillConcurrency?: number;
-  ttlMs?: number;
   dataVersion?: number;
+  updateGlobalState?: boolean;
 }
 
-const scanMemoryCache = new Map<string, ScanCacheBucket>();
-const inFlightScans = new Map<string, Promise<ScanRunResult>>();
-const lastPublishedByMode = new Map<string, ScanCacheBucket>();
+export interface ScanRunResult {
+  market: string;
+  db_only: boolean;
+  benchmark_date: string | null;
+  total_scanned: number;
+  total_passed: number;
+  complete_count: number;
+  evaluated_count: number;
+  skipped_count: number;
+  missing_count: number;
+  missing_ratio: number;
+  coverage_summary: ScanCoverageSummary;
+  missing_stocks: MissingScanStock[];
+  cache_hit: boolean;
+  data_version: number;
+  duration_ms: number;
+  computed_at: string;
+  aborted: boolean;
+  abort_reason: string | null;
+  error_code: ScanErrorCode | null;
+  results: Record<string, unknown>[];
+}
 
-const scanState: ScanState = {
+const inFlightScans = new Map<string, Promise<ScanRunResult>>();
+let latestScanEvaluatedRows: Record<string, unknown>[] = [];
+
+function emptyCoverage(): ScanCoverageSummary {
+  return {
+    total_targets: 0,
+    complete_count: 0,
+    evaluated_count: 0,
+    skipped_count: 0,
+    missing_count: 0,
+    coverage_pct: 0,
+  };
+}
+
+export const scanState: ScanState = {
   is_scanning: false,
+  db_only: true,
   market: SCAN_MARKET,
   benchmark_date: null,
-  cache_key: null,
-  cache_expires_at: null,
   total: 0,
   current: 0,
   percent: 0.0,
   current_stock: '',
   current_name: '',
   passed_count: 0,
-  backfilled_count: 0,
+  complete_count: 0,
   skipped_count: 0,
   missing_count: 0,
   missing_ratio: 0,
-  status_text: '就緒',
+  coverage_summary: emptyCoverage(),
+  missing_stocks: [],
+  status_text: '就緒（僅讀本地資料庫）',
   step: 0,
   results: [],
   total_scanned: 0,
@@ -216,21 +209,8 @@ function yieldEventLoop(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
-function defaultSleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 function modeToken(includePb: boolean): string {
   return includePb ? 'ALL' : 'PE';
-}
-
-export function buildScanCacheKey(
-  market: string,
-  version: number,
-  benchmarkDate: string,
-  includePb: boolean
-): string {
-  return `${market.toUpperCase()}:v${version}:${benchmarkDate}:${modeToken(includePb)}`;
 }
 
 export function validateBenchmarkDate(
@@ -240,7 +220,14 @@ export function validateBenchmarkDate(
 ): { valid: boolean; ymd: string; iso: string; reason?: string } {
   const digits = String(rawDate ?? '').replace(/\D/g, '');
   if (!/^\d{8}$/.test(digits)) {
-    return { valid: false, ymd: '', iso: '', reason: `基準日格式異常（${rawDate || '空值'}）` };
+    return {
+      valid: false,
+      ymd: '',
+      iso: '',
+      reason: rawDate
+        ? `基準日格式異常（${rawDate}）`
+        : '本地資料庫尚無有效收盤基準日，請先執行「資料同步」',
+    };
   }
   const y = Number(digits.slice(0, 4));
   const m = Number(digits.slice(4, 6));
@@ -288,166 +275,11 @@ function saveLastBenchmarkDateToDb(ymd: string): void {
   store.db.setMeta('scan_last_benchmark_date', ymd);
 }
 
-function isMopsRowUpgradedForScan(r: Record<string, unknown>): boolean {
-  return r.cfo !== undefined && r.cfo !== null;
-}
-
+/**
+ * 單一真實判斷標準（與資料同步共用 completeness.ts）
+ */
 export function isStockValuationDataComplete(stockId: string): boolean {
-  const sid = stockId.trim();
-  if (!sid) return false;
-  const quote = store.dailyBwibbu.get(sid);
-  if (!quote || !Number.isFinite(Number(quote.close_price)) || Number(quote.close_price) <= 0) {
-    return false;
-  }
-  const existingMops = (store.mopsReports.get(sid) ?? []).filter((r) => !r.is_estimated);
-  const upgradedCount = existingMops.filter((r) => isMopsRowUpgradedForScan(r as unknown as Record<string, unknown>)).length;
-  const { desiredQuarters, fetchQuarters, desiredPriceYears, listedYears } = resolveDesiredHistoryDepth(sid);
-  const minUpgradedTarget = listedYears !== null && listedYears < 4.0 ? desiredQuarters : fetchQuarters;
-  if (upgradedCount < minUpgradedTarget) return false;
-  if (!hasFreshLatestMopsQuarter(existingMops, minUpgradedTarget)) return false;
-  const prices = store.annualPrices.get(sid) ?? [];
-  if (prices.length < Math.min(desiredPriceYears, 3)) return false;
-  return true;
-}
-
-function parsePersistedCachePayload(
-  rawJson: string,
-  cacheKey: string,
-  expectedBenchmarkDate: string,
-  expectedIncludePb: boolean,
-  nowMs: number,
-  ttlMs: number
-): ScanCacheBucket | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawJson);
-  } catch {
-    return null;
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    // Legacy array format without benchmark date / TTL metadata -> invalidate
-    return null;
-  }
-  const p = parsed as Partial<ScanCachePayloadV2>;
-  if (p.schema_version !== SCAN_CACHE_SCHEMA_VERSION) return null;
-  if (p.market !== SCAN_MARKET) return null;
-  if (!p.benchmark_date || p.benchmark_date !== expectedBenchmarkDate) return null;
-  if (Boolean(p.include_pb) !== expectedIncludePb) return null;
-  if (!Array.isArray(p.rows)) return null;
-  const computedAtMs = Number(p.computed_at_ms ?? 0);
-  if (!Number.isFinite(computedAtMs) || computedAtMs <= 0) return null;
-  const effectiveExpiresAtMs = Math.min(
-    Number(p.expires_at_ms ?? computedAtMs + ttlMs),
-    computedAtMs + ttlMs
-  );
-  if (nowMs > effectiveExpiresAtMs) return null;
-
-  return {
-    cache_key: cacheKey,
-    market: p.market,
-    benchmark_date: p.benchmark_date,
-    benchmark_date_iso: p.benchmark_date_iso || formatYmdIso(p.benchmark_date),
-    data_version: Number(p.data_version ?? 0),
-    include_pb: Boolean(p.include_pb),
-    total_scanned: Number(p.total_scanned ?? p.rows.length),
-    evaluated_count: Number(p.evaluated_count ?? p.rows.length),
-    skipped_count: Number(p.skipped_count ?? 0),
-    backfilled_count: Number(p.backfilled_count ?? 0),
-    missing_count: Number(p.missing_count ?? 0),
-    missing_ratio: Number(p.missing_ratio ?? 0),
-    missing_ids: Array.isArray(p.missing_ids) ? p.missing_ids.map(String) : [],
-    computed_at: String(p.computed_at ?? nowIso(computedAtMs)),
-    computed_at_ms: computedAtMs,
-    expires_at: String(p.expires_at ?? nowIso(effectiveExpiresAtMs)),
-    expires_at_ms: effectiveExpiresAtMs,
-    duration_ms: 0,
-    all_evaluated: p.rows,
-  };
-}
-
-function defaultReadCache(
-  cacheKey: string,
-  expectedBenchmarkDate: string,
-  includePb: boolean,
-  nowMs: number,
-  ttlMs: number
-): ScanCacheBucket | null {
-  const mem = scanMemoryCache.get(cacheKey);
-  if (
-    mem &&
-    mem.benchmark_date === expectedBenchmarkDate &&
-    mem.include_pb === includePb &&
-    nowMs <= Math.min(mem.expires_at_ms, mem.computed_at_ms + ttlMs)
-  ) {
-    return mem;
-  }
-
-  try {
-    const dbRow = store.db.getScanCache(cacheKey);
-    if (!dbRow) return null;
-    const bucket = parsePersistedCachePayload(
-      dbRow.payload_json,
-      cacheKey,
-      expectedBenchmarkDate,
-      includePb,
-      nowMs,
-      ttlMs
-    );
-    if (!bucket) {
-      store.db.deleteScanCacheKey(cacheKey);
-      scanMemoryCache.delete(cacheKey);
-      return null;
-    }
-    scanMemoryCache.set(cacheKey, bucket);
-    return bucket;
-  } catch (err) {
-    console.warn('[Scanner] Failed to load SQLite scan cache:', (err as Error).message);
-    return null;
-  }
-}
-
-function defaultWriteCache(bucket: ScanCacheBucket): void {
-  const payload: ScanCachePayloadV2 = {
-    schema_version: SCAN_CACHE_SCHEMA_VERSION,
-    market: bucket.market,
-    benchmark_date: bucket.benchmark_date,
-    benchmark_date_iso: bucket.benchmark_date_iso,
-    include_pb: bucket.include_pb,
-    data_version: bucket.data_version,
-    computed_at: bucket.computed_at,
-    computed_at_ms: bucket.computed_at_ms,
-    expires_at: bucket.expires_at,
-    expires_at_ms: bucket.expires_at_ms,
-    total_scanned: bucket.total_scanned,
-    evaluated_count: bucket.evaluated_count,
-    skipped_count: bucket.skipped_count,
-    backfilled_count: bucket.backfilled_count,
-    missing_count: bucket.missing_count,
-    missing_ratio: bucket.missing_ratio,
-    missing_ids: bucket.missing_ids,
-    rows: bucket.all_evaluated,
-  };
-  store.db.saveScanCache({
-    cache_key: bucket.cache_key,
-    data_version: bucket.data_version,
-    include_pb: bucket.include_pb,
-    total_scanned: bucket.total_scanned,
-    payload_json: JSON.stringify(payload),
-    computed_at: bucket.computed_at,
-  });
-  // Clean up legacy unkeyed cache rows on successful publish
-  try {
-    store.db.deleteScanCacheKey(bucket.include_pb ? 'full_pb' : 'pe_only');
-  } catch {
-    // non-fatal cleanup
-  }
-}
-
-export function getCachedScanBucket(includePb = false, nowMs = Date.now()): ScanCacheBucket | null {
-  const bench = validateBenchmarkDate(getCurrentBenchmarkDateFromStore(), null, nowMs);
-  if (!bench.valid) return null;
-  const key = buildScanCacheKey(SCAN_MARKET, SCAN_CACHE_SCHEMA_VERSION, bench.ymd, includePb);
-  return defaultReadCache(key, bench.ymd, includePb, nowMs, SCAN_CACHE_TTL_MS);
+  return evaluateStockCompleteness(stockId).complete;
 }
 
 function buildSummaryRow(r: Record<string, unknown>, industryCode: string): Record<string, unknown> {
@@ -699,71 +531,28 @@ export function formatScanResultsCsv(rows: Record<string, unknown>[]): string {
   return '\uFEFF' + lines.join('\r\n');
 }
 
-export function getScanStatus(filterOpts?: ScanFilterOptions): ScanState {
-  const includePb = Boolean(filterOpts?.include_pb ?? scanState.include_pb);
+export function getLatestScanEvaluatedRows(): Record<string, unknown>[] {
+  return [...latestScanEvaluatedRows];
+}
 
-  if (
-    !scanState.is_scanning &&
-    !scanState.aborted &&
-    !scanState.completed_at &&
-    scanState.results.length === 0
-  ) {
-    const cached = getCachedScanBucket(includePb);
-    if (cached && cached.missing_count === 0) {
-      const isStaleVersion = cached.data_version !== store.dataVersion;
-      const filtered = filterAndSortScanResults(cached.all_evaluated, filterOpts);
-      return {
-        ...scanState,
-        benchmark_date: cached.benchmark_date_iso,
-        cache_key: cached.cache_key,
-        cache_expires_at: cached.expires_at,
-        total: cached.total_scanned,
-        current: cached.total_scanned,
-        percent: 100.0,
-        passed_count: filtered.length,
-        total_scanned: cached.total_scanned,
-        evaluated_count: cached.evaluated_count,
-        skipped_count: cached.skipped_count,
-        backfilled_count: cached.backfilled_count,
-        missing_count: cached.missing_count,
-        missing_ratio: cached.missing_ratio,
-        cache_hit: !isStaleVersion,
-        cache_stale: isStaleVersion,
-        mops_sync_running: isMopsBatchRunning(),
-        data_version: cached.data_version,
-        include_pb: cached.include_pb,
-        duration_ms: 0,
-        step: 4,
-        status_text: isStaleVersion
-          ? `資料已更新，建議重掃 · 舊基準日 ${cached.benchmark_date_iso}`
-          : `快取 · 基準日 ${cached.benchmark_date_iso}`,
-        completed_at: cached.computed_at,
-        results: filtered,
-      } as ScanState & { cache_stale?: boolean; mops_sync_running?: boolean };
-    }
-  }
-
-  if (filterOpts && !scanState.is_scanning && !scanState.aborted && scanState.results.length > 0) {
-    const cached = getCachedScanBucket(includePb);
-    const isStaleVersion = Boolean(cached && cached.data_version !== store.dataVersion);
-    const sourceRows = cached ? cached.all_evaluated : scanState.results;
-    const filtered = filterAndSortScanResults(sourceRows, filterOpts);
+export function getScanStatus(filterOpts?: ScanFilterOptions): ScanState & { mops_sync_running: boolean } {
+  if (filterOpts && !scanState.is_scanning && !scanState.aborted && scanState.completed_at) {
+    const filtered = filterAndSortScanResults(latestScanEvaluatedRows, filterOpts);
     return {
       ...scanState,
-      cache_stale: isStaleVersion,
       mops_sync_running: isMopsBatchRunning(),
       passed_count: filtered.length,
       results: filtered,
-    } as ScanState & { cache_stale?: boolean; mops_sync_running?: boolean };
+      missing_stocks: [...scanState.missing_stocks],
+    };
   }
 
-  const cachedForFlag = getCachedScanBucket(includePb);
   return {
     ...scanState,
-    cache_stale: Boolean(cachedForFlag && cachedForFlag.data_version !== store.dataVersion),
     mops_sync_running: isMopsBatchRunning(),
     results: [...scanState.results],
-  } as ScanState & { cache_stale?: boolean; mops_sync_running?: boolean };
+    missing_stocks: [...scanState.missing_stocks],
+  };
 }
 
 export function isScannerRunning(): boolean {
@@ -776,28 +565,6 @@ class ScanAbortError extends Error {
     super(message);
     this.code = code;
   }
-}
-
-export interface ScanRunResult {
-  market: string;
-  benchmark_date: string | null;
-  cache_key: string | null;
-  cache_expires_at: string | null;
-  total_scanned: number;
-  total_passed: number;
-  evaluated_count: number;
-  skipped_count: number;
-  backfilled_count: number;
-  missing_count: number;
-  missing_ratio: number;
-  cache_hit: boolean;
-  data_version: number;
-  duration_ms: number;
-  computed_at: string;
-  aborted: boolean;
-  abort_reason: string | null;
-  error_code: ScanErrorCode | null;
-  results: Record<string, unknown>[];
 }
 
 function isDbError(err: unknown): boolean {
@@ -814,85 +581,74 @@ function isDbError(err: unknown): boolean {
 }
 
 /**
- * 嚴格全市場批次掃描（Staging buffer + 原子發布 + 回滾）：
- * - 無抽樣、無 max_stocks、無代表股／離線快照 fallback
- * - 複合鍵：TWSE:v2:{YYYYMMDD}:{PE|ALL}（24 小時 TTL、跨基準日即作廢）
- * - 同基準日若既有快取含缺漏標的，僅補抓重算缺漏標的
- * - 單檔退避重試上限 3 次
- * - 缺漏 > 50 檔或 > 5%、基準日異常、DB 連敗 >= 5 次、逾時 > 15 分鐘即中止並回滾，禁止發布降級結果
+ * 純本地資料庫市場掃描（Zero External Fetch / Zero Cache）：
+ * - 嚴禁在掃描過程中發起任何對外 HTTP 請求或自動補抓資料
+ * - 直接讀取本地 twstock.sqlite 資料表執行完整性檢核、估值計算與盈虧比排序
+ * - 若 DB 僅有部分個股完整，仍完成已完整標的之估值與排序，並詳列缺漏個股及缺漏欄位清單
  */
 export async function executeStrictMarketScan(
   opts: ScanFilterOptions = {},
   deps: ScanBatchDependencies = {}
 ): Promise<ScanRunResult> {
   const includePb = Boolean(opts.include_pb);
-  const force = Boolean(opts.force);
   const rrThreshold = Number.isFinite(Number(opts.rr_threshold))
     ? Number(opts.rr_threshold)
     : RR_THRESHOLD;
 
   const nowFn = deps.nowMs ?? (() => Date.now());
-  const sleepFn = deps.sleepMs ?? defaultSleep;
-  const maxRetries = deps.maxRetryPerStock ?? SCAN_MAX_RETRY_PER_STOCK;
-  const retryBaseMs = deps.retryBaseMs ?? SCAN_RETRY_BASE_MS;
-  const abortMissingCount = deps.abortMissingCount ?? SCAN_ABORT_MISSING_COUNT;
-  const abortMissingRatio = deps.abortMissingRatio ?? SCAN_ABORT_MISSING_RATIO;
   const dbFailLimit = deps.dbConsecutiveFailLimit ?? SCAN_DB_CONSECUTIVE_FAIL_LIMIT;
   const timeoutMs = deps.batchTimeoutMs ?? SCAN_BATCH_TIMEOUT_MS;
-  const concurrency = Math.max(1, Math.min(4, deps.backfillConcurrency ?? SCAN_BACKFILL_CONCURRENCY));
-  const ttlMs = deps.ttlMs ?? SCAN_CACHE_TTL_MS;
   const dataVersion = deps.dataVersion ?? store.dataVersion;
+  const shouldUpdateGlobal = deps.updateGlobalState ?? !deps.getTargets;
 
   const getTargetsFn = deps.getTargets ?? ((pb) => getCompanyList(pb));
   const getBenchFn = deps.getBenchmarkDate ?? getCurrentBenchmarkDateFromStore;
   const getPrevBenchFn = deps.getPrevBenchmarkDate ?? getPreviousBenchmarkDateFromDb;
   const setLastBenchFn = deps.setLastBenchmarkDate ?? saveLastBenchmarkDateToDb;
-  const isCompleteFn = deps.isStockComplete ?? isStockValuationDataComplete;
-  const backfillFn =
-    deps.backfillStock ??
-    ((sid: string) => ensureComprehensiveFinancialHistory(sid, false, { includeShareholding: false }));
+  const checkCompletenessFn =
+    deps.checkCompleteness ??
+    (deps.isStockComplete
+      ? (sid: string) => ({
+          complete: deps.isStockComplete!(sid),
+          missing_fields: deps.isStockComplete!(sid) ? [] : ['未達完整掃描標準'],
+        })
+      : (sid: string) => evaluateStockCompleteness(sid));
   const evaluateFn = deps.evaluateStock ?? ((p) => peValuation(p));
-  const readCacheFn =
-    deps.readCache ??
-    ((key: string) => {
-      const benchYmd = key.split(':')[2] || '';
-      return defaultReadCache(key, benchYmd, includePb, nowFn(), ttlMs);
-    });
-  const writeCacheFn =
-    deps.writeCache ??
-    ((bucket: ScanCacheBucket) => {
-      defaultWriteCache(bucket);
-      scanMemoryCache.set(bucket.cache_key, bucket);
-      lastPublishedByMode.set(modeToken(includePb), bucket);
-    });
 
   const t0 = nowFn();
   const benchCheck = validateBenchmarkDate(getBenchFn(), getPrevBenchFn(), t0);
 
   if (!benchCheck.valid) {
-    const reason = benchCheck.reason || '基準日異常';
-    if (!deps.readCache) {
+    const reason = benchCheck.reason || '本地資料庫基準日異常';
+    const coverage = emptyCoverage();
+    if (shouldUpdateGlobal) {
+      latestScanEvaluatedRows = [];
       Object.assign(scanState, {
         is_scanning: false,
+        db_only: true,
         aborted: true,
         abort_reason: reason,
         error_code: 'INVALID_BENCHMARK_DATE' as ScanErrorCode,
         error: reason,
+        coverage_summary: coverage,
+        missing_stocks: [],
+        results: [],
         status_text: `中止：${reason}`,
       });
     }
     return {
       market: SCAN_MARKET,
+      db_only: true,
       benchmark_date: null,
-      cache_key: null,
-      cache_expires_at: null,
       total_scanned: 0,
       total_passed: 0,
+      complete_count: 0,
       evaluated_count: 0,
       skipped_count: 0,
-      backfilled_count: 0,
       missing_count: 0,
       missing_ratio: 0,
+      coverage_summary: coverage,
+      missing_stocks: [],
       cache_hit: false,
       data_version: dataVersion,
       duration_ms: nowFn() - t0,
@@ -904,106 +660,45 @@ export async function executeStrictMarketScan(
     };
   }
 
-  const cacheKey = buildScanCacheKey(SCAN_MARKET, SCAN_CACHE_SCHEMA_VERSION, benchCheck.ymd, includePb);
-  const existingCache = !force ? readCacheFn(cacheKey) : null;
-
-  // Check if cached same-day full-market result is completely valid & has zero missing targets
-  const existingRowMap = new Map<string, Record<string, unknown>>();
-  if (existingCache) {
-    for (const r of existingCache.all_evaluated) {
-      const sid = String(r.stock_id ?? '');
-      if (sid) existingRowMap.set(sid, r);
-    }
+  const rawTargets = getTargetsFn(includePb);
+  let targets = rawTargets;
+  const isCustomStockIds = Array.isArray(opts.stock_ids) && opts.stock_ids.length > 0;
+  if (isCustomStockIds) {
+    const idSet = new Set(opts.stock_ids!.map((s) => String(s).trim()));
+    targets = rawTargets.filter((t) => idSet.has(t.stock_id));
+  } else if (opts.target_mode === 'db_only') {
+    targets = rawTargets.filter(
+      (t) => store.mopsReports.has(t.stock_id) && (store.mopsReports.get(t.stock_id)?.length ?? 0) > 0
+    );
   }
-
-  const targets = getTargetsFn(includePb);
   const totalCount = targets.length;
-  const cachedMissingIds = existingCache ? new Set(existingCache.missing_ids) : new Set<string>();
 
-  const cacheVersionMatches = existingCache ? existingCache.data_version === dataVersion : false;
-
-  if (
-    existingCache &&
-    cacheVersionMatches &&
-    cachedMissingIds.size === 0 &&
-    existingCache.total_scanned === totalCount
-  ) {
-    const filtered = filterAndSortScanResults(existingCache.all_evaluated, {
-      ...opts,
-      rr_threshold: rrThreshold,
-    });
-    const elapsedMs = nowFn() - t0;
-    if (!deps.readCache) {
-      Object.assign(scanState, {
-        is_scanning: false,
-        benchmark_date: existingCache.benchmark_date_iso,
-        cache_key: existingCache.cache_key,
-        cache_expires_at: existingCache.expires_at,
-        percent: 100.0,
-        total: existingCache.total_scanned,
-        current: existingCache.total_scanned,
-        step: 4,
-        passed_count: filtered.length,
-        total_scanned: existingCache.total_scanned,
-        evaluated_count: existingCache.evaluated_count,
-        skipped_count: existingCache.skipped_count,
-        backfilled_count: existingCache.backfilled_count,
-        missing_count: 0,
-        missing_ratio: 0,
-        cache_hit: true,
-        data_version: existingCache.data_version,
-        include_pb: includePb,
-        duration_ms: elapsedMs,
-        aborted: false,
-        abort_reason: null,
-        error_code: null,
-        error: null,
-        status_text: `快取 · 基準日 ${existingCache.benchmark_date_iso}`,
-        results: filtered,
-        completed_at: existingCache.computed_at,
-      });
-    }
-    return {
-      market: SCAN_MARKET,
-      benchmark_date: existingCache.benchmark_date_iso,
-      cache_key: existingCache.cache_key,
-      cache_expires_at: existingCache.expires_at,
-      total_scanned: existingCache.total_scanned,
-      total_passed: filtered.length,
-      evaluated_count: existingCache.evaluated_count,
-      skipped_count: existingCache.skipped_count,
-      backfilled_count: existingCache.backfilled_count,
-      missing_count: 0,
-      missing_ratio: 0,
-      cache_hit: true,
-      data_version: existingCache.data_version,
-      duration_ms: elapsedMs,
-      computed_at: existingCache.computed_at,
-      aborted: false,
-      abort_reason: null,
-      error_code: null,
-      results: filtered,
-    };
-  }
-
-  // Staging execution (never mutates published cache until all strict checks pass)
-  if (!deps.readCache) {
+  if (shouldUpdateGlobal) {
+    latestScanEvaluatedRows = [];
     Object.assign(scanState, {
       is_scanning: true,
+      db_only: true,
       benchmark_date: benchCheck.iso,
-      cache_key: cacheKey,
-      cache_expires_at: null,
       total: totalCount,
       current: 0,
       percent: 0.0,
       current_stock: '',
       current_name: '',
       passed_count: 0,
-      backfilled_count: 0,
+      complete_count: 0,
       skipped_count: 0,
       missing_count: 0,
       missing_ratio: 0,
-      status_text: `補抓與計算 · 基準日 ${benchCheck.iso}`,
+      coverage_summary: {
+        total_targets: totalCount,
+        complete_count: 0,
+        evaluated_count: 0,
+        skipped_count: 0,
+        missing_count: 0,
+        coverage_pct: 0,
+      },
+      missing_stocks: [],
+      status_text: `讀取本地 twstock.sqlite 計算中 · 基準日 ${benchCheck.iso}`,
       step: 1,
       results: [],
       total_scanned: 0,
@@ -1021,35 +716,10 @@ export async function executeStrictMarketScan(
     });
   }
 
-  // Determine targets that need backfill/recomputation (incremental if valid same-day cache exists)
-  const reuseIds = new Set<string>();
-  const toProcess: typeof targets = [];
-  for (const item of targets) {
-    const canReuse =
-      Boolean(existingCache) &&
-      cacheVersionMatches &&
-      !force &&
-      !cachedMissingIds.has(item.stock_id) &&
-      existingRowMap.has(item.stock_id) &&
-      isCompleteFn(item.stock_id);
-    if (canReuse) {
-      reuseIds.add(item.stock_id);
-    } else {
-      toProcess.push(item);
-    }
-  }
-
   const stagingRows: Record<string, unknown>[] = [];
-  for (const sid of reuseIds) {
-    const row = existingRowMap.get(sid);
-    if (row) stagingRows.push(row);
-  }
-
-  let cursor = 0;
-  let completed = reuseIds.size;
-  let backfilledCount = 0;
+  const missingStocks: MissingScanStock[] = [];
+  let completeCount = 0;
   let skippedCount = 0;
-  const missingIds: string[] = [];
   let consecutiveDbFailures = 0;
   let abortErr: ScanAbortError | null = null;
 
@@ -1057,34 +727,30 @@ export async function executeStrictMarketScan(
     if (nowFn() - t0 > timeoutMs) {
       throw new ScanAbortError(
         'BATCH_TIMEOUT',
-        `批次逾時（超過 ${Math.round(timeoutMs / 60000)} 分鐘）`
+        `本地掃描逾時（超過 ${Math.round(timeoutMs / 1000)} 秒）`
       );
     }
   };
 
-  const checkMissingThreshold = () => {
-    const missCount = missingIds.length;
-    const missRatio = totalCount > 0 ? missCount / totalCount : 0;
-    if (missCount > abortMissingCount || missRatio > abortMissingRatio) {
-      throw new ScanAbortError(
-        'MISSING_THRESHOLD_EXCEEDED',
-        `缺漏超限（${missCount}/${totalCount} 檔，${(missRatio * 100).toFixed(1)}%）`
-      );
-    }
-  };
-
-  const runStockWithRetry = async (item: (typeof targets)[number]) => {
+  for (let i = 0; i < targets.length; i++) {
+    const item = targets[i];
     const sid = item.stock_id;
-    let lastErr: unknown = null;
+    const compName = item.short_name || item.company_name || sid;
 
-    for (let attempt = 1; attempt <= maxRetries; attempt++) {
-      if (abortErr) return;
+    try {
       checkTimeout();
-      try {
-        if (!isCompleteFn(sid)) {
-          await backfillFn(sid);
-          backfilledCount += 1;
-        }
+      const compCheck = checkCompletenessFn(sid);
+      if (!compCheck.complete) {
+        missingStocks.push({
+          stock_id: sid,
+          company_name: compName,
+          industry: item.industry_name || '',
+          industry_code: item.industry_code || '',
+          missing_fields:
+            compCheck.missing_fields.length > 0 ? compCheck.missing_fields : ['未達完整掃描標準'],
+        });
+      } else {
+        completeCount += 1;
         const res = evaluateFn({
           stock_id: sid,
           shares_outstanding: item.shares_outstanding || null,
@@ -1093,130 +759,106 @@ export async function executeStrictMarketScan(
         consecutiveDbFailures = 0;
 
         if (res.status === '完成') {
-          res.company_name = item.short_name || item.company_name;
+          res.company_name = compName;
           res.industry = item.industry_name;
           stagingRows.push(buildSummaryRow(res, item.industry_code));
-          return;
-        }
-        if (res.status === '跳過') {
-          // Legitimate exclusion (e.g., negative EPS / loss company / <1Y listing)
+        } else if (res.status === '跳過') {
           skippedCount += 1;
-          return;
-        }
-        lastErr = new Error(String(res.reason || '估值錯誤'));
-      } catch (err) {
-        lastErr = err;
-        if (isDbError(err)) {
-          consecutiveDbFailures += 1;
-          if (consecutiveDbFailures >= dbFailLimit) {
-            throw new ScanAbortError(
-              'DB_FAILURE_LIMIT',
-              `資料庫連續失敗 ${consecutiveDbFailures} 次`
-            );
-          }
+        } else {
+          missingStocks.push({
+            stock_id: sid,
+            company_name: compName,
+            industry: item.industry_name || '',
+            industry_code: item.industry_code || '',
+            missing_fields: [String(res.reason || '估值條件不足')],
+          });
         }
       }
-
-      if (attempt < maxRetries) {
-        const jitter = Math.floor(Math.random() * 120);
-        const delayMs = retryBaseMs * 2 ** (attempt - 1) + jitter;
-        await sleepFn(delayMs);
+    } catch (err) {
+      if (err instanceof ScanAbortError) {
+        abortErr = err;
+        break;
       }
-    }
-
-    if (lastErr) {
-      missingIds.push(sid);
-      checkMissingThreshold();
-    }
-  };
-
-  const worker = async () => {
-    while (!abortErr) {
-      const idx = cursor;
-      cursor += 1;
-      if (idx >= toProcess.length) break;
-
-      const item = toProcess[idx];
-      try {
-        checkTimeout();
-        await runStockWithRetry(item);
-      } catch (err) {
-        if (err instanceof ScanAbortError) {
-          abortErr = err;
+      if (isDbError(err)) {
+        consecutiveDbFailures += 1;
+        if (consecutiveDbFailures >= dbFailLimit) {
+          abortErr = new ScanAbortError(
+            'DB_FAILURE_LIMIT',
+            `本地資料庫讀取連續失敗 ${consecutiveDbFailures} 次`
+          );
           break;
         }
-        missingIds.push(item.stock_id);
-        try {
-          checkMissingThreshold();
-        } catch (threshErr) {
-          if (threshErr instanceof ScanAbortError) {
-            abortErr = threshErr;
-            break;
-          }
-        }
       }
-
-      completed += 1;
-      if (!deps.readCache && (completed % 10 === 0 || completed === totalCount)) {
-        const pct = totalCount > 0 ? roundTo((completed / totalCount) * 100, 1) : 100;
-        scanState.current = completed;
-        scanState.percent = pct;
-        scanState.current_stock = item.stock_id;
-        scanState.current_name = item.short_name || item.company_name;
-        scanState.step = pct < 25 ? 1 : pct < 75 ? 2 : pct < 95 ? 3 : 4;
-        scanState.backfilled_count = backfilledCount;
-        scanState.skipped_count = skippedCount;
-        scanState.missing_count = missingIds.length;
-        scanState.missing_ratio = totalCount > 0 ? roundTo(missingIds.length / totalCount, 4) : 0;
-        scanState.passed_count = stagingRows.length;
-        scanState.status_text = `${completed}/${totalCount} (${pct}%) · 補抓 ${backfilledCount} · 缺漏 ${missingIds.length}`;
-        await yieldEventLoop();
-      }
+      missingStocks.push({
+        stock_id: sid,
+        company_name: compName,
+        industry: item.industry_name || '',
+        industry_code: item.industry_code || '',
+        missing_fields: [String((err as Error)?.message || '本地計算失敗')],
+      });
     }
-  };
 
-  await Promise.all(Array.from({ length: concurrency }, () => worker()));
-
-  if (!abortErr) {
-    try {
-      checkTimeout();
-      checkMissingThreshold();
-    } catch (err) {
-      if (err instanceof ScanAbortError) abortErr = err;
+    const done = i + 1;
+    if (shouldUpdateGlobal && (done % 50 === 0 || done === totalCount)) {
+      const pct = totalCount > 0 ? roundTo((done / totalCount) * 100, 1) : 100;
+      scanState.current = done;
+      scanState.percent = pct;
+      scanState.current_stock = sid;
+      scanState.current_name = compName;
+      scanState.step = pct < 25 ? 1 : pct < 75 ? 2 : pct < 95 ? 3 : 4;
+      scanState.complete_count = completeCount;
+      scanState.skipped_count = skippedCount;
+      scanState.missing_count = missingStocks.length;
+      scanState.missing_ratio = totalCount > 0 ? roundTo(missingStocks.length / totalCount, 4) : 0;
+      scanState.passed_count = stagingRows.length;
+      scanState.status_text = `純本地 DB 計算 ${done}/${totalCount} (${pct}%) · 完整 ${completeCount} · 缺漏 ${missingStocks.length}`;
+      await yieldEventLoop();
     }
   }
 
-  // Rollback: Discard staging buffer and keep previous published cache untouched
   if (abortErr) {
     const durationMs = nowFn() - t0;
-    const missRatio = totalCount > 0 ? roundTo(missingIds.length / totalCount, 4) : 0;
-    if (!deps.readCache) {
+    const missRatio = totalCount > 0 ? roundTo(missingStocks.length / totalCount, 4) : 0;
+    const coverage: ScanCoverageSummary = {
+      total_targets: totalCount,
+      complete_count: completeCount,
+      evaluated_count: 0,
+      skipped_count: skippedCount,
+      missing_count: missingStocks.length,
+      coverage_pct: totalCount > 0 ? roundTo((completeCount / totalCount) * 100, 1) : 0,
+    };
+    if (shouldUpdateGlobal) {
+      latestScanEvaluatedRows = [];
       Object.assign(scanState, {
         is_scanning: false,
         aborted: true,
         abort_reason: abortErr.message,
         error_code: abortErr.code,
         error: abortErr.message,
-        missing_count: missingIds.length,
+        complete_count: completeCount,
+        missing_count: missingStocks.length,
         missing_ratio: missRatio,
-        backfilled_count: backfilledCount,
         skipped_count: skippedCount,
+        coverage_summary: coverage,
+        missing_stocks: missingStocks,
+        results: [],
         duration_ms: durationMs,
-        status_text: `中止並回滾：${abortErr.message}`,
+        status_text: `中止：${abortErr.message}`,
       });
     }
     return {
       market: SCAN_MARKET,
+      db_only: true,
       benchmark_date: benchCheck.iso,
-      cache_key: cacheKey,
-      cache_expires_at: null,
       total_scanned: totalCount,
       total_passed: 0,
+      complete_count: completeCount,
       evaluated_count: 0,
       skipped_count: skippedCount,
-      backfilled_count: backfilledCount,
-      missing_count: missingIds.length,
+      missing_count: missingStocks.length,
       missing_ratio: missRatio,
+      coverage_summary: coverage,
+      missing_stocks: missingStocks,
       cache_hit: false,
       data_version: dataVersion,
       duration_ms: durationMs,
@@ -1228,126 +870,81 @@ export async function executeStrictMarketScan(
     };
   }
 
-  // Atomic publish: sort staging rows and commit once all thresholds pass
   stagingRows.sort((a, b) => Number(b['最佳盈虧比'] ?? 0) - Number(a['最佳盈虧比'] ?? 0));
   const completedMs = nowFn();
-  const expiresAtMs = completedMs + ttlMs;
   const durationMs = completedMs - t0;
-  const missRatio = totalCount > 0 ? roundTo(missingIds.length / totalCount, 4) : 0;
-
-  const bucket: ScanCacheBucket = {
-    cache_key: cacheKey,
-    market: SCAN_MARKET,
-    benchmark_date: benchCheck.ymd,
-    benchmark_date_iso: benchCheck.iso,
-    data_version: dataVersion,
-    include_pb: includePb,
-    total_scanned: totalCount,
+  const computedAt = nowIso(completedMs);
+  const missRatio = totalCount > 0 ? roundTo(missingStocks.length / totalCount, 4) : 0;
+  const coverageSummary: ScanCoverageSummary = {
+    total_targets: totalCount,
+    complete_count: completeCount,
     evaluated_count: stagingRows.length,
     skipped_count: skippedCount,
-    backfilled_count: backfilledCount,
-    missing_count: missingIds.length,
-    missing_ratio: missRatio,
-    missing_ids: [...missingIds],
-    computed_at: nowIso(completedMs),
-    computed_at_ms: completedMs,
-    expires_at: nowIso(expiresAtMs),
-    expires_at_ms: expiresAtMs,
-    duration_ms: durationMs,
-    all_evaluated: stagingRows,
+    missing_count: missingStocks.length,
+    coverage_pct: totalCount > 0 ? roundTo((completeCount / totalCount) * 100, 1) : 0,
   };
 
   try {
-    writeCacheFn(bucket);
     setLastBenchFn(benchCheck.ymd);
-  } catch (err) {
-    const msg = `資料庫寫入快取失敗，已回滾：${(err as Error).message}`;
-    if (!deps.readCache) {
-      Object.assign(scanState, {
-        is_scanning: false,
-        aborted: true,
-        abort_reason: msg,
-        error_code: 'DB_FAILURE_LIMIT' as ScanErrorCode,
-        error: msg,
-        duration_ms: durationMs,
-        status_text: msg,
-      });
-    }
-    return {
-      market: SCAN_MARKET,
-      benchmark_date: benchCheck.iso,
-      cache_key: cacheKey,
-      cache_expires_at: null,
-      total_scanned: totalCount,
-      total_passed: 0,
-      evaluated_count: 0,
-      skipped_count: skippedCount,
-      backfilled_count: backfilledCount,
-      missing_count: missingIds.length,
-      missing_ratio: missRatio,
-      cache_hit: false,
-      data_version: dataVersion,
-      duration_ms: durationMs,
-      computed_at: bucket.computed_at,
-      aborted: true,
-      abort_reason: msg,
-      error_code: 'DB_FAILURE_LIMIT',
-      results: [],
-    };
+  } catch {
+    // non-fatal metadata write
   }
 
-  const filtered = filterAndSortScanResults(bucket.all_evaluated, {
+  const filtered = filterAndSortScanResults(stagingRows, {
     ...opts,
     rr_threshold: rrThreshold,
   });
 
-  if (!deps.readCache) {
+  if (shouldUpdateGlobal) {
+    latestScanEvaluatedRows = stagingRows;
     Object.assign(scanState, {
       is_scanning: false,
-      benchmark_date: bucket.benchmark_date_iso,
-      cache_key: bucket.cache_key,
-      cache_expires_at: bucket.expires_at,
+      db_only: true,
+      benchmark_date: benchCheck.iso,
       percent: 100.0,
-      total: bucket.total_scanned,
-      current: bucket.total_scanned,
+      total: totalCount,
+      current: totalCount,
       step: 4,
       passed_count: filtered.length,
-      total_scanned: bucket.total_scanned,
-      evaluated_count: bucket.evaluated_count,
-      skipped_count: bucket.skipped_count,
-      backfilled_count: bucket.backfilled_count,
-      missing_count: bucket.missing_count,
-      missing_ratio: bucket.missing_ratio,
+      total_scanned: totalCount,
+      complete_count: completeCount,
+      evaluated_count: stagingRows.length,
+      skipped_count: skippedCount,
+      missing_count: missingStocks.length,
+      missing_ratio: missRatio,
+      coverage_summary: coverageSummary,
+      missing_stocks: missingStocks,
       cache_hit: false,
-      data_version: bucket.data_version,
+      data_version: dataVersion,
       include_pb: includePb,
       duration_ms: durationMs,
       aborted: false,
       abort_reason: null,
       error_code: null,
       error: null,
-      status_text: `完成 · 基準日 ${bucket.benchmark_date_iso}`,
+      status_text: `完成（純本地 DB）· 基準日 ${benchCheck.iso} · 完整 ${completeCount}/${totalCount}`,
       results: filtered,
-      completed_at: bucket.computed_at,
+      completed_at: computedAt,
     });
   }
 
   return {
     market: SCAN_MARKET,
-    benchmark_date: bucket.benchmark_date_iso,
-    cache_key: bucket.cache_key,
-    cache_expires_at: bucket.expires_at,
-    total_scanned: bucket.total_scanned,
+    db_only: true,
+    benchmark_date: benchCheck.iso,
+    total_scanned: totalCount,
     total_passed: filtered.length,
-    evaluated_count: bucket.evaluated_count,
-    skipped_count: bucket.skipped_count,
-    backfilled_count: bucket.backfilled_count,
-    missing_count: bucket.missing_count,
-    missing_ratio: bucket.missing_ratio,
+    complete_count: completeCount,
+    evaluated_count: stagingRows.length,
+    skipped_count: skippedCount,
+    missing_count: missingStocks.length,
+    missing_ratio: missRatio,
+    coverage_summary: coverageSummary,
+    missing_stocks: missingStocks,
     cache_hit: false,
-    data_version: bucket.data_version,
+    data_version: dataVersion,
     duration_ms: durationMs,
-    computed_at: bucket.computed_at,
+    computed_at: computedAt,
     aborted: false,
     abort_reason: null,
     error_code: null,
@@ -1366,7 +963,7 @@ export async function runFullMarketScan(
     const res = await existingFlight;
     if (res.aborted) return res;
     const filtered = filterAndSortScanResults(
-      (lastPublishedByMode.get(flightKey)?.all_evaluated ?? res.results),
+      latestScanEvaluatedRows.length > 0 ? latestScanEvaluatedRows : res.results,
       opts
     );
     return { ...res, total_passed: filtered.length, results: filtered };

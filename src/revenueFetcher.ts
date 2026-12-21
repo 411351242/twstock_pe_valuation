@@ -1,4 +1,8 @@
-import { fetchWithRetry } from './httpClient.js';
+import {
+  fetchWithRetry,
+  isFinMindBlocked,
+  tripFinMindCircuitBreaker,
+} from './httpClient.js';
 import { MonthlyRevenueRow, store } from './store.js';
 
 export interface FinMindMonthlyRevenueRecord {
@@ -9,16 +13,15 @@ export interface FinMindMonthlyRevenueRecord {
   revenue_year?: number | string;
 }
 
-const HISTORY_COOLDOWN_MS = 6 * 60 * 60 * 1000;
-const lastFetchAttemptMs = new Map<string, number>();
 const inFlightHistoryFetch = new Map<string, Promise<MonthlyRevenueRow[]>>();
+let inFlightMopsRevenueFallback: Promise<void> | null = null;
 
 /**
  * 檢查月營收序列是否已包含連續至少 targetCount 個最近月份
  */
 export function hasConsecutiveRecentMonths(
   rows: MonthlyRevenueRow[],
-  targetCount = 12
+  targetCount = 24
 ): boolean {
   if (rows.length < targetCount) return false;
   const sorted = [...rows].sort((a, b) => (b.year !== a.year ? b.year - a.year : b.month - a.month));
@@ -135,28 +138,37 @@ export function normalizeFinMindMonthlyRevenues(
     .slice(0, 36);
 }
 
+async function runMopsBatchRevenueFallback(months = 36): Promise<void> {
+  if (inFlightMopsRevenueFallback) return inFlightMopsRevenueFallback;
+  inFlightMopsRevenueFallback = (async () => {
+    try {
+      const { syncBatchMopsMonthlyRevenues } = await import('./mopsBatchFetcher.js');
+      await syncBatchMopsMonthlyRevenues({ months });
+    } catch (err) {
+      console.warn('[RevenueHistory] MOPS t21sc03 fallback failed:', (err as Error).message);
+    } finally {
+      inFlightMopsRevenueFallback = null;
+    }
+  })();
+  return inFlightMopsRevenueFallback;
+}
+
 /**
- * 確保個股至少具備近 12 個月真實連續月營收資料：
- * 若記憶體 / SQLite 尚缺連續 12 個月（例如 TWSE OpenAPI 僅提供最新單月快照），
- * 則從 FinMind TaiwanStockMonthRevenue 補齊近 30+ 個月歷史營收並寫入 SQLite 快取。
+ * 確保個股具備至少近 targetMonths 個月真實連續月營收資料：
+ * 若 FinMind 正常可用，向 FinMind 查詢近 36 個月；若 FinMind 遭遇 403/429 封鎖或無回傳，
+ * 在非批次單檔查詢模式下自動切換為 MOPS 官方 t21sc03 月營收彙總批次補齊（一次覆蓋全市場並持久化）。
  */
 export async function ensureMonthlyRevenueHistory(
   stockId: string,
-  forceRefresh = false
+  forceRefresh = false,
+  targetMonths = 24,
+  opts: { allowMopsBatchFallback?: boolean } = {}
 ): Promise<MonthlyRevenueRow[]> {
   const sid = stockId.trim();
   const existing = store.monthlyRevenues.get(sid) ?? [];
+  const allowFallback = opts.allowMopsBatchFallback !== false;
 
-  if (!forceRefresh && hasConsecutiveRecentMonths(existing, 12)) {
-    return existing;
-  }
-
-  const now = Date.now();
-  const lastTry = lastFetchAttemptMs.get(sid) ?? 0;
-  if (!forceRefresh && now - lastTry < HISTORY_COOLDOWN_MS && existing.length >= 12) {
-    return existing;
-  }
-  if (!forceRefresh && lastTry > 0 && now - lastTry < 5 * 60 * 1000) {
+  if (!forceRefresh && hasConsecutiveRecentMonths(existing, targetMonths)) {
     return existing;
   }
 
@@ -164,44 +176,55 @@ export async function ensureMonthlyRevenueHistory(
   if (inflight) return inflight;
 
   const task = (async (): Promise<MonthlyRevenueRow[]> => {
-    lastFetchAttemptMs.set(sid, Date.now());
     try {
-      const startYear = new Date().getFullYear() - 3;
-      const startDate = `${startYear}-01-01`;
-      const url = `https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockMonthRevenue&data_id=${encodeURIComponent(
-        sid
-      )}&start_date=${startDate}`;
+      if (!isFinMindBlocked()) {
+        const startYear = new Date().getFullYear() - 4;
+        const startDate = `${startYear}-01-01`;
+        const url = `https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockMonthRevenue&data_id=${encodeURIComponent(
+          sid
+        )}&start_date=${startDate}`;
 
-      const resp = await fetchWithRetry(
-        url,
-        { headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0' } },
-        { timeoutMs: 8000, retries: 1, baseDelayMs: 300 }
-      );
-      if (!resp.ok) return existing;
-      const json = (await resp.json()) as {
-        msg?: string;
-        status?: number;
-        data?: FinMindMonthlyRevenueRecord[];
-      };
-      if (!Array.isArray(json?.data) || json.data.length === 0) {
-        return existing;
-      }
-
-      const comp = store.companies.get(sid);
-      const cname = comp?.short_name || comp?.company_name || existing[0]?.company_name || '';
-      const merged = normalizeFinMindMonthlyRevenues(sid, cname, json.data, existing);
-      if (merged.length > existing.length) {
-        store.monthlyRevenues.set(sid, merged);
-        try {
-          store.db.upsertMonthlyRevenues(merged);
-        } catch (dbErr) {
-          console.warn(`[RevenueHistory] Failed to persist ${sid} to SQLite:`, (dbErr as Error).message);
+        const resp = await fetchWithRetry(
+          url,
+          { headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0' } },
+          { timeoutMs: 10000, retries: 1, baseDelayMs: 300, hostKey: 'api.finmindtrade.com' }
+        );
+        if (resp.status === 403 || resp.status === 429) {
+          tripFinMindCircuitBreaker(20 * 60 * 1000, `HTTP ${resp.status}`);
+        } else if (resp.ok) {
+          const json = (await resp.json()) as {
+            msg?: string;
+            status?: number;
+            data?: FinMindMonthlyRevenueRecord[];
+          };
+          if (json?.status === 403 || json?.status === 429) {
+            tripFinMindCircuitBreaker(20 * 60 * 1000, json.msg || `status ${json.status}`);
+          } else if (Array.isArray(json?.data) && json.data.length > 0) {
+            const comp = store.companies.get(sid);
+            const cname = comp?.short_name || comp?.company_name || existing[0]?.company_name || '';
+            const merged = normalizeFinMindMonthlyRevenues(sid, cname, json.data, existing);
+            if (merged.length > existing.length || forceRefresh) {
+              store.monthlyRevenues.set(sid, merged);
+              store.db.upsertMonthlyRevenues(merged);
+              store.bumpBenchmarkVersion();
+            }
+            return merged;
+          }
         }
-        store.bumpBenchmarkVersion();
       }
-      return merged;
+
+      if (allowFallback) {
+        await runMopsBatchRevenueFallback(Math.max(36, targetMonths + 6));
+        return store.monthlyRevenues.get(sid) ?? existing;
+      }
+
+      return existing;
     } catch (err) {
-      console.warn(`[RevenueHistory] FinMind fetch failed for ${sid}:`, (err as Error).message);
+      console.warn(`[RevenueHistory] fetch failed for ${sid}:`, (err as Error).message);
+      if (allowFallback) {
+        await runMopsBatchRevenueFallback(Math.max(36, targetMonths + 6));
+        return store.monthlyRevenues.get(sid) ?? existing;
+      }
       return existing;
     } finally {
       inFlightHistoryFetch.delete(sid);

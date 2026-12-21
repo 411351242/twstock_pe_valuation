@@ -23,8 +23,15 @@ async function loadShareholdingData(forceRefresh = false) {
     showAlert('唯讀發布模式不提供即時集保籌碼查詢', 'warning');
     return;
   }
-  const stockId = document.getElementById('input-stock-id').value.trim();
-  if (!stockId) return;
+  const stockId = (document.getElementById('input-stock-id')?.value || '').trim();
+  const shEmpty = document.getElementById('sh-empty-state');
+  const shContent = document.getElementById('sh-content-area');
+  if (!stockId) {
+    currentShareholdingData = null;
+    if (shEmpty) shEmpty.classList.remove('hidden');
+    if (shContent) shContent.classList.add('hidden');
+    return;
+  }
 
   const refreshBtn = document.getElementById('btn-sh-refresh');
   if (refreshBtn) refreshBtn.textContent = '更新中...';
@@ -50,6 +57,10 @@ async function loadShareholdingData(forceRefresh = false) {
 
 function renderShareholdingUI(d) {
   currentShareholdingData = d;
+  const shEmpty = document.getElementById('sh-empty-state');
+  const shContent = document.getElementById('sh-content-area');
+  if (shEmpty) shEmpty.classList.add('hidden');
+  if (shContent) shContent.classList.remove('hidden');
   const stockId = document.getElementById('input-stock-id').value.trim();
   const companyName = d.company_name || '';
   document.getElementById('sh-stock-name').textContent = `${stockId} ${companyName} 集保籌碼`;

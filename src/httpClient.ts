@@ -22,7 +22,7 @@ export interface HostTelemetry {
 const DEFAULT_HOST_PROFILES: Record<string, HostLimiterConfig> = {
   'mopsov.twse.com.tw': { maxConcurrent: 3, minSpacingMs: 100 },
   'openapi.twse.com.tw': { maxConcurrent: 3, minSpacingMs: 80 },
-  'www.twse.com.tw': { maxConcurrent: 2, minSpacingMs: 120 },
+  'www.twse.com.tw': { maxConcurrent: 2, minSpacingMs: 260 },
   'openapi.tdcc.com.tw': { maxConcurrent: 1, minSpacingMs: 250 },
   'twsthr.info': { maxConcurrent: 1, minSpacingMs: 500 },
 };
@@ -221,3 +221,29 @@ export async function fetchWithRetry(
 
   throw lastError ?? new Error(`Request failed after retries: ${url}`);
 }
+
+let finmindBlockedUntilMs = 0;
+
+export function isFinMindBlocked(nowMs = Date.now()): boolean {
+  return finmindBlockedUntilMs > nowMs;
+}
+
+export function tripFinMindCircuitBreaker(
+  cooldownMs = 20 * 60 * 1000,
+  reason = 'FinMind rate-limited or IP banned'
+): void {
+  const target = Date.now() + Math.max(10_000, cooldownMs);
+  if (target > finmindBlockedUntilMs) {
+    finmindBlockedUntilMs = target;
+    console.warn(
+      `[FinMind] Circuit breaker tripped (${reason}); cooling down for ${Math.round(
+        cooldownMs / 60000
+      )} min`
+    );
+  }
+}
+
+export function resetFinMindCircuitBreaker(): void {
+  finmindBlockedUntilMs = 0;
+}
+

@@ -36,7 +36,6 @@ function buildCheckMergedPanelHtml(cardId, chartData, fullData) {
   const s2 = spec?.section2_thresholds;
   const s3 = spec?.section3_characteristics;
   const s4 = spec?.section4_industry_comparison;
-  const s5 = spec?.section5_exit_rules;
 
   if (cardId === 1) {
     if (!s3) return '';
@@ -525,13 +524,7 @@ function buildCheckMergedPanelHtml(cardId, chartData, fullData) {
           </div>
         </div>
 
-        <div class="cm-collapse-bar ccc-collapse-bar">
-          <button type="button" class="cm-collapse-btn" aria-expanded="false" aria-controls="chk7-ccc-note-body" onclick="toggleCheckCollapse(this, 'chk7-ccc-note-body', '收合對照說明', '展開同業對照說明')">
-            <span class="cm-collapse-arrow" aria-hidden="true">▾</span>
-            <span class="cm-collapse-label">展開同業對照說明</span>
-          </button>
-        </div>
-        <div class="ccc-footnote hidden" id="chk7-ccc-note-body">
+        <div class="ccc-footnote" id="chk7-ccc-note-body">
           <span>本區呈現雙軌比例時間軸與歷史趨勢；同業位階分布與週轉率、存貨營收比位於上方「同業基準對照」</span>
           ${showReconcileNote ? `<span>· 產業平均軌依平均 DPO/DIO/DSO 幾何閉合（原平均 CCC ${rawPeerCccMean.toFixed(1)} 天）</span>` : ''}
         </div>
@@ -550,67 +543,20 @@ function buildCheckMergedPanelHtml(cardId, chartData, fullData) {
   return '';
 }
 
-function buildExitDecisionCardHtml(fullData) {
-  const s5 = fullData?.spec_evaluation?.section5_exit_rules;
-  if (!s5) return '';
-
-  const rules = Array.isArray(s5.rules) ? s5.rules : [];
-  const activeRules = rules.filter(r => r.id === 'drawdown_20' || r.id === 'upside_under_5');
-  const drawdownRule = activeRules.find(r => r.id === 'drawdown_20');
-  const upsideRule = activeRules.find(r => r.id === 'upside_under_5');
-  const isDrawdownTriggered = Boolean(drawdownRule?.triggered);
-  const isUpsideTriggered = Boolean(upsideRule?.triggered);
-  const triggeredCount = (isDrawdownTriggered ? 1 : 0) + (isUpsideTriggered ? 1 : 0);
-  const act = isDrawdownTriggered ? '停損' : isUpsideTriggered ? '賣出' : '續抱觀察';
-  const actCls = act === '停損' ? 'stoploss' : act === '賣出' ? 'sell' : 'hold';
-  const cardStateCls = triggeredCount > 0 ? 'fail' : 'pass';
-
-  return `
-    <div class="check-card check-card-wide ${cardStateCls}">
-      <div class="check-card-top">
-        <div class="check-header">
-          <div class="check-title">
-            <span>10. 出場決策建議</span>
-          </div>
-          <span class="cm-exit-badge ${actCls}">${escapeHtml(act)}</span>
-        </div>
-        <div class="check-sub-banner">
-          <div class="check-sub-rule">量化出場條件（${triggeredCount}/2 項觸發）</div>
-          <div class="check-sub-val">大股東出貨僅作人工注意提示，不串聯籌碼依賴</div>
-        </div>
-      </div>
-      <div class="check-merged-panel check-exit-panel-standalone">
-        <div class="cm-list cm-list-horizontal">
-          ${activeRules.map(r => {
-            const cls = r.status === 'triggered_stoploss' ? 'stoploss' : r.status === 'triggered_sell' ? 'fail' : r.status === 'safe' ? 'pass' : 'na';
-            const tag = r.triggered ? r.recommended_action : (r.status === 'safe' ? '正常' : '資訊');
-            return `
-              <div class="cm-list-row" title="${escapeHtml(r.detail || '')}">
-                <span class="cm-row-lbl">${escapeHtml(r.title)}</span>
-                <span class="cm-row-right">
-                  <span class="cm-row-num">${escapeHtml(r.current_value_label)}</span>
-                  <span class="cm-chip ${cls}">${escapeHtml(tag)}</span>
-                </span>
-              </div>
-            `;
-          }).join('')}
-          <div class="cm-list-row cm-list-row-link" role="button" tabindex="0" onclick="switchTab('shareholding'); window.scrollTo({ top: 0, behavior: 'smooth' });" onkeydown="if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); switchTab('shareholding'); window.scrollTo({ top: 0, behavior: 'smooth' }); }">
-            <span class="cm-row-lbl">大股東出貨</span>
-            <span class="cm-row-right">
-              <span class="cm-chip notice">注意</span>
-              <span class="cm-row-arrow" aria-hidden="true">›</span>
-            </span>
-          </div>
-        </div>
-      </div>
-    </div>
-  `;
-}
+const CHECKLIST_LAYOUT_ORDER = [8, 9, 5, 3, 6, 1, 4, 2, 7];
+const CHECKLIST_SPLIT_IDS = new Set([4, 2, 7]);
 
 function renderChecklist(items, fullData) {
   const area = document.getElementById('checklist-grid-area');
   if (!area) return;
-  if (!items || !items.length) { area.innerHTML = '<div style="text-align:center; padding:20px; color:var(--text-muted); grid-column:1/-1;">無財務診斷資料</div>'; return; }
+  if (!items || !items.length) {
+    Object.keys(checkChartInstances).forEach(k => {
+      try { checkChartInstances[k].destroy(); } catch (e) {}
+    });
+    checkChartInstances = {};
+    area.innerHTML = '<div style="text-align:center; padding:20px; color:var(--text-muted);" class="empty-span">無財務診斷資料</div>';
+    return;
+  }
 
   // 銷毀既有的 mini charts
   Object.keys(checkChartInstances).forEach(k => {
@@ -618,9 +564,16 @@ function renderChecklist(items, fullData) {
   });
   checkChartInstances = {};
 
-  area.innerHTML = items.map(c => {
+  const orderedItems = [...items].sort((a, b) => {
+    const ia = CHECKLIST_LAYOUT_ORDER.indexOf(a.id);
+    const ib = CHECKLIST_LAYOUT_ORDER.indexOf(b.id);
+    return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+  });
+
+  area.innerHTML = orderedItems.map((c, idx) => {
     const d = c.chart_data || {};
     let innerVisualHtml = '';
+    let isPanelBox = false;
 
     if (c.id === 1) {
       const dist = d.distribution;
@@ -638,6 +591,7 @@ function renderChecklist(items, fullData) {
           </div>
         `;
       } else {
+        isPanelBox = true;
         const capVal = Number(d.company_cap || 0);
         const capMax = Math.max(400, Math.ceil(capVal * 1.15 / 100) * 100);
         const threshPct = Math.max(4, Math.min(96, (Number(d.threshold || 200) / capMax) * 100));
@@ -661,6 +615,7 @@ function renderChecklist(items, fullData) {
         `;
       }
     } else if (c.id === 5) {
+      isPanelBox = true;
       const curCat = d.current_category || '甲類';
       innerVisualHtml = `
         <div style="height:100%; display:flex; flex-direction:column; justify-content:space-between;">
@@ -688,6 +643,7 @@ function renderChecklist(items, fullData) {
         </div>
       `;
     } else if (c.id === 8) {
+      isPanelBox = true;
       const opinionRaw = String(d.auditor_opinion || '無保留意見').trim();
       const hasSevere = opinionRaw.includes('否定') || opinionRaw.includes('無法表示');
       const hasQualified = opinionRaw.includes('保留') && !opinionRaw.includes('無保留');
@@ -729,6 +685,7 @@ function renderChecklist(items, fullData) {
         </div>
       `;
     } else if (c.id === 9) {
+      isPanelBox = true;
       const upRaw = Number(d.upside_pct ?? 0);
       const downRaw = Number(d.downside_pct ?? 0);
       const fmtMag = (v) => (Math.abs(v) > 0 && Math.abs(v) < 0.1 ? Math.abs(v).toFixed(2) : Math.abs(v).toFixed(1));
@@ -807,13 +764,30 @@ function renderChecklist(items, fullData) {
     }
 
     const mergedPanelHtml = buildCheckMergedPanelHtml(c.id, d, fullData);
+    const isSplitCard = CHECKLIST_SPLIT_IDS.has(c.id) && Boolean(mergedPanelHtml);
+
+    const bodyHtml = isSplitCard
+      ? `
+        <div class="check-split-body">
+          <div class="check-chart-box${isPanelBox ? ' is-panel-box' : ''}">
+            ${innerVisualHtml}
+          </div>
+          ${mergedPanelHtml}
+        </div>
+      `
+      : `
+        <div class="check-chart-box${isPanelBox ? ' is-panel-box' : ''}">
+          ${innerVisualHtml}
+        </div>
+        ${mergedPanelHtml}
+      `;
 
     return `
-      <div class="check-card ${c.passed ? 'pass' : 'fail'}">
+      <div class="check-card ${c.passed ? 'pass' : 'fail'}${isSplitCard ? ' is-split-card' : ''}" data-check-id="${c.id}">
         <div class="check-card-top">
           <div class="check-header">
             <div class="check-title">
-              <span>${c.id}. ${escapeHtml(c.title)}</span>
+              <span>${idx + 1}. ${escapeHtml(c.title)}</span>
             </div>
             <span class="check-badge-pill ${c.passed ? 'pass' : 'fail'}">
               ${c.passed ? '符合' : '注意'}
@@ -824,16 +798,13 @@ function renderChecklist(items, fullData) {
             <div class="check-sub-val">${escapeHtml(c.detail)}</div>
           </div>
         </div>
-        <div class="check-chart-box">
-          ${innerVisualHtml}
-        </div>
-        ${mergedPanelHtml}
+        ${bodyHtml}
       </div>
     `;
-  }).join('') + buildExitDecisionCardHtml(fullData);
+  }).join('');
 
   // 繪製 Chart.js 畫布圖表 (項次 1, 2, 3, 4, 6, 7；5, 8, 9 使用專屬面板元件)
-  items.forEach(c => {
+  orderedItems.forEach(c => {
     if ([5, 8, 9].includes(c.id)) return;
     const canvas = document.getElementById(`check-chart-${c.id}`);
     if (!canvas) return;
@@ -1218,13 +1189,19 @@ function renderMopsStatementsTable(tab) {
   const fmtNum = (v, scale = 1e5, dp = 2) => (v == null || isNaN(v)) ? '—' : (Number(v) / scale).toFixed(dp);
   const fmtRaw = (v, dp = 2) => (v == null || isNaN(v)) ? '—' : Number(v).toFixed(dp);
 
+  const hasIxbrl = data.some(r => r.data_source === 'mops_ixbrl');
   const sourceNoticeHtml = hasEstimated
     ? `<div style="margin-bottom:12px; padding:10px 14px; border-radius:8px; background:rgba(249,115,22,0.1); border:1px solid rgba(249,115,22,0.3); color:var(--orange-lite); font-size:12.5px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
          <span>部分欄位為 TWSE 財報推估值</span>
          <button type="button" class="btn-primary btn-compact" onclick="syncMopsAndReloadModal()">同步 MOPS 季報</button>
        </div>`
-    : `<div style="margin-bottom:12px; padding:8px 12px; border-radius:8px; background:rgba(34,197,94,0.1); border:1px solid rgba(34,197,94,0.28); color:var(--emerald); font-size:12px;">
+    : hasIxbrl
+    ? `<div style="margin-bottom:12px; padding:8px 12px; border-radius:8px; background:rgba(34,197,94,0.1); border:1px solid rgba(34,197,94,0.28); color:var(--emerald); font-size:12px;">
          資料來源：MOPS iXBRL 季報
+       </div>`
+    : `<div style="margin-bottom:12px; padding:8px 12px; border-radius:8px; background:rgba(34,197,94,0.1); border:1px solid rgba(34,197,94,0.28); color:var(--emerald); font-size:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+         <span>資料來源：MOPS 官方彙總季報（欲查看研發費用／應收存貨等細項可升級 iXBRL）</span>
+         <button type="button" class="btn-secondary btn-compact" onclick="syncMopsAndReloadModal()">升級 iXBRL 明細</button>
        </div>`;
 
   let html = '';

@@ -1,13 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  SCAN_CACHE_TTL_MS,
-  buildScanCacheKey,
   executeStrictMarketScan,
   filterAndSortScanResults,
   formatScanResultsCsv,
   validateBenchmarkDate,
-  type ScanCacheBucket,
 } from '../src/scanner.js';
 import { HostRateLimiter } from '../src/httpClient.js';
 import {
@@ -24,7 +21,17 @@ import {
   parseStockDayAllCsv,
   store,
 } from '../src/store.js';
-import { getExpectedLatestMopsQuarter, hasFreshLatestMopsQuarter } from '../src/mopsFetcher.js';
+import {
+  evaluateStockMopsNeed,
+  getExpectedLatestMopsQuarter,
+  hasFreshLatestMopsQuarter,
+} from '../src/mopsFetcher.js';
+import {
+  classifyCompanyFilingProfile,
+  getFilingSeasonStatus,
+  getQuarterFilingSchedule,
+  isLeapYear,
+} from '../src/mopsCalendar.js';
 import { buildMopsSyncQueue } from '../src/mopsSync.js';
 
 const SAMPLE_SCAN_ROWS: Record<string, unknown>[] = [
@@ -285,6 +292,7 @@ test('getExpectedLatestMopsQuarter, hasFreshLatestMopsQuarter, and buildMopsSync
     {
       watchlistIds: new Set(['2454', '2317']),
       mopsReportsByStock: reportsMap,
+      targetQuarters: 4,
       now: dec15,
     }
   );
@@ -340,167 +348,109 @@ function makeTargets(count: number) {
   }));
 }
 
-test('buildScanCacheKey and validateBenchmarkDate enforce composite keys and reject invalid/future/regressed dates', () => {
-  assert.equal(buildScanCacheKey('twse', 2, '20261218', false), 'TWSE:v2:20261218:PE');
-  assert.equal(buildScanCacheKey('TWSE', 2, '20261218', true), 'TWSE:v2:20261218:ALL');
-
+test('validateBenchmarkDate rejects invalid, future, empty, and regressed dates', () => {
   const now = Date.parse('2026-12-18T12:00:00Z');
   assert.equal(validateBenchmarkDate('20261218', '20261217', now).valid, true);
   assert.equal(validateBenchmarkDate('20261218', '20261218', now).valid, true);
   assert.equal(validateBenchmarkDate('', null, now).valid, false);
-  assert.equal(validateBenchmarkDate('20260230', null, now).valid, false); // invalid calendar date
-  assert.equal(validateBenchmarkDate('20261225', null, now).valid, false); // future
-  assert.equal(validateBenchmarkDate('20261217', '20261218', now).valid, false); // regressed
+  assert.equal(validateBenchmarkDate('20260230', null, now).valid, false);
+  assert.equal(validateBenchmarkDate('20261225', null, now).valid, false);
+  assert.equal(validateBenchmarkDate('20261217', '20261218', now).valid, false);
 });
 
-test('executeStrictMarketScan supports 24h TTL cache hit, cross-date invalidation, and incremental missing-only backfill', async () => {
-  const mem = new Map<string, ScanCacheBucket>();
-  let curNow = Date.parse('2026-12-18T10:00:00Z');
-  let curBench = '20261218';
-  const completeSet = new Set(['1000', '1001']);
-  const backfilled: string[] = [];
-  const evaluated: string[] = [];
-  const writes: ScanCacheBucket[] = [];
-  const targets = makeTargets(2);
+test('executeStrictMarketScan reads only local DB (zero external fetches) and lists missing stocks cleanly', async () => {
+  const originalFetch = globalThis.fetch;
+  let fetchCalled = false;
+  globalThis.fetch = (async () => {
+    fetchCalled = true;
+    throw new Error('Market scan must NEVER trigger external HTTP fetch');
+  }) as typeof fetch;
 
-  const deps = {
-    getTargets: () => targets,
-    getBenchmarkDate: () => curBench,
-    getPrevBenchmarkDate: () => null,
-    setLastBenchmarkDate: () => {},
-    isStockComplete: (sid: string) => completeSet.has(sid),
-    backfillStock: async (sid: string) => {
-      backfilled.push(sid);
-      completeSet.add(sid);
-    },
-    evaluateStock: (p: { stock_id: string }) => {
-      evaluated.push(p.stock_id);
-      return makeMockEvalResult(p.stock_id, 2.5);
-    },
-    readCache: (key: string) => {
-      const b = mem.get(key);
-      if (!b) return null;
-      if (b.benchmark_date !== curBench) return null;
-      if (curNow > b.expires_at_ms) return null;
-      return b;
-    },
-    writeCache: (b: ScanCacheBucket) => {
-      mem.set(b.cache_key, b);
-      writes.push(b);
-    },
-    nowMs: () => curNow,
-    sleepMs: async () => {},
-    ttlMs: SCAN_CACHE_TTL_MS,
-  };
+  try {
+    const targets = makeTargets(5);
+    const missingMap = new Map<string, string[]>([
+      ['1003', ['最新收盤價 (daily_bwibbu)', '近14季財報 (4/14)']],
+      ['1004', ['近24個月營收 (6/24)']],
+    ]);
 
-  // 1) Initial full run publishes cache
-  const run1 = await executeStrictMarketScan({ include_pb: false, rr_threshold: 1.5 }, deps);
-  assert.equal(run1.aborted, false);
-  assert.equal(run1.cache_hit, false);
-  assert.equal(run1.total_scanned, 2);
-  assert.equal(evaluated.length, 2);
-  assert.equal(writes.length, 1);
+    const res = await executeStrictMarketScan(
+      { include_pb: false, rr_threshold: 1.5 },
+      {
+        getTargets: () => targets,
+        getBenchmarkDate: () => '20261218',
+        getPrevBenchmarkDate: () => null,
+        setLastBenchmarkDate: () => {},
+        checkCompleteness: (sid: string) => {
+          const miss = missingMap.get(sid);
+          return miss ? { complete: false, missing_fields: miss } : { complete: true, missing_fields: [] };
+        },
+        evaluateStock: ({ stock_id }) => {
+          if (stock_id === '1002') return { status: '跳過', reason: '非適用產業' };
+          return makeMockEvalResult(stock_id, stock_id === '1000' ? 3.2 : 2.1);
+        },
+        nowMs: () => Date.parse('2026-12-18T10:00:00Z'),
+      }
+    );
 
-  // 2) Within 24h same benchmark date -> instant cache hit, zero recomputation
-  evaluated.length = 0;
-  curNow += 23 * 60 * 60 * 1000;
-  const run2 = await executeStrictMarketScan({ include_pb: false, rr_threshold: 1.5 }, deps);
-  assert.equal(run2.cache_hit, true);
-  assert.equal(evaluated.length, 0);
-
-  // 3) Beyond 24h TTL -> cache invalidated, full recompute
-  curNow += 2 * 60 * 60 * 1000;
-  const run3 = await executeStrictMarketScan({ include_pb: false, rr_threshold: 1.5 }, deps);
-  assert.equal(run3.cache_hit, false);
-  assert.equal(evaluated.length, 2);
-
-  // 4) Same-day cache with 1 missing target -> ONLY missing target is backfilled & recomputed
-  const key = buildScanCacheKey('TWSE', 2, '20261218', false);
-  const existing = mem.get(key)!;
-  mem.set(key, {
-    ...existing,
-    missing_count: 1,
-    missing_ids: ['1001'],
-    all_evaluated: existing.all_evaluated.filter((r) => r.stock_id === '1000'),
-  });
-  completeSet.delete('1001');
-  backfilled.length = 0;
-  evaluated.length = 0;
-  const run4 = await executeStrictMarketScan({ include_pb: false, rr_threshold: 1.5 }, deps);
-  assert.equal(run4.aborted, false);
-  assert.deepEqual(backfilled, ['1001']);
-  assert.deepEqual(evaluated, ['1001']);
-  assert.equal(run4.total_scanned, 2);
+    assert.equal(fetchCalled, false);
+    assert.equal(res.aborted, false);
+    assert.equal(res.db_only, true);
+    assert.equal(res.cache_hit, false);
+    assert.equal(res.total_scanned, 5);
+    assert.equal(res.complete_count, 3);
+    assert.equal(res.evaluated_count, 2);
+    assert.equal(res.skipped_count, 1);
+    assert.equal(res.missing_count, 2);
+    assert.equal(res.coverage_summary.coverage_pct, 60);
+    assert.deepEqual(
+      res.results.map((r) => r.stock_id),
+      ['1000', '1001']
+    );
+    assert.deepEqual(res.missing_stocks, [
+      {
+        stock_id: '1003',
+        company_name: '測試3',
+        industry: '半導體業',
+        industry_code: '24',
+        missing_fields: ['最新收盤價 (daily_bwibbu)', '近14季財報 (4/14)'],
+      },
+      {
+        stock_id: '1004',
+        company_name: '測試4',
+        industry: '半導體業',
+        industry_code: '24',
+        missing_fields: ['近24個月營收 (6/24)'],
+      },
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
-test('executeStrictMarketScan retries with backoff up to 3 attempts and aborts/rolls back on missing threshold, DB failure limit, and timeout', async () => {
-  const attempts = new Map<string, number>();
-  const sleeps: number[] = [];
-  let writeCalls = 0;
-
-  // Case A: Recovers on attempt 3
-  const recovered = await executeStrictMarketScan(
-    { rr_threshold: 1.0 },
-    {
-      getTargets: () => makeTargets(1),
-      getBenchmarkDate: () => '20261218',
-      getPrevBenchmarkDate: () => null,
-      setLastBenchmarkDate: () => {},
-      isStockComplete: () => true,
-      evaluateStock: ({ stock_id }) => {
-        const n = (attempts.get(stock_id) ?? 0) + 1;
-        attempts.set(stock_id, n);
-        if (n < 3) throw new Error('transient network error');
-        return makeMockEvalResult(stock_id, 2.0);
-      },
-      readCache: () => null,
-      writeCache: () => {
-        writeCalls += 1;
-      },
-      nowMs: () => Date.parse('2026-12-18T10:00:00Z'),
-      sleepMs: async (ms) => {
-        sleeps.push(ms);
-      },
-      retryBaseMs: 100,
-    }
-  );
-  assert.equal(recovered.aborted, false);
-  assert.equal(attempts.get('1000'), 3);
-  assert.equal(sleeps.length, 2);
-  assert.ok(sleeps[1] >= sleeps[0], 'Backoff delay should grow exponentially');
-  assert.equal(writeCalls, 1);
-
-  // Case B: Missing ratio > 5% -> aborts & does NOT publish cache
-  writeCalls = 0;
-  const missAbort = await executeStrictMarketScan(
+test('executeStrictMarketScan completes partial DB sets and aborts cleanly on DB failure limit or batch timeout', async () => {
+  // Case A: Partial DB completion succeeds cleanly without aborting
+  const partialRes = await executeStrictMarketScan(
     { rr_threshold: 1.0 },
     {
       getTargets: () => makeTargets(10),
       getBenchmarkDate: () => '20261218',
       getPrevBenchmarkDate: () => null,
       setLastBenchmarkDate: () => {},
-      isStockComplete: () => true,
-      evaluateStock: ({ stock_id }) => {
-        if (stock_id === '1000') throw new Error('missing financials');
-        return makeMockEvalResult(stock_id, 2.0);
-      },
-      readCache: () => null,
-      writeCache: () => {
-        writeCalls += 1;
-      },
+      checkCompleteness: (sid) =>
+        sid === '1000'
+          ? { complete: true, missing_fields: [] }
+          : { complete: false, missing_fields: ['近14季財報 (0/14)'] },
+      evaluateStock: ({ stock_id }) => makeMockEvalResult(stock_id, 2.5),
       nowMs: () => Date.parse('2026-12-18T10:00:00Z'),
-      sleepMs: async () => {},
-      abortMissingCount: 50,
-      abortMissingRatio: 0.05,
-      backfillConcurrency: 1,
     }
   );
-  assert.equal(missAbort.aborted, true);
-  assert.equal(missAbort.error_code, 'MISSING_THRESHOLD_EXCEEDED');
-  assert.equal(writeCalls, 0, 'Must never publish degraded cache after abort');
+  assert.equal(partialRes.aborted, false);
+  assert.equal(partialRes.complete_count, 1);
+  assert.equal(partialRes.evaluated_count, 1);
+  assert.equal(partialRes.missing_count, 9);
+  assert.equal(partialRes.missing_stocks.length, 9);
 
-  // Case C: Consecutive DB failures >= limit -> aborts & rolls back
-  writeCalls = 0;
+  // Case B: Consecutive DB failures >= limit -> aborts cleanly
   const dbAbort = await executeStrictMarketScan(
     { rr_threshold: 1.0 },
     {
@@ -508,29 +458,19 @@ test('executeStrictMarketScan retries with backoff up to 3 attempts and aborts/r
       getBenchmarkDate: () => '20261218',
       getPrevBenchmarkDate: () => null,
       setLastBenchmarkDate: () => {},
-      isStockComplete: () => true,
+      checkCompleteness: () => ({ complete: true, missing_fields: [] }),
       evaluateStock: () => {
         throw new Error('SQLITE_BUSY: database is locked');
       },
-      readCache: () => null,
-      writeCache: () => {
-        writeCalls += 1;
-      },
       nowMs: () => Date.parse('2026-12-18T10:00:00Z'),
-      sleepMs: async () => {},
       dbConsecutiveFailLimit: 5,
-      abortMissingCount: 100,
-      abortMissingRatio: 1.0,
-      backfillConcurrency: 1,
     }
   );
   assert.equal(dbAbort.aborted, true);
   assert.equal(dbAbort.error_code, 'DB_FAILURE_LIMIT');
-  assert.equal(writeCalls, 0);
 
-  // Case D: Batch timeout -> aborts & rolls back
+  // Case C: Batch timeout -> aborts cleanly
   let fakeClock = Date.parse('2026-12-18T10:00:00Z');
-  writeCalls = 0;
   const timeoutAbort = await executeStrictMarketScan(
     { rr_threshold: 1.0 },
     {
@@ -538,69 +478,216 @@ test('executeStrictMarketScan retries with backoff up to 3 attempts and aborts/r
       getBenchmarkDate: () => '20261218',
       getPrevBenchmarkDate: () => null,
       setLastBenchmarkDate: () => {},
-      isStockComplete: () => true,
+      checkCompleteness: () => ({ complete: true, missing_fields: [] }),
       evaluateStock: ({ stock_id }) => {
-        fakeClock += 10 * 60 * 1000;
+        fakeClock += 2 * 60 * 1000;
         return makeMockEvalResult(stock_id, 2.0);
       },
-      readCache: () => null,
-      writeCache: () => {
-        writeCalls += 1;
-      },
       nowMs: () => fakeClock,
-      sleepMs: async () => {},
-      batchTimeoutMs: 15 * 60 * 1000,
-      backfillConcurrency: 1,
+      batchTimeoutMs: 2 * 60 * 1000,
     }
   );
   assert.equal(timeoutAbort.aborted, true);
   assert.equal(timeoutAbort.error_code, 'BATCH_TIMEOUT');
-  assert.equal(writeCalls, 0);
 });
 
-test('executeStrictMarketScan invalidates same-day cache when dataVersion increments', async () => {
-  const mem = new Map<string, ScanCacheBucket>();
-  const targets = makeTargets(2);
-  let evaluated = 0;
-  let version = 1;
+test('mopsCalendar enforces Taiwan statutory filing deadlines across company types and leap years', () => {
+  assert.equal(isLeapYear(2024), true);
+  assert.equal(isLeapYear(2026), false);
 
-  const makeDeps = () => ({
-    getTargets: () => targets,
-    getBenchmarkDate: () => '20261218',
-    getPrevBenchmarkDate: () => null,
-    setLastBenchmarkDate: () => {},
-    isStockComplete: () => true,
-    evaluateStock: ({ stock_id }: { stock_id: string }) => {
-      evaluated += 1;
-      return makeMockEvalResult(stock_id, 2.0 + version * 0.1);
-    },
-    readCache: (key: string) => mem.get(key) ?? null,
-    writeCache: (b: ScanCacheBucket) => {
-      mem.set(b.cache_key, b);
-    },
-    nowMs: () => Date.parse('2026-12-18T10:00:00Z'),
-    sleepMs: async () => {},
-    dataVersion: version,
+  const generalCo = {
+    stock_id: '2317',
+    company_name: '鴻海精密工業股份有限公司',
+    short_name: '鴻海',
+    industry_code: '31',
+    industry_name: '其他電子業',
+    paid_capital: 5_000_000_000, // 50億 (<100億 for testing general rule)
+  };
+  const largeCapCo = {
+    stock_id: '2330',
+    company_name: '台灣積體電路製造股份有限公司',
+    short_name: '台積電',
+    industry_code: '24',
+    industry_name: '半導體業',
+    paid_capital: 259_323_649_700,
+  };
+  const fhcCo = {
+    stock_id: '2881',
+    company_name: '富邦金融控股股份有限公司',
+    short_name: '富邦金',
+    industry_code: '17',
+    industry_name: '金融保險業',
+    paid_capital: 156_073_549_520,
+  };
+  const bankCo = {
+    stock_id: '2801',
+    company_name: '彰化商業銀行股份有限公司',
+    short_name: '彰銀',
+    industry_code: '17',
+    industry_name: '金融保險業',
+    paid_capital: 112_000_000_000,
+  };
+  const kyCo = {
+    stock_id: '3661',
+    company_name: '世芯電子股份有限公司',
+    short_name: '世芯-KY',
+    industry_code: '24',
+    industry_name: '半導體業',
+    paid_capital: 800_000_000,
+  };
+
+  assert.deepEqual(classifyCompanyFilingProfile(fhcCo), {
+    is_financial: true,
+    is_financial_holding: true,
+    is_ky_stock: false,
+    is_large_capital: true,
+  });
+  assert.equal(classifyCompanyFilingProfile(bankCo).is_financial_holding, false);
+  assert.equal(classifyCompanyFilingProfile(bankCo).is_financial, true);
+  assert.equal(classifyCompanyFilingProfile(kyCo).is_ky_stock, true);
+  assert.equal(classifyCompanyFilingProfile(largeCapCo).is_large_capital, true);
+
+  // Annual report 75-day rule: leap year 2024 (for 2023 Q4) -> 2024-03-15; non-leap 2026 (for 2025 Q4) -> 2026-03-16
+  assert.equal(
+    getQuarterFilingSchedule(2023, 4, classifyCompanyFilingProfile(largeCapCo), new Date('2024-03-16T04:00:00Z')).deadline,
+    '2024-03-15'
+  );
+  const mar20_2026 = new Date('2026-03-20T04:00:00Z');
+  assert.equal(
+    getQuarterFilingSchedule(2025, 4, classifyCompanyFilingProfile(largeCapCo), mar20_2026).phase,
+    'past_deadline'
+  );
+  assert.equal(
+    getQuarterFilingSchedule(2025, 4, classifyCompanyFilingProfile(generalCo), mar20_2026).phase,
+    'in_window'
+  );
+
+  // Q1: general 5/15 vs FHC 5/30
+  const may20 = new Date('2026-05-20T04:00:00Z');
+  assert.deepEqual(getExpectedLatestMopsQuarter(may20, generalCo), { year: 2026, quarter: 1 });
+  assert.deepEqual(getExpectedLatestMopsQuarter(may20, fhcCo), { year: 2025, quarter: 4 });
+
+  // Q2: general 8/14 vs financial & KY 8/31
+  const aug20 = new Date('2026-08-20T04:00:00Z');
+  assert.deepEqual(getExpectedLatestMopsQuarter(aug20, generalCo), { year: 2026, quarter: 2 });
+  assert.deepEqual(getExpectedLatestMopsQuarter(aug20, bankCo), { year: 2026, quarter: 1 });
+  assert.deepEqual(getExpectedLatestMopsQuarter(aug20, kyCo), { year: 2026, quarter: 1 });
+
+  // Q3: general 11/14 vs FHC 11/29
+  const nov20 = new Date('2026-11-20T04:00:00Z');
+  assert.deepEqual(getExpectedLatestMopsQuarter(nov20, generalCo), { year: 2026, quarter: 3 });
+  assert.deepEqual(getExpectedLatestMopsQuarter(nov20, fhcCo), { year: 2026, quarter: 2 });
+});
+
+test('evaluateStockMopsNeed and buildMopsSyncQueue prioritize overdue stocks over in-window probes without memory cooldowns', () => {
+  const aug20 = new Date('2026-08-20T04:00:00Z');
+  const makeRow = (year: number, quarter: number) => ({
+    stock_id: 'TEST',
+    year,
+    quarter,
+    revenue: 100,
+    gross_profit: 40,
+    operating_profit: 30,
+    net_income: 25,
+    eps_basic: 1.5,
+    operating_expenses: 10,
+    non_op_income_expenses: 0,
+    pretax_income: 30,
+    total_assets: 500,
+    total_liabilities: 100,
+    total_equity: 400,
+    current_assets: 200,
+    current_liabilities: 50,
+    cash_and_equivalents: 100,
+    inventories: 20,
+    accounts_receivable: 20,
+    accounts_payable: 10,
+    fixed_assets: 200,
+    share_capital: 100,
+    cfo: 30,
+    cfi: -5,
+    cff: -5,
+    capex: 5,
+    fcf: 25,
+    auditor_opinion: '無保留意見',
+    is_unqualified_opinion: 1,
+    is_estimated: false,
   });
 
-  const run1 = await executeStrictMarketScan({ rr_threshold: 1.5 }, makeDeps());
-  assert.equal(run1.cache_hit, false);
-  assert.equal(evaluated, 2);
+  const kyComp = {
+    stock_id: '3661',
+    company_name: '世芯-KY',
+    short_name: '世芯-KY',
+    industry_code: '24',
+    paid_capital: 800_000_000,
+  };
+  const genComp = {
+    stock_id: '2330',
+    company_name: '台積電',
+    short_name: '台積電',
+    industry_code: '24',
+    paid_capital: 259_323_649_700,
+  };
 
-  // Same version -> cache hit
-  evaluated = 0;
-  const run2 = await executeStrictMarketScan({ rr_threshold: 1.5 }, makeDeps());
-  assert.equal(run2.cache_hit, true);
-  assert.equal(evaluated, 0);
+  const upToQ1 = [makeRow(2025, 2), makeRow(2025, 3), makeRow(2025, 4), makeRow(2026, 1)];
 
-  // New dataVersion (e.g. after sync updated MOPS or quotes) -> auto invalidate & recompute
-  version = 2;
-  evaluated = 0;
-  const run3 = await executeStrictMarketScan({ rr_threshold: 1.5 }, makeDeps());
-  assert.equal(run3.cache_hit, false);
-  assert.equal(run3.data_version, 2);
-  assert.equal(evaluated, 2);
+  // On 8/20: 2330 is overdue for Q2 (8/14 passed); 3661-KY is in-window for Q2 (8/31 not passed yet)
+  const genNeed = evaluateStockMopsNeed('2330', upToQ1, 4, aug20, genComp);
+  assert.equal(genNeed.needs_overdue_sync, true);
+  assert.equal(genNeed.needs_in_window_probe, false);
+
+  const kyNeed = evaluateStockMopsNeed('3661', upToQ1, 4, aug20, kyComp);
+  assert.equal(kyNeed.needs_overdue_sync, false);
+  assert.equal(kyNeed.needs_in_window_probe, true);
+
+  // Queue places overdue market stock (2330) ahead of in-window KY stock (3661)
+  const queue = buildMopsSyncQueue(
+    [
+      { stock_id: '3661', company_name: '世芯-KY', market_cap: 99999 },
+      { stock_id: '2330', company_name: '台積電', market_cap: 50000 },
+    ],
+    {
+      companiesByStock: new Map([
+        ['3661', kyComp],
+        ['2330', genComp],
+      ]),
+      mopsReportsByStock: new Map([
+        ['3661', upToQ1],
+        ['2330', upToQ1],
+      ]),
+      targetQuarters: 4,
+      now: aug20,
+    }
+  );
+  assert.deepEqual(queue.map((q) => q.stock_id), ['2330', '3661']);
 });
+
+test('scheduler seasonal cadence adapts full sync interval between filing season and off-season and upgrades across deadlines', () => {
+  const inSeason = getFilingSeasonStatus(new Date('2026-05-12T04:00:00Z'));
+  assert.equal(inSeason.in_filing_season, true);
+  assert.equal(inSeason.recommended_full_sync_interval_days, 2);
+
+  const offSeason = getFilingSeasonStatus(new Date('2026-07-10T04:00:00Z'));
+  assert.equal(offSeason.in_filing_season, false);
+  assert.equal(offSeason.recommended_full_sync_interval_days, 14);
+
+  // During filing season (5/12): 3 days old -> triggers full
+  assert.equal(
+    decideScheduledSyncMode('2026-05-09 08:00:00', Date.parse('2026-05-12T08:00:00Z')),
+    'full'
+  );
+  // During off-season (7/10): 7 days old -> stays light (until 14 days)
+  assert.equal(
+    decideScheduledSyncMode('2026-07-03 08:00:00', Date.parse('2026-07-10T08:00:00Z')),
+    'light'
+  );
+  // Crossing a statutory deadline (5/15 24:00 Taipei) triggers full even 1 day after last full sync
+  assert.equal(
+    decideScheduledSyncMode('2026-05-15 10:00:00', Date.parse('2026-05-16T01:00:00+08:00')),
+    'full'
+  );
+});
+
 
 
 

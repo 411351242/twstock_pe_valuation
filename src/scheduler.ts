@@ -1,3 +1,4 @@
+import { getFilingSeasonStatus, hasCrossedStatutoryDeadlineSince } from './mopsCalendar.js';
 import { store, SyncMode, syncTwseData } from './store.js';
 
 export interface SchedulerConfig {
@@ -142,7 +143,7 @@ function getNextScheduledWindow(cfg: SchedulerConfig): string {
 export function decideScheduledSyncMode(
   lastFullSyncTime: string,
   nowMs = Date.now(),
-  fullSyncIntervalDays = 7,
+  fullSyncIntervalDays?: number,
   hasEmptyCore = false
 ): SyncMode {
   if (hasEmptyCore || !lastFullSyncTime || lastFullSyncTime === '從未同步') {
@@ -150,8 +151,18 @@ export function decideScheduledSyncMode(
   }
   const parsedMs = Date.parse(lastFullSyncTime.replace(' ', 'T') + 'Z');
   if (!Number.isFinite(parsedMs)) return 'full';
+
+  if (hasCrossedStatutoryDeadlineSince(parsedMs, nowMs)) {
+    return 'full';
+  }
+
+  const effectiveIntervalDays =
+    typeof fullSyncIntervalDays === 'number' && Number.isFinite(fullSyncIntervalDays)
+      ? fullSyncIntervalDays
+      : getFilingSeasonStatus(new Date(nowMs)).recommended_full_sync_interval_days;
+
   const ageDays = (nowMs - parsedMs) / (1000 * 60 * 60 * 24);
-  return ageDays >= fullSyncIntervalDays ? 'full' : 'light';
+  return ageDays >= effectiveIntervalDays ? 'full' : 'light';
 }
 
 export function shouldRecordSchedulerRun(syncResult: Record<string, unknown>): boolean {
@@ -162,6 +173,7 @@ export function getSchedulerStatus(): Record<string, unknown> {
   const cfg = loadConfig();
   const meta = loadMeta();
   const tp = getTaipeiParts();
+  const season = getFilingSeasonStatus();
   return {
     enabled: cfg.enabled,
     post_market_hour: cfg.post_market_hour,
@@ -178,6 +190,7 @@ export function getSchedulerStatus(): Record<string, unknown> {
     last_sync_time: store.lastSyncTime,
     last_full_sync_time: store.lastFullSyncTime,
     is_syncing: store.isSyncing,
+    filing_season: season,
   };
 }
 
@@ -242,11 +255,14 @@ export async function evaluateAndRunScheduledSync(
     decideScheduledSyncMode(
       store.lastFullSyncTime,
       Date.now(),
-      7,
+      undefined,
       store.companies.size === 0 || store.annualPrices.size === 0
     );
 
-  console.log(`[Scheduler] Triggering background TWSE sync (${reason}, mode=${syncMode})...`);
+  const seasonInfo = getFilingSeasonStatus();
+  console.log(
+    `[Scheduler] Triggering background TWSE sync (${reason}, mode=${syncMode}, season=${seasonInfo.season_label})...`
+  );
   const result = await syncTwseData(syncMode);
   const ok = shouldRecordSchedulerRun(result);
 

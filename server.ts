@@ -28,7 +28,7 @@ import {
   ScanSortBy,
   filterAndSortScanResults,
   formatScanResultsCsv,
-  getCachedScanBucket,
+  getLatestScanEvaluatedRows,
   getScanStatus,
   isScannerRunning,
   runFullMarketScan,
@@ -105,6 +105,21 @@ export function parseScanFilterQuery(q: Record<string, any>): ScanFilterOptions 
 
   const sortDir: 'asc' | 'desc' = String(q.sort_dir ?? 'desc').toLowerCase() === 'asc' ? 'asc' : 'desc';
 
+  let stockIds: string[] | undefined;
+  if (q.stock_ids) {
+    if (Array.isArray(q.stock_ids)) {
+      stockIds = q.stock_ids.map((s: unknown) => String(s).trim()).filter(Boolean);
+    } else if (typeof q.stock_ids === 'string') {
+      stockIds = q.stock_ids.split(/[,，\s]+/).map((s: string) => s.trim()).filter(Boolean);
+    }
+  }
+
+  const rawTargetMode = String(q.target_mode ?? '').trim().toLowerCase();
+  const targetMode: 'all' | 'custom' | 'db_only' | undefined =
+    rawTargetMode === 'custom' || rawTargetMode === 'db_only' || rawTargetMode === 'all'
+      ? (rawTargetMode as 'all' | 'custom' | 'db_only')
+      : undefined;
+
   return {
     rr_threshold: rrThreshold,
     industry: q.industry ? String(q.industry).trim().slice(0, 64) : undefined,
@@ -116,7 +131,8 @@ export function parseScanFilterQuery(q: Record<string, any>): ScanFilterOptions 
     sort_by: sortBy,
     sort_dir: sortDir,
     include_pb: parseBoolParam(q.include_pb) || mode === 'PB',
-    force: parseBoolParam(q.force),
+    stock_ids: stockIds,
+    target_mode: targetMode,
   };
 }
 
@@ -454,27 +470,42 @@ export function createApp(): Express {
   });
 
   app.all('/api/scan/start', async (req: Request, res: Response) => {
-    const filters = parseScanFilterQuery(req.query as Record<string, any>);
+    const rawPayload = req.method === 'POST' ? { ...req.query, ...(req.body || {}) } : req.query;
+    const filters = parseScanFilterQuery(rawPayload as Record<string, any>);
     if (isBatchMopsCrawlerRunning()) {
       return err(res, '完整同步＋補齊財報執行中，請待完成後再啟動市場掃描', 409);
-    }
-    if (!filters.force && !isScannerRunning()) {
-      const cached = getCachedScanBucket(Boolean(filters.include_pb));
-      if (cached && cached.missing_count === 0 && cached.data_version === store.dataVersion) {
-        await runFullMarketScan(filters);
-        return ok(res, getScanStatus(filters));
-      }
     }
     if (!isScannerRunning()) {
       void runFullMarketScan(filters);
     }
-    return ok(res, getScanStatus());
+    return ok(res, getScanStatus(filters));
   });
 
   app.get('/api/scan/status', (req: Request, res: Response) => {
     const q = req.query as Record<string, any>;
     const hasFilters = Object.keys(q).length > 0;
-    return ok(res, getScanStatus(hasFilters ? parseScanFilterQuery(q) : undefined));
+    const scanData = getScanStatus(hasFilters ? parseScanFilterQuery(q) : undefined);
+    return ok(res, {
+      ...scanData,
+      sync_status: getCrawlerStatus(),
+    });
+  });
+
+  app.get('/api/workflow/status', (req: Request, res: Response) => {
+    const q = req.query as Record<string, any>;
+    const hasFilters = Object.keys(q).length > 0;
+    const sync = getCrawlerStatus();
+    const scan = getScanStatus(hasFilters ? parseScanFilterQuery(q) : undefined);
+    const active_mode = isBatchMopsCrawlerRunning()
+      ? 'sync'
+      : isScannerRunning()
+      ? 'scan'
+      : 'idle';
+    return ok(res, {
+      active_mode,
+      sync,
+      scan,
+    });
   });
 
   app.get('/api/scan/full', async (req: Request, res: Response) => {
@@ -486,7 +517,7 @@ export function createApp(): Express {
     if (data.aborted) {
       return res.status(503).json({
         success: false,
-        error: data.abort_reason || '掃描中止並已回滾',
+        error: data.abort_reason || '掃描中止',
         error_code: data.error_code,
         data,
       });
@@ -494,13 +525,23 @@ export function createApp(): Express {
     return ok(res, data);
   });
 
-  app.get('/api/scan/export', (req: Request, res: Response) => {
+  app.get('/api/scan/export', async (req: Request, res: Response) => {
     const filters = parseScanFilterQuery(req.query as Record<string, any>);
-    const cached = getCachedScanBucket(Boolean(filters.include_pb));
-    if (!cached || cached.missing_count > 0) {
-      return err(res, '尚未完成同基準日全市場掃描，請先執行掃描後再匯出', 409);
+    let sourceRows = getLatestScanEvaluatedRows();
+    if (!sourceRows.length) {
+      const fresh = await runFullMarketScan({ ...filters, rr_threshold: 0 });
+      if (fresh.aborted) {
+        return err(res, fresh.abort_reason || '資料庫尚無有效收盤基準日，請先執行「資料同步」', 409);
+      }
+      sourceRows = getLatestScanEvaluatedRows();
     }
-    const rows = filterAndSortScanResults(cached.all_evaluated, filters);
+    if (!sourceRows.length) {
+      return err(res, '本地資料庫目前尚無完整可供估值匯出的個股，請先執行「資料同步」', 409);
+    }
+    const rows = filterAndSortScanResults(sourceRows, filters);
+    if (!rows.length) {
+      return err(res, '目前篩選條件下無符合個股可匯出', 409);
+    }
 
     const csvContent = formatScanResultsCsv(rows);
     const dateStamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');

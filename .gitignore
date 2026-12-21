@@ -5,7 +5,7 @@ dist-pages/
 public/published/
 coverage/
 
-# Runtime SQLite WAL database files (regenerated from data/twse_data.json or live TWSE API)
+# Runtime SQLite WAL database files (twstock.sqlite synced live from TWSE / MOPS / FinMind)
 data/*.sqlite
 data/*.sqlite-wal
 data/*.sqlite-shm

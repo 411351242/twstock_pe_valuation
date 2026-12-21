@@ -4,12 +4,6 @@ import http from 'node:http';
 import { AddressInfo } from 'node:net';
 import { createApp } from '../server.js';
 import { store } from '../src/store.js';
-import {
-  SCAN_CACHE_SCHEMA_VERSION,
-  SCAN_CACHE_TTL_MS,
-  SCAN_MARKET,
-  buildScanCacheKey,
-} from '../src/scanner.js';
 
 async function withServer(fn: (baseUrl: string) => Promise<void>): Promise<void> {
   const app = createApp();
@@ -180,79 +174,154 @@ test('HTTP API watchlist and scheduler endpoints validate inputs and preserve us
   });
 });
 
-test('HTTP API scan export serves UTF-8 BOM CSV headers cleanly and blocks uncached degraded exports', async () => {
-  const benchYmd = /^\d{8}$/.test(store.lastQuoteDate || '')
-    ? store.lastQuoteDate
-    : new Date().toISOString().slice(0, 10).replace(/-/g, '');
-  const cacheKey = buildScanCacheKey(SCAN_MARKET, SCAN_CACHE_SCHEMA_VERSION, benchYmd, false);
-  const prevRow = store.db.getScanCache(cacheKey);
+test('HTTP API scan export runs DB-only without external fetches, rejects invalid benchmarks, and serves UTF-8 BOM CSV', async () => {
+  const originalFetch = globalThis.fetch;
   const prevQuoteDate = store.lastQuoteDate;
+  const prevCompany = store.companies.get('2330');
+  const prevBw = store.dailyBwibbu.get('2330');
+  const prevRevs = store.monthlyRevenues.get('2330');
+  const prevPrices = store.annualPrices.get('2330');
+  const prevMops = store.mopsReports.get('2330');
+
+  const benchYmd = /^\d{8}$/.test(prevQuoteDate || '')
+    ? prevQuoteDate
+    : new Date().toISOString().slice(0, 10).replace(/-/g, '');
 
   try {
+    // 1) Invalid future benchmark date -> /api/scan/export returns 409 cleanly
+    store.lastQuoteDate = '20991231';
+    await withServer(async (baseUrl) => {
+      const invalidExport = await fetch(`${baseUrl}/api/scan/export?rr_threshold=0`);
+      assert.equal(invalidExport.status, 409);
+    });
+
+    // 2) Ensure 2330 has complete local DB-backed store data across all required horizons
     store.lastQuoteDate = benchYmd;
-    store.db.deleteScanCacheKey(cacheKey);
+    if (!store.companies.has('2330')) {
+      store.companies.set('2330', {
+        stock_id: '2330',
+        company_name: '台灣積體電路製造股份有限公司',
+        short_name: '台積電',
+        industry_code: '24',
+        industry_name: '半導體業',
+        ind_code: '24',
+        ind_name: '半導體業',
+        industry: '24',
+        paid_capital: 259_323_649_700,
+        shares_outstanding: 25_932_364_970,
+        preferred_shares: 0,
+        private_placement_shares: 0,
+        par_value: '新台幣 10 元',
+        setup_date: '19870221',
+        listed_date: '19940905',
+        cpa_firm: '勤業眾信',
+        website: 'www.tsmc.com',
+      });
+    }
+    if (!store.dailyBwibbu.has('2330')) {
+      store.dailyBwibbu.set('2330', {
+        stock_id: '2330',
+        company_name: '台積電',
+        date: benchYmd,
+        close_price: 980,
+        pe_ratio: 19.5,
+        dividend_yield: 1.8,
+        pb_ratio: 5.5,
+        dividend_year: '2026',
+        fiscal_year_quarter: '2026Q3',
+        implied_ttm_eps: 50.2,
+      });
+    }
+    if ((store.annualPrices.get('2330')?.length ?? 0) < 3) {
+      store.annualPrices.set('2330', [
+        { stock_id: '2330', year: 2026, year_tw: '115', price_high: 1100, price_low: 800, avg_close: 950, trade_volume: 100000 },
+        { stock_id: '2330', year: 2025, year_tw: '114', price_high: 1050, price_low: 720, avg_close: 880, trade_volume: 100000 },
+        { stock_id: '2330', year: 2024, year_tw: '113', price_high: 900, price_low: 580, avg_close: 740, trade_volume: 100000 },
+        { stock_id: '2330', year: 2023, year_tw: '112', price_high: 620, price_low: 450, avg_close: 540, trade_volume: 100000 },
+      ]);
+    }
+    if ((store.monthlyRevenues.get('2330')?.length ?? 0) < 24) {
+      const revs = [];
+      let y = 2026;
+      let m = 11;
+      for (let i = 0; i < 36; i++) {
+        revs.push({
+          stock_id: '2330',
+          year: y,
+          month: m,
+          data_ym: `${y}${String(m).padStart(2, '0')}`,
+          rev_month: 250_000_000,
+          rev_ytd: 250_000_000 * m,
+          rev_last_year: 200_000_000,
+          rev_yoy_pct: 25,
+          rev_mom_pct: 3,
+          company_name: '台積電',
+        });
+        m -= 1;
+        if (m < 1) {
+          m = 12;
+          y -= 1;
+        }
+      }
+      store.monthlyRevenues.set('2330', revs);
+    }
+    if ((store.mopsReports.get('2330')?.length ?? 0) < 16) {
+      const qRows = [];
+      let y = 2026;
+      let q = 3;
+      for (let i = 0; i < 18; i++) {
+        qRows.push({
+          stock_id: '2330',
+          year: y,
+          quarter: q,
+          revenue: 750_000_000,
+          gross_profit: 410_000_000,
+          operating_profit: 330_000_000,
+          net_income: 290_000_000,
+          eps_basic: 11.2,
+          operating_expenses: 80_000_000,
+          non_op_income_expenses: 15_000_000,
+          pretax_income: 345_000_000,
+          total_assets: 5_000_000_000,
+          total_liabilities: 1_200_000_000,
+          total_equity: 3_800_000_000,
+          current_assets: 2_100_000_000,
+          current_liabilities: 600_000_000,
+          cash_and_equivalents: 1_500_000_000,
+          inventories: 250_000_000,
+          accounts_receivable: 240_000_000,
+          accounts_payable: 90_000_000,
+          fixed_assets: 2_500_000_000,
+          share_capital: 259_323_649,
+          cfo: 390_000_000,
+          cfi: -180_000_000,
+          cff: -60_000_000,
+          capex: 180_000_000,
+          fcf: 210_000_000,
+          auditor_opinion: '無保留意見',
+          is_unqualified_opinion: 1,
+          is_estimated: false,
+        });
+        q -= 1;
+        if (q < 1) {
+          q = 4;
+          y -= 1;
+        }
+      }
+      store.mopsReports.set('2330', qRows);
+    }
 
     await withServer(async (baseUrl) => {
-      // Without valid same-day cache -> 409 (never hangs or exports degraded results)
-      const uncached = await fetch(`${baseUrl}/api/scan/export?rr_threshold=2.0`);
-      assert.equal(uncached.status, 409);
+      // Spy fetch ONLY for external non-localhost calls to prove zero external requests during /api/scan/export
+      globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (!url.startsWith(baseUrl)) {
+          throw new Error(`Unexpected external fetch during market scan export: ${url}`);
+        }
+        return originalFetch(input as any, init);
+      }) as typeof fetch;
 
-      // Seed valid v2 same-day full-market cache row
-      const nowMs = Date.now();
-      const iso = `${benchYmd.slice(0, 4)}-${benchYmd.slice(4, 6)}-${benchYmd.slice(6, 8)}`;
-      const payload = {
-        schema_version: SCAN_CACHE_SCHEMA_VERSION,
-        market: SCAN_MARKET,
-        benchmark_date: benchYmd,
-        benchmark_date_iso: iso,
-        include_pb: false,
-        data_version: store.dataVersion,
-        computed_at: new Date(nowMs).toISOString().slice(0, 19).replace('T', ' '),
-        computed_at_ms: nowMs,
-        expires_at: new Date(nowMs + SCAN_CACHE_TTL_MS).toISOString().slice(0, 19).replace('T', ' '),
-        expires_at_ms: nowMs + SCAN_CACHE_TTL_MS,
-        total_scanned: 1,
-        evaluated_count: 1,
-        skipped_count: 0,
-        backfilled_count: 0,
-        missing_count: 0,
-        missing_ratio: 0,
-        missing_ids: [],
-        rows: [
-          {
-            stock_id: '2330',
-            company_name: '台積電',
-            industry: '半導體業',
-            industry_code: '24',
-            valuation_mode: 'PE',
-            price_current: 1000,
-            cash_div: 18,
-            eps_this_year: 45,
-            eps_next_year: 54,
-            revenue_growth_rate: 25,
-            avg_net_margin: 39,
-            price_lower_con: 900,
-            price_upper_con: 1400,
-            price_lower_sta: 920,
-            price_upper_sta: 1450,
-            risk_reward_con: 2.5,
-            risk_reward_sta: 2.8,
-            best_risk_reward: 2.8,
-            tier: 3,
-            classification: { label: '第三類：盈虧比大，財務指標幾乎符合', tier: 3 },
-          },
-        ],
-      };
-      store.db.saveScanCache({
-        cache_key: cacheKey,
-        data_version: store.dataVersion,
-        include_pb: false,
-        total_scanned: 1,
-        payload_json: JSON.stringify(payload),
-        computed_at: payload.computed_at,
-      });
-
-      const resp = await fetch(`${baseUrl}/api/scan/export?rr_threshold=2.0`);
+      const resp = await fetch(`${baseUrl}/api/scan/export?rr_threshold=0&search=2330`);
       assert.equal(resp.status, 200);
       const ct = resp.headers.get('content-type') || '';
       const cd = resp.headers.get('content-disposition') || '';
@@ -265,11 +334,17 @@ test('HTTP API scan export serves UTF-8 BOM CSV headers cleanly and blocks uncac
       assert.ok(body.includes('2330'));
     });
   } finally {
+    globalThis.fetch = originalFetch;
     store.lastQuoteDate = prevQuoteDate;
-    if (prevRow) {
-      store.db.saveScanCache(prevRow);
-    } else {
-      store.db.deleteScanCacheKey(cacheKey);
-    }
+    if (prevCompany) store.companies.set('2330', prevCompany);
+    else store.companies.delete('2330');
+    if (prevBw) store.dailyBwibbu.set('2330', prevBw);
+    else store.dailyBwibbu.delete('2330');
+    if (prevRevs) store.monthlyRevenues.set('2330', prevRevs);
+    else store.monthlyRevenues.delete('2330');
+    if (prevPrices) store.annualPrices.set('2330', prevPrices);
+    else store.annualPrices.delete('2330');
+    if (prevMops) store.mopsReports.set('2330', prevMops);
+    else store.mopsReports.delete('2330');
   }
 });
