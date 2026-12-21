@@ -189,6 +189,12 @@ test('index.html exposes market scan column mode toggle and keeps watchlist tab 
   assert.match(html, /class="sortable-th num-col col-extra" data-sort="upside_best"/);
   assert.match(html, /class="sortable-th num-col col-extra" data-sort="price_lower_con"/);
   assert.match(html, /class="sortable-th num-col col-extra" data-sort="risk_reward_con"/);
+  assert.match(html, /id="river-price-mode-tabs"/);
+  assert.match(html, /switchRiverPriceMode\('unadjusted'\)/);
+  assert.match(html, /switchRiverPriceMode\('adjusted'\)/);
+  assert.match(html, /id="scan-preset-tabs"/);
+  assert.match(html, /id="scan-filter-yield"/);
+  assert.match(html, /id="btn-scan-reset"/);
   assert.match(html, /id="tab-watchlist"/);
   assert.match(html, /id="watchlist-table-body"/);
 });

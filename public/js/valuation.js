@@ -41,6 +41,7 @@ function renderQualityWarnings(d) {
 }
 
 let activeEpsChartMode = 'annual';
+let activeRiverPriceMode = 'unadjusted';
 
 function switchEpsChartMode(mode) {
   activeEpsChartMode = mode === 'quarter' ? 'quarter' : 'annual';
@@ -56,6 +57,41 @@ function switchEpsChartMode(mode) {
   }
 }
 window.switchEpsChartMode = switchEpsChartMode;
+
+function updateRiverChartTitle(d, mode = activeRiverPriceMode) {
+  const isPbMode = d?.valuation_mode === 'PB';
+  const riverRows = (isPbMode && d?.pb_table ? d.pb_table : d?.pe_table) || [];
+  const hasAdj = riverRows.some((r) => Number(r.adj_avg_close) > 0 || Number(r.adj_close_end) > 0);
+  const riverTitle = document.getElementById('chart-river-title');
+  if (!riverTitle) return;
+  const baseRiver = isPbMode ? '歷史淨值比 (P/B) 河流圖' : '歷史本益比河流圖';
+  const modeSuffix = mode === 'adjusted' ? (hasAdj ? ' · 還原權息價格' : ' · 尚無還原資料') : '';
+  if (riverRows.length >= 2) {
+    const yFirst = riverRows[0].year;
+    const yLast = riverRows[riverRows.length - 1].year;
+    riverTitle.textContent = `${baseRiver} (${yFirst}–${yLast} · ${riverRows.length} 年)${modeSuffix}`;
+  } else if (riverRows.length === 1) {
+    riverTitle.textContent = `${baseRiver} (${riverRows[0].year})${modeSuffix}`;
+  } else {
+    riverTitle.textContent = `${baseRiver}${modeSuffix}`;
+  }
+}
+
+function switchRiverPriceMode(mode) {
+  activeRiverPriceMode = mode === 'adjusted' ? 'adjusted' : 'unadjusted';
+  document.querySelectorAll('#river-price-mode-tabs .ts-tab').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.mode === activeRiverPriceMode);
+  });
+  if (currentValuationData) {
+    updateRiverChartTitle(currentValuationData, activeRiverPriceMode);
+    if (typeof Chart !== 'undefined') {
+      renderRiverChart(currentValuationData, activeRiverPriceMode);
+    } else {
+      drawCanvasPERiver(currentValuationData);
+    }
+  }
+}
+window.switchRiverPriceMode = switchRiverPriceMode;
 
 function renderResult(d) {
   currentValuationData = d;
@@ -254,19 +290,21 @@ function renderResult(d) {
 
   const isPbMode = d.valuation_mode === 'PB';
   const riverRows = (isPbMode && d.pb_table ? d.pb_table : d.pe_table) || [];
-  const riverTitle = document.getElementById('chart-river-title');
-  if (riverTitle) {
-    const baseRiver = isPbMode ? '歷史淨值比 (P/B) 河流圖' : '歷史本益比河流圖';
-    if (riverRows.length >= 2) {
-      const yFirst = riverRows[0].year;
-      const yLast = riverRows[riverRows.length - 1].year;
-      riverTitle.textContent = `${baseRiver} (${yFirst}–${yLast} · ${riverRows.length} 年)`;
-    } else if (riverRows.length === 1) {
-      riverTitle.textContent = `${baseRiver} (${riverRows[0].year})`;
-    } else {
-      riverTitle.textContent = baseRiver;
+  const hasAdjPrices = riverRows.some((r) => Number(r.adj_avg_close) > 0 || Number(r.adj_close_end) > 0);
+  const riverTabsEl = document.getElementById('river-price-mode-tabs');
+  if (riverTabsEl) {
+    if (!hasAdjPrices && activeRiverPriceMode === 'adjusted') {
+      activeRiverPriceMode = 'unadjusted';
     }
+    riverTabsEl.querySelectorAll('.ts-tab').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.mode === activeRiverPriceMode);
+      if (btn.dataset.mode === 'adjusted') {
+        btn.disabled = !hasAdjPrices;
+        btn.title = hasAdjPrices ? '切換顯示含除權息還原股價趨勢' : '尚無還原權息歷史資料，請先執行資料同步';
+      }
+    });
   }
+  updateRiverChartTitle(d, activeRiverPriceMode);
   const legHigh = document.getElementById('legend-river-high');
   const legLow = document.getElementById('legend-river-low');
   if (legHigh) legHigh.textContent = isPbMode ? '昂貴 P/B 通道' : '昂貴本益比通道';
@@ -1286,10 +1324,7 @@ function renderIndustryDistributionChart(d, metricKey) {
   });
 }
 
-function renderWithChartJS(d) {
-  Chart.defaults.color = '#a1a1aa';
-  Chart.defaults.font.family = "'Plus Jakarta Sans', 'Noto Sans TC', sans-serif";
-
+function renderRiverChart(d, mode = activeRiverPriceMode) {
   const numFmt = (v, dp = 1) =>
     v == null || isNaN(v)
       ? '—'
@@ -1306,55 +1341,106 @@ function renderWithChartJS(d) {
     if (r.price_high && r.price_low) return (Number(r.price_high) + Number(r.price_low)) / 2;
     return currentPrice;
   });
+  const hasAdj = peTable.some((r) => Number(r.adj_avg_close) > 0 || Number(r.adj_close_end) > 0);
+  const useAdjusted = mode === 'adjusted' && hasAdj;
+
+  updateRiverChartTitle(d, useAdjusted ? 'adjusted' : 'unadjusted');
+
+  const adjAvgPrices = peTable.map((r) => (r.adj_avg_close != null && Number(r.adj_avg_close) > 0 ? Number(r.adj_avg_close) : null));
+  const adjEndPrices = peTable.map((r) => (r.adj_close_end != null && Number(r.adj_close_end) > 0 ? Number(r.adj_close_end) : null));
+
+  const datasets = [
+    {
+      label: useAdjusted
+        ? isPbMode ? '昂貴 P/B 通道 (未還原)' : '昂貴本益比通道 (未還原)'
+        : isPbMode ? '昂貴 P/B 通道' : '昂貴本益比通道',
+      data: priceHighs.length ? priceHighs : [currentPrice * 1.1],
+      borderColor: useAdjusted ? 'rgba(239,68,68,0.58)' : '#ef4444',
+      backgroundColor: 'rgba(239,68,68,0.1)',
+      borderWidth: useAdjusted ? 1.5 : 2,
+      fill: false,
+      tension: 0.3,
+    },
+  ];
+
+  if (useAdjusted) {
+    datasets.push({
+      label: '還原權息均價',
+      data: adjAvgPrices,
+      borderColor: '#34d399',
+      backgroundColor: 'rgba(52,211,153,0.15)',
+      borderWidth: 2.5,
+      pointRadius: 4,
+      pointHoverRadius: 6,
+      spanGaps: true,
+      fill: false,
+      tension: 0.25,
+    });
+    if (adjEndPrices.some((v) => v !== null)) {
+      datasets.push({
+        label: '還原權息年底價',
+        data: adjEndPrices,
+        borderColor: '#38bdf8',
+        backgroundColor: 'rgba(56,189,248,0.12)',
+        borderDash: [4, 3],
+        borderWidth: 1.8,
+        pointRadius: 3,
+        pointHoverRadius: 5,
+        spanGaps: true,
+        fill: false,
+        tension: 0.25,
+      });
+    }
+  } else {
+    datasets.push({
+      label: '收盤價走勢',
+      data: closePrices.length ? closePrices : [currentPrice],
+      borderColor: '#38bdf8',
+      backgroundColor: 'rgba(56,189,248,0.15)',
+      borderWidth: 2.5,
+      pointRadius: 4,
+      pointHoverRadius: 6,
+      fill: false,
+      tension: 0.25,
+    });
+  }
+
+  datasets.push(
+    {
+      label: useAdjusted
+        ? isPbMode ? '便宜 P/B 通道 (未還原)' : '便宜本益比通道 (未還原)'
+        : isPbMode ? '便宜 P/B 通道' : '便宜本益比通道',
+      data: priceLows.length ? priceLows : [currentPrice * 0.8],
+      borderColor: useAdjusted ? 'rgba(192,132,252,0.58)' : '#c084fc',
+      backgroundColor: 'rgba(192,132,252,0.1)',
+      borderWidth: useAdjusted ? 1.5 : 2,
+      fill: false,
+      tension: 0.3,
+    },
+    {
+      label: '目前收盤價',
+      data: (years.length ? years : ['年度']).map(() => currentPrice),
+      borderColor: '#facc15',
+      borderDash: [6, 5],
+      borderWidth: 1.8,
+      pointRadius: 0,
+      fill: false,
+    }
+  );
 
   if (chartPERiver) {
     try {
       chartPERiver.destroy();
     } catch (e) {}
   }
-  const ctxPE = document.getElementById('chart-pe-river').getContext('2d');
+  const canvas = document.getElementById('chart-pe-river');
+  if (!canvas) return;
+  const ctxPE = canvas.getContext('2d');
   chartPERiver = new Chart(ctxPE, {
     type: 'line',
     data: {
       labels: years.length ? years : ['年度'],
-      datasets: [
-        {
-          label: isPbMode ? '昂貴 P/B 通道' : '昂貴本益比通道',
-          data: priceHighs.length ? priceHighs : [currentPrice * 1.1],
-          borderColor: '#ef4444',
-          backgroundColor: 'rgba(239,68,68,0.1)',
-          fill: false,
-          tension: 0.3,
-        },
-        {
-          label: '收盤價走勢',
-          data: closePrices.length ? closePrices : [currentPrice],
-          borderColor: '#38bdf8',
-          backgroundColor: 'rgba(56,189,248,0.15)',
-          borderWidth: 2.5,
-          pointRadius: 4,
-          pointHoverRadius: 6,
-          fill: false,
-          tension: 0.25,
-        },
-        {
-          label: isPbMode ? '便宜 P/B 通道' : '便宜本益比通道',
-          data: priceLows.length ? priceLows : [currentPrice * 0.8],
-          borderColor: '#c084fc',
-          backgroundColor: 'rgba(192,132,252,0.1)',
-          fill: false,
-          tension: 0.3,
-        },
-        {
-          label: '目前收盤價',
-          data: (years.length ? years : ['年度']).map(() => currentPrice),
-          borderColor: '#facc15',
-          borderDash: [6, 5],
-          borderWidth: 1.8,
-          pointRadius: 0,
-          fill: false,
-        },
-      ],
+      datasets,
     },
     options: {
       responsive: true,
@@ -1370,13 +1456,25 @@ function renderWithChartJS(d) {
       scales: {
         y: {
           grid: { color: 'rgba(255,255,255,0.05)' },
-          title: { display: true, text: '股價 (元)', color: '#a1a1aa' },
+          title: { display: true, text: useAdjusted ? '股價 (元 · 含還原參考)' : '股價 (元)', color: '#a1a1aa' },
           ticks: { color: '#a1a1aa', callback: (v) => `$${numFmt(v, 0)}` },
         },
         x: { grid: { display: false }, ticks: { color: '#a1a1aa' } },
       },
     },
   });
+}
+
+function renderWithChartJS(d) {
+  Chart.defaults.color = '#a1a1aa';
+  Chart.defaults.font.family = "'Plus Jakarta Sans', 'Noto Sans TC', sans-serif";
+
+  const numFmt = (v, dp = 1) =>
+    v == null || isNaN(v)
+      ? '—'
+      : Number(v).toLocaleString(undefined, { minimumFractionDigits: dp, maximumFractionDigits: dp });
+
+  renderRiverChart(d, activeRiverPriceMode);
 
   // 近 N 個月營收（真實排序 oldest -> newest 與 YY/MM 標籤）
   const mTrend = (d.monthly_trend || []).slice().sort((a, b) => {
@@ -1746,13 +1844,17 @@ function drawCanvasPERiver(d) {
   const highs = peTable.map((r) => r.price_high || d.price_current * 1.2);
   const lows = peTable.map((r) => r.price_low || d.price_current * 0.8);
   const cur = d.price_current || 100;
-  const closes = peTable.map((r) =>
-    r.avg_close != null && Number(r.avg_close) > 0
-      ? Number(r.avg_close)
-      : r.price_high && r.price_low
-      ? (Number(r.price_high) + Number(r.price_low)) / 2
-      : cur
-  );
+  const useAdjusted =
+    activeRiverPriceMode === 'adjusted' &&
+    peTable.some((r) => r.adj_avg_close != null && Number(r.adj_avg_close) > 0);
+  const closes = peTable.map((r) => {
+    if (useAdjusted && r.adj_avg_close != null && Number(r.adj_avg_close) > 0) {
+      return Number(r.adj_avg_close);
+    }
+    if (r.avg_close != null && Number(r.avg_close) > 0) return Number(r.avg_close);
+    if (r.price_high && r.price_low) return (Number(r.price_high) + Number(r.price_low)) / 2;
+    return cur;
+  });
   const maxV = Math.max(...highs, ...closes, cur) * 1.1;
   const minV = Math.min(...lows, ...closes, cur) * 0.9;
 
@@ -1772,7 +1874,7 @@ function drawCanvasPERiver(d) {
   });
   ctx.stroke();
 
-  ctx.strokeStyle = '#38bdf8';
+  ctx.strokeStyle = useAdjusted ? '#34d399' : '#38bdf8';
   ctx.lineWidth = 2.5;
   ctx.beginPath();
   closes.forEach((v, i) => {

@@ -380,6 +380,8 @@ interface PeRangeRow {
   price_high: number;
   price_low: number;
   avg_close: number;
+  adj_avg_close?: number;
+  adj_close_end?: number;
   pe_high: number;
   pe_low: number;
 }
@@ -391,6 +393,8 @@ interface PbRangeRow {
   price_high: number;
   price_low: number;
   avg_close: number;
+  adj_avg_close?: number;
+  adj_close_end?: number;
   pb_high: number;
   pb_low: number;
 }
@@ -445,12 +449,17 @@ function step6BuildPeRange(
     if (peL < 3.0) peL = 3.0;
     if (peL >= peH) peL = peH * 0.5;
 
+    const adjAvg = row ? safeNumeric(row.adj_avg_close, 0) : 0;
+    const adjEnd = row ? safeNumeric(row.adj_close_end, 0) : 0;
+
     records.push({
       year,
       eps,
       price_high: ph,
       price_low: pl,
       avg_close: roundTo(avgClose, 2),
+      ...(adjAvg > 0 ? { adj_avg_close: roundTo(adjAvg, 2) } : {}),
+      ...(adjEnd > 0 ? { adj_close_end: roundTo(adjEnd, 2) } : {}),
       pe_high: peH,
       pe_low: peL,
     });
@@ -1264,6 +1273,8 @@ function runPbValuationModel(opts: {
 
     const rawAvg = safeNumeric(row.avg_close, 0);
     const avgClose = rawAvg > 0 ? rawAvg : (ph + pl) / 2;
+    const adjAvg = safeNumeric(row.adj_avg_close, 0);
+    const adjEnd = safeNumeric(row.adj_close_end, 0);
 
     pbRows.push({
       year: yr,
@@ -1272,6 +1283,8 @@ function runPbValuationModel(opts: {
       price_high: ph,
       price_low: pl,
       avg_close: roundTo(avgClose, 2),
+      ...(adjAvg > 0 ? { adj_avg_close: roundTo(adjAvg, 2) } : {}),
+      ...(adjEnd > 0 ? { adj_close_end: roundTo(adjEnd, 2) } : {}),
       pb_high: roundTo(pbH, 2),
       pb_low: roundTo(pbL, 2),
     });
@@ -1302,6 +1315,8 @@ function runPbValuationModel(opts: {
     price_high: r.price_high,
     price_low: r.price_low,
     avg_close: r.avg_close,
+    ...(r.adj_avg_close ? { adj_avg_close: r.adj_avg_close } : {}),
+    ...(r.adj_close_end ? { adj_close_end: r.adj_close_end } : {}),
     pe_high: r.pb_high,
     pe_low: r.pb_low,
   }));

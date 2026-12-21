@@ -26,7 +26,7 @@ function main(): void {
   const beforeMain = getFileSize(db.dbPath);
   const beforeWal = getFileSize(walPath);
 
-  const res = db.checkpointWal();
+  const res = db.checkpointWal('TRUNCATE');
   const counts = db.getTableRowCounts();
   db.close();
 

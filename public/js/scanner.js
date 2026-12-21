@@ -90,12 +90,22 @@ document.addEventListener('DOMContentLoaded', () => {
   updateScanSortIndicators();
 });
 
+let activeScanPreset = 'all';
+let scanWatchlistOnly = false;
+
+function syncScanPresetUi() {
+  document.querySelectorAll('#scan-preset-tabs .ts-tab[data-preset]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.preset === activeScanPreset);
+  });
+}
+
 function getScanQueryParams(extra = {}) {
   const rr = document.getElementById('scan-filter-rr')?.value ?? '1.5';
   const ind = document.getElementById('scan-filter-industry')?.value ?? '';
   const tier = document.getElementById('scan-filter-tier')?.value ?? '';
   const mode = document.getElementById('scan-filter-mode')?.value ?? 'ALL';
   const growth = document.getElementById('scan-filter-growth')?.value ?? '';
+  const minYield = document.getElementById('scan-filter-yield')?.value ?? '';
   const search = document.getElementById('scan-filter-search')?.value?.trim() ?? '';
   const includePb = document.getElementById('scan-include-pb')?.checked ? '1' : '0';
 
@@ -105,14 +115,87 @@ function getScanQueryParams(extra = {}) {
   if (tier) params.set('tier', tier);
   if (mode && mode !== 'ALL') params.set('mode', mode);
   if (growth !== '') params.set('min_growth', growth);
+  if (minYield !== '') params.set('min_yield', minYield);
   if (search) params.set('search', search);
   if (includePb === '1' || mode === 'PB') params.set('include_pb', '1');
+  if (scanWatchlistOnly) {
+    const wlIds =
+      typeof watchlistItems !== 'undefined' && Array.isArray(watchlistItems)
+        ? watchlistItems.map((w) => String(w.stock_id || '').trim()).filter(Boolean)
+        : [];
+    params.set('stock_ids', wlIds.length > 0 ? wlIds.join(',') : '__NONE__');
+  }
   params.set('sort_by', scanSortBy);
   params.set('sort_dir', scanSortDir);
   for (const [k, v] of Object.entries(extra)) {
     if (v !== undefined && v !== null) params.set(k, String(v));
   }
   return params;
+}
+
+function onScanManualFilterChange() {
+  activeScanPreset = '';
+  scanWatchlistOnly = false;
+  syncScanPresetUi();
+  applyScanFilters();
+}
+
+function applyScanPreset(presetKey) {
+  const key = presetKey || 'all';
+  activeScanPreset = key;
+  scanWatchlistOnly = key === 'watchlist';
+
+  const rrEl = document.getElementById('scan-filter-rr');
+  const indEl = document.getElementById('scan-filter-industry');
+  const tierEl = document.getElementById('scan-filter-tier');
+  const modeEl = document.getElementById('scan-filter-mode');
+  const growthEl = document.getElementById('scan-filter-growth');
+  const yieldEl = document.getElementById('scan-filter-yield');
+  const searchEl = document.getElementById('scan-filter-search');
+
+  if (indEl) indEl.value = '';
+  if (modeEl) modeEl.value = 'ALL';
+  if (searchEl) searchEl.value = '';
+  if (rrEl) rrEl.value = '1.5';
+  if (tierEl) tierEl.value = '';
+  if (growthEl) growthEl.value = '';
+  if (yieldEl) yieldEl.value = '';
+
+  if (key === 'tier3') {
+    if (tierEl) tierEl.value = '3';
+    scanSortBy = 'best_risk_reward';
+    scanSortDir = 'desc';
+  } else if (key === 'high_rr') {
+    if (rrEl) rrEl.value = '2.0';
+    scanSortBy = 'best_risk_reward';
+    scanSortDir = 'desc';
+  } else if (key === 'high_yield') {
+    if (yieldEl) yieldEl.value = '5';
+    scanSortBy = 'div_yield';
+    scanSortDir = 'desc';
+  } else if (key === 'high_growth') {
+    if (growthEl) growthEl.value = '15';
+    scanSortBy = 'revenue_growth_rate';
+    scanSortDir = 'desc';
+  } else if (key === 'watchlist') {
+    if (rrEl) rrEl.value = '0';
+    scanSortBy = 'best_risk_reward';
+    scanSortDir = 'desc';
+    if (typeof watchlistItems === 'undefined' || !Array.isArray(watchlistItems) || watchlistItems.length === 0) {
+      showAlert('自選清單目前為空，可點擊表格左側 ☆ 快速加入標的', 'info');
+    }
+  } else {
+    scanSortBy = 'best_risk_reward';
+    scanSortDir = 'desc';
+  }
+
+  syncScanPresetUi();
+  updateScanSortIndicators();
+  applyScanFilters();
+}
+
+function resetScanFilters() {
+  applyScanPreset('all');
 }
 
 function applyScanFiltersDebounced() {
@@ -451,7 +534,12 @@ function renderScanResultsPanel(data) {
   }
 
   if (titleEl) {
-    titleEl.textContent = `${results.length} / ${completeCount} 檔完整標的符合條件（盈虧比 ≥ ${rr}x）`;
+    const minY = document.getElementById('scan-filter-yield')?.value ?? '';
+    const extraTags = [];
+    if (minY !== '' && Number(minY) > 0) extraTags.push(`殖利率 ≥ ${minY}%`);
+    if (scanWatchlistOnly) extraTags.push('僅自選股');
+    const extraSuffix = extraTags.length ? ` · ${extraTags.join(' · ')}` : '';
+    titleEl.textContent = `${results.length} / ${completeCount} 檔完整標的符合條件（盈虧比 ≥ ${rr}x${extraSuffix}）`;
   }
   if (metaEl) {
     const parts = [];
@@ -970,7 +1058,9 @@ function renderSyncModalStatus(d) {
   }
 
   if (doneCount) {
-    if (d.workflow_phase === 'batch_revenue' || d.workflow_phase === 'batch_financials') {
+    if (d.workflow_phase === 'twse_base' && d.phase_total > 1) {
+      doneCount.textContent = `${d.phase_current || 0} / ${d.phase_total} 批`;
+    } else if (d.workflow_phase === 'batch_revenue' || d.workflow_phase === 'batch_financials') {
       doneCount.textContent = `${d.phase_current || 0} / ${d.phase_total || 0} 期`;
     } else {
       doneCount.textContent = `${d.current_index || 0} / ${d.total_stocks || 0}`;
@@ -1095,7 +1185,11 @@ function renderSharedWorkflowProgress(wf, options = {}) {
       if (statusText) statusText.textContent = sync.status_text || '正在進行整批資料同步...';
       if (countText) {
         const stepProgress =
-          sync.phase_total > 0 && (sync.workflow_phase === 'batch_revenue' || sync.workflow_phase === 'batch_financials' || sync.workflow_phase === 'stock_gap_fill')
+          sync.phase_total > 0 &&
+          ((sync.workflow_phase === 'twse_base' && sync.phase_total > 1) ||
+            sync.workflow_phase === 'batch_revenue' ||
+            sync.workflow_phase === 'batch_financials' ||
+            sync.workflow_phase === 'stock_gap_fill')
             ? `${sync.phase_current || 0}/${sync.phase_total} · `
             : '';
         countText.textContent = `${stepProgress}${pct.toFixed(1)}%`;

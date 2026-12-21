@@ -87,6 +87,7 @@ const crawlerState: CrawlerState = {
 let stopRequested = false;
 let startedEpochMs = 0;
 let gapPhaseStartedEpochMs = 0;
+let activeSyncAbort: AbortController | null = null;
 
 function logMsg(msg: string): void {
   const timeStr = new Date().toTimeString().slice(0, 8);
@@ -241,6 +242,7 @@ export function startBatchMopsCrawler(opts: {
   }
 
   stopRequested = false;
+  activeSyncAbort = new AbortController();
   startedEpochMs = Date.now();
   gapPhaseStartedEpochMs = 0;
   setMopsBatchRunning(true);
@@ -298,28 +300,68 @@ export function startBatchMopsCrawler(opts: {
         crawlerState.phase_percent = 10;
 
         if (opts.sync_twse_first !== false) {
-          logMsg(`【步驟 1/${totalPhases}】同步 TWSE 全市場基礎資料...`);
-          crawlerState.status_text = `【步驟 1/${totalPhases}】正在同步 TWSE 全市場日行情、公司清單與除權息...`;
-          const twseRes = await syncAllTwseData({ waitForExisting: true });
-          const twseErrors = Array.isArray(twseRes.errors) ? twseRes.errors.map(String) : [];
-          if (twseRes.waited_for_existing) {
-            logMsg(`【步驟 1/${totalPhases}】已等待前次背景同步完成並接續。`);
-          }
-          if (twseRes.skipped) {
-            logMsg(`【步驟 1/${totalPhases}】警告：TWSE 同步被略過（${twseErrors.join('；') || '已有同步執行中'}）。`);
-          } else if (!twseRes.critical_quote_ok) {
-            logMsg(`【步驟 1/${totalPhases}】警告：日行情未更新成功${twseErrors.length ? `（${twseErrors.join('；')}）` : ''}。`);
-          } else if (twseErrors.length > 0) {
-            logMsg(`【步驟 1/${totalPhases}】TWSE 基礎資料已保存（${twseErrors.length} 項次要項目失敗）。`);
-          } else {
-            logMsg(
-              `【步驟 1/${totalPhases}】TWSE 全市場基礎資料已更新（基準日 ${String(
-                twseRes.last_quote_date || '最新'
-              )} · 上市公司 ${String(twseRes.companies_count ?? 0)} 檔）。`
-            );
+          logMsg(`【步驟 1/${totalPhases}】同步 TWSE 全市場基礎資料與批量股價...`);
+          crawlerState.status_text = `【步驟 1/${totalPhases}】正在同步 TWSE 公司資料與 yfinance 批量股價...`;
+          let lastLoggedChunk = 0;
+          const twseRes = await syncAllTwseData({
+            waitForExisting: true,
+            signal: activeSyncAbort.signal,
+            onPriceProgress: (info) => {
+              const totalChunks = Math.max(1, info.totalChunks || 1);
+              const chunkIdx = Math.max(1, Math.min(totalChunks, info.chunkIndex || 1));
+              const chunkPct = round1((chunkIdx / totalChunks) * 100);
+              crawlerState.phase_current = chunkIdx;
+              crawlerState.phase_total = totalChunks;
+              crawlerState.phase_percent = chunkPct;
+              crawlerState.percent = round1(5 * (chunkIdx / totalChunks));
+              crawlerState.current_stock = info.lastStockId || '';
+              crawlerState.current_name =
+                info.phase === 'unified'
+                  ? 'yfinance 整合股價'
+                  : info.phase === 'annual'
+                  ? 'yfinance 年度股價'
+                  : 'yfinance 最新股價';
+              crawlerState.status_text = `【步驟 1/${totalPhases}】yfinance 批量寫入股價 第 ${chunkIdx}/${totalChunks} 批（已處理 ${info.processed}/${info.total} 檔）`;
+              if (chunkIdx !== lastLoggedChunk && (chunkIdx === 1 || chunkIdx === totalChunks || chunkIdx % 2 === 0)) {
+                lastLoggedChunk = chunkIdx;
+                logMsg(
+                  `【步驟 1/${totalPhases}】股價批次 ${chunkIdx}/${totalChunks} 已寫入 SQLite（${info.processed}/${info.total} 檔）`
+                );
+              }
+            },
+          });
+          if (!stopRequested) {
+            const twseErrors = Array.isArray(twseRes.errors) ? twseRes.errors.map(String) : [];
+            if (twseRes.waited_for_existing) {
+              logMsg(`【步驟 1/${totalPhases}】已等待前次背景同步完成並接續。`);
+            }
+            if (twseRes.skipped) {
+              logMsg(`【步驟 1/${totalPhases}】警告：TWSE 同步被略過（${twseErrors.join('；') || '已有同步執行中'}）。`);
+            } else if (!twseRes.critical_quote_ok) {
+              logMsg(`【步驟 1/${totalPhases}】警告：日行情未更新成功${twseErrors.length ? `（${twseErrors.join('；')}）` : ''}。`);
+            } else if (twseErrors.length > 0) {
+              logMsg(`【步驟 1/${totalPhases}】TWSE 基礎資料已保存（${twseErrors.length} 項次要項目失敗）。`);
+            } else {
+              logMsg(
+                `【步驟 1/${totalPhases}】TWSE 全市場基礎資料已更新（基準日 ${String(
+                  twseRes.last_quote_date || '最新'
+                )} · 上市公司 ${String(twseRes.companies_count ?? 0)} 檔）。`
+              );
+            }
           }
         }
-        crawlerState.phase_current = 1;
+        if (stopRequested) {
+          crawlerState.workflow_phase = 'aborted';
+          logMsg('收到使用者中斷指令，停止更新（已寫入批次股價皆已保存）。');
+          crawlerState.status_text = '已手動中斷（已同步股價已保存）';
+          persistFullSyncCheckpoint('aborted');
+          return;
+        }
+        if (crawlerState.phase_total <= 1) {
+          crawlerState.phase_current = 1;
+        } else {
+          crawlerState.phase_current = crawlerState.phase_total;
+        }
         crawlerState.phase_percent = 100;
         crawlerState.percent = 5.0;
 
@@ -408,7 +450,7 @@ export function startBatchMopsCrawler(opts: {
         }
       }
 
-      // Phase 4 (or Phase 1 for targeted subset): Residual missing stock repair (FMNPTK annual price + edge missing quarters)
+      // Phase 4 (or Phase 1 for targeted subset): Residual missing stock repair (yfinance annual price + edge missing quarters)
       const gapPhaseIdx = isTargetedSubset ? 1 : 4;
       const gapStartPct = isTargetedSubset ? 0 : 72;
       const gapEndPct = shouldAutoScan ? (isTargetedSubset ? 88 : 92) : 100;
@@ -554,11 +596,19 @@ export function startBatchMopsCrawler(opts: {
         }
       }
     } catch (err) {
-      crawlerState.workflow_phase = 'failed';
-      logMsg(`批次更新異常中止: ${(err as Error).message}`);
-      crawlerState.status_text = `執行失敗: ${(err as Error).message}`;
-      persistFullSyncCheckpoint('failed');
+      if (stopRequested) {
+        crawlerState.workflow_phase = 'aborted';
+        logMsg('收到使用者中斷指令，已停止更新（已寫入資料皆已保存）。');
+        crawlerState.status_text = '已手動中斷（已同步部分已保存）';
+        persistFullSyncCheckpoint('aborted');
+      } else {
+        crawlerState.workflow_phase = 'failed';
+        logMsg(`批次更新異常中止: ${(err as Error).message}`);
+        crawlerState.status_text = `執行失敗: ${(err as Error).message}`;
+        persistFullSyncCheckpoint('failed');
+      }
     } finally {
+      activeSyncAbort = null;
       setMopsBatchRunning(false);
     }
 
@@ -632,6 +682,9 @@ export function startBatchMopsCrawler(opts: {
 
 export function stopBatchMopsCrawler(): void {
   stopRequested = true;
+  if (activeSyncAbort && !activeSyncAbort.signal.aborted) {
+    activeSyncAbort.abort();
+  }
   logMsg('正在請求停止批次更新...');
 }
 

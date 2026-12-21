@@ -156,6 +156,39 @@ function parseRetryAfterMs(headerVal: string | null): number | null {
   return null;
 }
 
+export function describeFetchError(err: unknown): string {
+  if (!(err instanceof Error)) return String(err);
+  const cause = (err as { cause?: { code?: unknown; message?: unknown } }).cause;
+  const code = cause?.code ? String(cause.code) : '';
+  const causeMsg = cause?.message ? String(cause.message) : '';
+  if (code && causeMsg) return `${err.message} (${code}: ${causeMsg})`;
+  if (code) return `${err.message} (${code})`;
+  if (causeMsg) return `${err.message} (${causeMsg})`;
+  return err.message;
+}
+
+export function isConnectTimeoutError(err: unknown): boolean {
+  const text = describeFetchError(err).toUpperCase();
+  return (
+    text.includes('UND_ERR_CONNECT_TIMEOUT') ||
+    text.includes('CONNECT TIMEOUT') ||
+    text.includes('ETIMEDOUT') ||
+    text.includes('ECONNREFUSED') ||
+    text.includes('EHOSTUNREACH') ||
+    text.includes('ENOTFOUND') ||
+    text.includes('EAI_AGAIN')
+  );
+}
+
+export function isTwseHostUrl(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return host === 'openapi.twse.com.tw' || host === 'www.twse.com.tw' || host === 'twse.com.tw';
+  } catch {
+    return false;
+  }
+}
+
 export async function fetchWithRetry(
   url: string,
   init: RequestInit = {},
@@ -166,6 +199,11 @@ export async function fetchWithRetry(
   const baseDelayMs = Math.max(50, options.baseDelayMs ?? 350);
   const maxDelayMs = Math.max(baseDelayMs, options.maxDelayMs ?? 6_000);
   const limiter = getHostLimiter(options.hostKey || url);
+  const twseHost = isTwseHostUrl(url);
+
+  if (twseHost && isTwseBlocked()) {
+    throw new Error('TWSE host cooldown active (recent connection timeout)');
+  }
 
   let lastError: Error | null = null;
 
@@ -173,16 +211,26 @@ export async function fetchWithRetry(
     try {
       const resp = await limiter.run(async () => {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(new Error(`Timeout after ${timeoutMs}ms: ${url}`)), timeoutMs);
+        const timer = setTimeout(
+          () => controller.abort(new Error(`Timeout after ${timeoutMs}ms: ${url}`)),
+          timeoutMs
+        );
+        const signal = init.signal
+          ? AbortSignal.any([init.signal, controller.signal])
+          : controller.signal;
         try {
           return await fetch(url, {
             ...init,
-            signal: init.signal ?? controller.signal,
+            signal,
           });
         } finally {
           clearTimeout(timer);
         }
       });
+
+      if (twseHost) {
+        resetTwseCircuitBreaker();
+      }
 
       if (resp.status === 429 || (resp.status >= 500 && resp.status <= 504)) {
         if (resp.status === 429) {
@@ -204,9 +252,19 @@ export async function fetchWithRetry(
       }
       return resp;
     } catch (err) {
-      lastError = err instanceof Error ? err : new Error(String(err));
+      const rawErr = err instanceof Error ? err : new Error(String(err));
+      const detail = describeFetchError(rawErr);
+      lastError = new Error(detail);
+      (lastError as { cause?: unknown }).cause = (rawErr as { cause?: unknown }).cause ?? rawErr;
+
       if (init.signal?.aborted) {
         limiter.failures += 1;
+        break;
+      }
+      // Do not hammer an unreachable TWSE host with repeated retries on connect timeout
+      if (twseHost && isConnectTimeoutError(rawErr)) {
+        limiter.failures += 1;
+        tripTwseCircuitBreaker(undefined, detail);
         break;
       }
       if (attempt < maxRetries) {
@@ -246,5 +304,54 @@ export function tripFinMindCircuitBreaker(
 
 export function resetFinMindCircuitBreaker(): void {
   finmindBlockedUntilMs = 0;
+}
+
+let twseBlockedUntilMs = 0;
+let twseLastBlockReason = '';
+
+export function isTwseBlocked(nowMs = Date.now()): boolean {
+  return twseBlockedUntilMs > nowMs;
+}
+
+export function getTwseBlockInfo(nowMs = Date.now()): {
+  blocked: boolean;
+  retry_after_seconds: number;
+  reason: string;
+} {
+  if (twseBlockedUntilMs <= nowMs) {
+    return { blocked: false, retry_after_seconds: 0, reason: '' };
+  }
+  return {
+    blocked: true,
+    retry_after_seconds: Math.max(1, Math.ceil((twseBlockedUntilMs - nowMs) / 1000)),
+    reason: twseLastBlockReason,
+  };
+}
+
+export function tripTwseCircuitBreaker(
+  cooldownMs = 15 * 60 * 1000,
+  reason = 'TWSE host unreachable'
+): void {
+  const wasBlocked = isTwseBlocked();
+  const target = Date.now() + Math.max(10_000, cooldownMs);
+  if (target > twseBlockedUntilMs) {
+    twseBlockedUntilMs = target;
+    const shortReason = isConnectTimeoutError(new Error(reason))
+      ? '連線逾時（TWSE 暫時無法連通）'
+      : reason.slice(0, 120);
+    twseLastBlockReason = shortReason;
+    if (!wasBlocked) {
+      console.info(
+        `[TWSE] ${shortReason}，已暫停重試 ${Math.round(
+          cooldownMs / 60000
+        )} 分鐘並保留本地資料庫既有資料`
+      );
+    }
+  }
+}
+
+export function resetTwseCircuitBreaker(): void {
+  twseBlockedUntilMs = 0;
+  twseLastBlockReason = '';
 }
 

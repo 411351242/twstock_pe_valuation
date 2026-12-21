@@ -87,9 +87,9 @@ export class MarketDatabase {
 
   private initSchema(): void {
     this.db.exec(`
-      PRAGMA journal_mode = WAL;
+      PRAGMA journal_mode = DELETE;
       PRAGMA synchronous = NORMAL;
-      PRAGMA busy_timeout = 5000;
+      PRAGMA busy_timeout = 10000;
 
       CREATE TABLE IF NOT EXISTS companies (
         stock_id TEXT PRIMARY KEY,
@@ -143,6 +143,8 @@ export class MarketDatabase {
         price_high REAL DEFAULT 0,
         price_low REAL DEFAULT 0,
         avg_close REAL DEFAULT 0,
+        adj_avg_close REAL DEFAULT 0,
+        adj_close_end REAL DEFAULT 0,
         trade_volume REAL DEFAULT 0,
         PRIMARY KEY (stock_id, year)
       );
@@ -299,6 +301,19 @@ export class MarketDatabase {
     for (const [col, def] of migrations) {
       if (!mopsCols.has(col)) {
         this.db.exec(`ALTER TABLE mops_financial_reports ADD COLUMN ${col} ${def}`);
+      }
+    }
+
+    const annualPriceCols = new Set(
+      (this.db.prepare('PRAGMA table_info(annual_prices)').all() as Array<{ name: string }>).map((c) => c.name)
+    );
+    const annualMigrations: Array<[string, string]> = [
+      ['adj_avg_close', 'REAL DEFAULT 0'],
+      ['adj_close_end', 'REAL DEFAULT 0'],
+    ];
+    for (const [col, def] of annualMigrations) {
+      if (!annualPriceCols.has(col)) {
+        this.db.exec(`ALTER TABLE annual_prices ADD COLUMN ${col} ${def}`);
       }
     }
 
@@ -587,8 +602,8 @@ export class MarketDatabase {
     if (!rows.length) return;
     const stmt = this.db.prepare(`
       INSERT OR REPLACE INTO annual_prices (
-        stock_id, year, year_tw, price_high, price_low, avg_close, trade_volume
-      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        stock_id, year, year_tw, price_high, price_low, avg_close, adj_avg_close, adj_close_end, trade_volume
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     this.runInTransaction(() => {
       for (const r of rows) {
@@ -599,6 +614,8 @@ export class MarketDatabase {
           r.price_high || 0,
           r.price_low || 0,
           r.avg_close || 0,
+          r.adj_avg_close || 0,
+          r.adj_close_end || 0,
           r.trade_volume || 0
         );
       }
@@ -918,7 +935,7 @@ export class MarketDatabase {
     return this.db.prepare('SELECT * FROM stock_data_flags ORDER BY updated_at DESC').all() as any[];
   }
 
-  checkpointWal(): {
+  checkpointWal(mode: 'PASSIVE' | 'TRUNCATE' = 'PASSIVE'): {
     ok: boolean;
     busy: number;
     log: number;
@@ -926,7 +943,14 @@ export class MarketDatabase {
     error?: string;
   } {
     try {
-      const row = this.db.prepare('PRAGMA wal_checkpoint(TRUNCATE);').get() as
+      const modeRow = this.db.prepare('PRAGMA journal_mode;').get() as
+        | { journal_mode?: string }
+        | undefined;
+      if (String(modeRow?.journal_mode ?? '').toLowerCase() !== 'wal') {
+        return { ok: true, busy: 0, log: 0, checkpointed: 0 };
+      }
+      const pragma = mode === 'TRUNCATE' ? 'PRAGMA wal_checkpoint(TRUNCATE);' : 'PRAGMA wal_checkpoint(PASSIVE);';
+      const row = this.db.prepare(pragma).get() as
         | { busy?: number; log?: number; checkpointed?: number }
         | undefined;
       return {
@@ -976,7 +1000,7 @@ export class MarketDatabase {
   }
 
   close(): void {
-    this.checkpointWal();
+    this.checkpointWal('TRUNCATE');
     this.db.close();
   }
 }

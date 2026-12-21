@@ -761,3 +761,113 @@ test('Step 8 handles price above upper bound (0), price below lower bound (min d
   );
 });
 
+test('peValuation keeps PE and PB valuation channels strictly unadjusted while exposing adj_avg_close and adj_close_end on tables', () => {
+  const peSid = 'T9006';
+  const monthly = makeMonthlySequence(peSid, 2026, 6, 18, () => 12);
+  const income: IncomeStatementRow[] = [
+    { stock_id: peSid, year: 2026, quarter: 2, company_name: '測試', revenue: 1_500_000, net_income: 250_000, eps_basic: 2.5, operating_profit: 350_000 },
+    { stock_id: peSid, year: 2026, quarter: 1, company_name: '測試', revenue: 1_500_000, net_income: 250_000, eps_basic: 2.5, operating_profit: 350_000 },
+    { stock_id: peSid, year: 2025, quarter: 4, company_name: '測試', revenue: 1_500_000, net_income: 250_000, eps_basic: 2.5, operating_profit: 350_000 },
+    { stock_id: peSid, year: 2025, quarter: 3, company_name: '測試', revenue: 1_500_000, net_income: 250_000, eps_basic: 2.5, operating_profit: 350_000 },
+  ];
+  const unadjPrices: AnnualPriceRow[] = [
+    { stock_id: peSid, year: 2024, year_tw: '113', price_high: 120, price_low: 80, avg_close: 100, trade_volume: 1000 },
+    { stock_id: peSid, year: 2025, year_tw: '114', price_high: 140, price_low: 95, avg_close: 120, trade_volume: 1000 },
+  ];
+  const withAdjPrices: AnnualPriceRow[] = [
+    { stock_id: peSid, year: 2024, year_tw: '113', price_high: 120, price_low: 80, avg_close: 100, adj_avg_close: 84.567, adj_close_end: 91.234, trade_volume: 1000 },
+    { stock_id: peSid, year: 2025, year_tw: '114', price_high: 140, price_low: 95, avg_close: 120, adj_avg_close: 108.42, adj_close_end: 116.8, trade_volume: 1000 },
+  ];
+
+  let baselineBestRr = 0;
+  let baselineConUpper = 0;
+  withSyntheticStock(
+    peSid,
+    () => {
+      const res = peValuation({ stock_id: peSid, cash_div: 2, eps_by_year: { 2024: 10, 2025: 10 } });
+      assert.equal(res.status, '完成');
+      baselineBestRr = Number(res.best_risk_reward);
+      baselineConUpper = (res.price_range_conservative as { price_upper: number }).price_upper;
+    },
+    { monthly, income, prices: unadjPrices, bwibbu: { close_price: 115, pe_ratio: 11.5 } }
+  );
+
+  withSyntheticStock(
+    peSid,
+    () => {
+      const res = peValuation({ stock_id: peSid, cash_div: 2, eps_by_year: { 2024: 10, 2025: 10 } });
+      assert.equal(res.status, '完成');
+      assert.equal(res.best_risk_reward, baselineBestRr);
+      assert.equal((res.price_range_conservative as { price_upper: number }).price_upper, baselineConUpper);
+      const peTable = res.pe_table as Array<{ year: number; avg_close: number; adj_avg_close?: number; adj_close_end?: number }>;
+      const row2024 = peTable.find((r) => r.year === 2024);
+      assert.ok(row2024);
+      assert.equal(row2024.avg_close, 100);
+      assert.equal(row2024.adj_avg_close, 84.57);
+      assert.equal(row2024.adj_close_end, 91.23);
+    },
+    { monthly, income, prices: withAdjPrices, bwibbu: { close_price: 115, pe_ratio: 11.5 } }
+  );
+
+  // Also verify PB mode exposes adj_avg_close & adj_close_end on pb_table without altering PB range
+  const pbSid = 'T9007';
+  const pbMops: MopsReportRow[] = [2024, 2025].flatMap((yr) =>
+    [1, 2, 3, 4].map((q) => ({
+      stock_id: pbSid,
+      year: yr,
+      quarter: q,
+      revenue: 500_000,
+      gross_profit: 300_000,
+      operating_profit: 200_000,
+      net_income: 150_000,
+      eps_basic: 1.5,
+      operating_expenses: 100_000,
+      non_op_income_expenses: 0,
+      total_assets: 10_000_000,
+      total_liabilities: 6_000_000,
+      total_equity: 4_000_000, // BVPS = 40 (100M shares, 1000 unit)
+      current_assets: 0,
+      current_liabilities: 0,
+      cash_and_equivalents: 0,
+      inventories: 0,
+      accounts_receivable: 0,
+      accounts_payable: 0,
+      fixed_assets: 0,
+      share_capital: 1_000_000,
+      cfo: 100_000,
+      cfi: -10_000,
+      cff: 0,
+      capex: 10_000,
+      fcf: 90_000,
+      auditor_opinion: '無保留意見',
+      is_unqualified_opinion: 1,
+      is_estimated: false,
+    }))
+  );
+  withSyntheticStock(
+    pbSid,
+    () => {
+      const pbRes = peValuation({ stock_id: pbSid, cash_div: 2 });
+      assert.equal(pbRes.status, '完成');
+      assert.equal(pbRes.valuation_mode, 'PB');
+      const pbTable = pbRes.pb_table as Array<{ year: number; avg_close: number; adj_avg_close?: number; adj_close_end?: number }>;
+      const pb2025 = pbTable.find((r) => r.year === 2025);
+      assert.ok(pb2025);
+      assert.equal(pb2025.avg_close, 65);
+      assert.equal(pb2025.adj_avg_close, 58.12);
+      assert.equal(pb2025.adj_close_end, 61.34);
+    },
+    {
+      company: { industry_code: '17', industry_name: '金融保險業', ind_code: '17', ind_name: '金融保險業', industry: '金融保險業' },
+      monthly: makeMonthlySequence(pbSid, 2026, 6, 18, () => 8),
+      mops: pbMops,
+      prices: [
+        { stock_id: pbSid, year: 2024, year_tw: '113', price_high: 70, price_low: 48, avg_close: 58, adj_avg_close: 49.5, adj_close_end: 53.2, trade_volume: 1000 },
+        { stock_id: pbSid, year: 2025, year_tw: '114', price_high: 78, price_low: 54, avg_close: 65, adj_avg_close: 58.123, adj_close_end: 61.344, trade_volume: 1000 },
+      ],
+      bwibbu: { close_price: 60, pb_ratio: 1.5, pe_ratio: 10 },
+    }
+  );
+});
+
+

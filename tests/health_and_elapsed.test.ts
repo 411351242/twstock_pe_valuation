@@ -70,45 +70,48 @@ test('evaluateTrafficLight assigns red/yellow/green accurately from dimension ra
 });
 
 test('SQLite sync_checkpoints and stock_data_flags persist and clear cleanly', () => {
-  store.db.upsertSyncCheckpoint({
-    run_key: '__test_checkpoint__',
-    status: 'aborted',
-    phase: 'stock_gap_fill',
-    phase_label: '缺漏股價補齊',
-    last_stock_id: '2514',
-    last_stock_name: '龍邦',
-    processed_count: 10,
-    total_count: 50,
-    message: 'test checkpoint',
-  });
-  const cp = store.db.getSyncCheckpoint('__test_checkpoint__');
-  assert.ok(cp);
-  assert.equal(cp.status, 'aborted');
-  assert.equal(cp.last_stock_id, '2514');
-
-  store.db.upsertStockDataFlag({
-    stock_id: '2514',
-    dimension: '__test_dim__',
-    reason_code: 'transient_timeout',
-    source: 'twse_fmnptk',
-    detail: 'timeout 18s',
-    increment_retry: true,
-  });
-  store.db.upsertStockDataFlag({
-    stock_id: '2514',
-    dimension: '__test_dim__',
-    reason_code: 'transient_timeout',
-    source: 'twse_fmnptk',
-    detail: 'timeout again',
-    increment_retry: true,
-  });
-  const flags = store.db.getStockDataFlags('__test_dim__');
-  assert.equal(flags.length, 1);
-  assert.equal(flags[0].retry_count, 2);
-
-  // Clean up test rows
   store.db.clearStockDataFlag('2514', '__test_dim__');
   store.db.db.prepare('DELETE FROM sync_checkpoints WHERE run_key = ?').run('__test_checkpoint__');
+  try {
+    store.db.upsertSyncCheckpoint({
+      run_key: '__test_checkpoint__',
+      status: 'aborted',
+      phase: 'stock_gap_fill',
+      phase_label: '缺漏股價補齊',
+      last_stock_id: '2514',
+      last_stock_name: '龍邦',
+      processed_count: 10,
+      total_count: 50,
+      message: 'test checkpoint',
+    });
+    const cp = store.db.getSyncCheckpoint('__test_checkpoint__');
+    assert.ok(cp);
+    assert.equal(cp.status, 'aborted');
+    assert.equal(cp.last_stock_id, '2514');
+
+    store.db.upsertStockDataFlag({
+      stock_id: '2514',
+      dimension: '__test_dim__',
+      reason_code: 'transient_timeout',
+      source: 'twse_fmnptk',
+      detail: 'timeout 18s',
+      increment_retry: true,
+    });
+    store.db.upsertStockDataFlag({
+      stock_id: '2514',
+      dimension: '__test_dim__',
+      reason_code: 'transient_timeout',
+      source: 'twse_fmnptk',
+      detail: 'timeout again',
+      increment_retry: true,
+    });
+    const flags = store.db.getStockDataFlags('__test_dim__');
+    assert.equal(flags.length, 1);
+    assert.equal(flags[0].retry_count, 2);
+  } finally {
+    store.db.clearStockDataFlag('2514', '__test_dim__');
+    store.db.db.prepare('DELETE FROM sync_checkpoints WHERE run_key = ?').run('__test_checkpoint__');
+  }
 });
 
 test('classifyFetchError maps timeout, rate limit, and network errors accurately', () => {

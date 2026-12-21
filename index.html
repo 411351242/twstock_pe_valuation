@@ -17,7 +17,7 @@
       document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"><\/script>');
     }
   </script>
-  <link rel="stylesheet" href="./public/styles.css?v=20261221d" />
+  <link rel="stylesheet" href="./public/styles.css?v=20261221e" />
 </head>
 
 <body>
@@ -249,7 +249,13 @@
         <div class="two-col two-col-stretch">
           <div class="card">
             <div class="card-title card-title-between river-card-head">
-              <span id="chart-river-title">歷史本益比河流圖</span>
+              <div class="card-title-group">
+                <span id="chart-river-title">歷史本益比河流圖</span>
+                <div class="timescale-tab-bar eps-mode-tabs" id="river-price-mode-tabs" role="tablist" aria-label="河流圖股價基準切換">
+                  <button type="button" class="ts-tab active" data-mode="unadjusted" onclick="switchRiverPriceMode('unadjusted')">未還原</button>
+                  <button type="button" class="ts-tab" data-mode="adjusted" onclick="switchRiverPriceMode('adjusted')">還原權息</button>
+                </div>
+              </div>
               <div class="river-price-summary">
                 <span class="river-price-label">目前收盤價</span>
                 <span class="river-price-value" id="m-price-cur">—</span>
@@ -764,12 +770,27 @@
           <button type="button" class="btn-secondary" id="btn-scan-open-sync" onclick="openMasterSyncModal()">
             前往資料同步
           </button>
+          <button type="button" class="btn-ghost" id="btn-scan-reset" onclick="resetScanFilters()">
+            重設篩選
+          </button>
+        </div>
+
+        <div class="scan-preset-bar" role="group" aria-label="快速策略預設">
+          <span class="scan-preset-label">快速策略</span>
+          <div class="timescale-tab-bar scan-preset-tabs" id="scan-preset-tabs">
+            <button type="button" class="ts-tab active" data-preset="all" onclick="applyScanPreset('all')">全部達標</button>
+            <button type="button" class="ts-tab" data-preset="tier3" onclick="applyScanPreset('tier3')">嚴選 Tier 3</button>
+            <button type="button" class="ts-tab" data-preset="high_rr" onclick="applyScanPreset('high_rr')">高盈虧比 ≥2x</button>
+            <button type="button" class="ts-tab" data-preset="high_yield" onclick="applyScanPreset('high_yield')">高殖利率 ≥5%</button>
+            <button type="button" class="ts-tab" data-preset="high_growth" onclick="applyScanPreset('high_growth')">高成長 ≥15%</button>
+            <button type="button" class="ts-tab" data-preset="watchlist" onclick="applyScanPreset('watchlist')">只看自選股</button>
+          </div>
         </div>
 
         <div id="scan-filter-bar" class="scan-filter-grid">
           <div class="field-group">
             <label for="scan-filter-rr">最低盈虧比</label>
-            <select id="scan-filter-rr" onchange="applyScanFilters()">
+            <select id="scan-filter-rr" onchange="onScanManualFilterChange()">
               <option value="0">不限</option>
               <option value="1.0">&ge; 1.0x</option>
               <option value="1.5" selected>&ge; 1.5x</option>
@@ -780,13 +801,13 @@
           </div>
           <div class="field-group">
             <label for="scan-filter-industry">產業別</label>
-            <select id="scan-filter-industry" onchange="applyScanFilters()">
+            <select id="scan-filter-industry" onchange="onScanManualFilterChange()">
               <option value="">全部產業</option>
             </select>
           </div>
           <div class="field-group">
             <label for="scan-filter-tier">評級</label>
-            <select id="scan-filter-tier" onchange="applyScanFilters()">
+            <select id="scan-filter-tier" onchange="onScanManualFilterChange()">
               <option value="">全部</option>
               <option value="3">Tier 3 · 指標幾乎符合</option>
               <option value="2">Tier 2 · 指標部分符合</option>
@@ -804,7 +825,11 @@
           </div>
           <div class="field-group">
             <label for="scan-filter-growth">最低成長 (%)</label>
-            <input id="scan-filter-growth" type="number" step="5" placeholder="10" onchange="applyScanFilters()" />
+            <input id="scan-filter-growth" type="number" step="5" placeholder="10" onchange="onScanManualFilterChange()" />
+          </div>
+          <div class="field-group">
+            <label for="scan-filter-yield">最低殖利率 (%)</label>
+            <input id="scan-filter-yield" type="number" step="0.5" min="0" placeholder="0" onchange="onScanManualFilterChange()" />
           </div>
           <div class="field-group">
             <label for="scan-filter-search">搜尋</label>
@@ -1164,11 +1189,11 @@
     資料來源：<a href="https://openapi.twse.com.tw" target="_blank" rel="noopener noreferrer">TWSE OpenAPI</a> · MOPS · TDCC
   </footer>
 
-  <script src="./public/js/core.js?v=20261221d"></script>
+  <script src="./public/js/core.js?v=20261221e"></script>
   <script src="./public/js/shareholding.js?v=20261220b"></script>
   <script src="./public/js/financials.js?v=20261221d"></script>
-  <script src="./public/js/valuation.js?v=20261221d"></script>
-  <script src="./public/js/scanner.js?v=20261221d"></script>
+  <script src="./public/js/valuation.js?v=20261221e"></script>
+  <script src="./public/js/scanner.js?v=20261221e"></script>
   <script src="./public/js/watchlist.js?v=20261221a"></script>
 </body>
 

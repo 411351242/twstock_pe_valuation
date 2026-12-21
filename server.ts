@@ -103,6 +103,12 @@ export function parseScanFilterQuery(q: Record<string, any>): ScanFilterOptions 
       ? Math.max(-100, Math.min(100, rawMinMargin))
       : null;
 
+  const rawMinYield = q.min_yield !== undefined && q.min_yield !== '' ? Number(q.min_yield) : null;
+  const minYield =
+    rawMinYield !== null && Number.isFinite(rawMinYield)
+      ? Math.max(0, Math.min(100, rawMinYield))
+      : null;
+
   const rawMode = String(q.mode ?? 'ALL').toUpperCase();
   const mode: 'ALL' | 'PE' | 'PB' = rawMode === 'PE' || rawMode === 'PB' ? rawMode : 'ALL';
 
@@ -133,6 +139,7 @@ export function parseScanFilterQuery(q: Record<string, any>): ScanFilterOptions 
     mode,
     min_growth: minGrowth,
     min_margin: minMargin,
+    min_yield: minYield,
     search: q.search ? String(q.search).trim().slice(0, 64) : undefined,
     sort_by: sortBy,
     sort_dir: sortDir,
@@ -314,6 +321,8 @@ export function createApp(): Express {
         price_high: r.price_high,
         price_low: r.price_low,
         avg_close: r.avg_close,
+        adj_avg_close: r.adj_avg_close ?? null,
+        adj_close_end: r.adj_close_end ?? null,
       }))
     );
   });

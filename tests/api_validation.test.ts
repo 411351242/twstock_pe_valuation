@@ -2,8 +2,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { AddressInfo } from 'node:net';
-import { createApp } from '../server.js';
+import { createApp, parseScanFilterQuery } from '../server.js';
 import { store } from '../src/store.js';
+
+test('parseScanFilterQuery parses bounded min_yield and stock_ids cleanly', () => {
+  const f1 = parseScanFilterQuery({ min_yield: '4.5', stock_ids: '2330, 2317' });
+  assert.equal(f1.min_yield, 4.5);
+  assert.deepEqual(f1.stock_ids, ['2330', '2317']);
+
+  const fClamp = parseScanFilterQuery({ min_yield: '250', rr_threshold: '-2' });
+  assert.equal(fClamp.min_yield, 100);
+  assert.equal(fClamp.rr_threshold, 0);
+
+  const fNeg = parseScanFilterQuery({ min_yield: '-5' });
+  assert.equal(fNeg.min_yield, 0);
+});
 
 async function withServer(fn: (baseUrl: string) => Promise<void>): Promise<void> {
   const app = createApp();

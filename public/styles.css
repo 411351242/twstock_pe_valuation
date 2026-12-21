@@ -3053,6 +3053,11 @@ a:focus-visible {
   font-weight: 700;
 }
 
+.ts-tab:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
 .inline-search-input {
   height: 32px;
   padding: 0 10px;
@@ -3074,16 +3079,35 @@ a:focus-visible {
   flex-wrap: wrap;
 }
 
+.scan-preset-bar {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.scan-preset-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.scan-preset-tabs {
+  flex-wrap: wrap;
+}
+
 .scan-primary-btn {
   min-width: 168px;
 }
 
 .scan-filter-grid {
-  margin-top: 14px;
-  padding-top: 14px;
+  margin-top: 12px;
+  padding-top: 12px;
   border-top: 1px solid var(--border);
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   gap: 10px;
   align-items: end;
 }

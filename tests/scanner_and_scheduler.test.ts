@@ -129,6 +129,23 @@ test('filterAndSortScanResults filters by RR, mode, industry, tier, min_growth, 
   const bySearch = filterAndSortScanResults(SAMPLE_SCAN_ROWS, { rr_threshold: 0, search: '富邦' });
   assert.equal(bySearch.length, 1);
   assert.equal(bySearch[0].stock_id, '2881');
+
+  // min_yield computes cash_div / price_current * 100 fallback when div_yield is absent
+  // 2881: 3.5 / 88 * 100 = 3.98%; 1101: 1.0 / 32 * 100 = 3.125%; 2330: 18 / 1050 * 100 = 1.71%
+  const highYield = filterAndSortScanResults(SAMPLE_SCAN_ROWS, { rr_threshold: 0, min_yield: 3.5 });
+  assert.deepEqual(
+    highYield.map((r) => r.stock_id),
+    ['2881']
+  );
+
+  const byIds = filterAndSortScanResults(SAMPLE_SCAN_ROWS, { rr_threshold: 0, stock_ids: ['1101', '2330'] });
+  assert.deepEqual(
+    byIds.map((r) => r.stock_id),
+    ['2330', '1101']
+  );
+
+  const emptyWatchlist = filterAndSortScanResults(SAMPLE_SCAN_ROWS, { rr_threshold: 0, stock_ids: ['__NONE__'] });
+  assert.equal(emptyWatchlist.length, 0);
 });
 
 test('formatScanResultsCsv emits UTF-8 BOM and neutralizes CSV formula injection', () => {

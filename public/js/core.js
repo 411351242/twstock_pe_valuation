@@ -139,6 +139,15 @@ function filterAndSortPublishedRows(rows, params) {
   const minGrowth = minGrowthRaw !== null && minGrowthRaw !== '' && Number.isFinite(Number(minGrowthRaw))
     ? Number(minGrowthRaw)
     : null;
+  const minYieldRaw = params.get('min_yield');
+  const minYield = minYieldRaw !== null && minYieldRaw !== '' && Number.isFinite(Number(minYieldRaw))
+    ? Number(minYieldRaw)
+    : null;
+  const stockIdsRaw = String(params.get('stock_ids') || '').trim();
+  const stockIdList = stockIdsRaw
+    ? stockIdsRaw.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean)
+    : [];
+  const stockIdSet = stockIdList.length > 0 ? new Set(stockIdList) : null;
   const allowedTiers = new Set(
     String(params.get('tier') || '')
       .split(',')
@@ -150,6 +159,10 @@ function filterAndSortPublishedRows(rows, params) {
   const filtered = (Array.isArray(rows) ? rows : []).filter((r) => {
     const rr = Number(r.best_risk_reward ?? r['最佳盈虧比'] ?? 0);
     if (rr < rrThreshold) return false;
+    if (stockIdSet) {
+      const sid = String(r.stock_id ?? r['股票代號'] ?? '').trim();
+      if (!stockIdSet.has(sid)) return false;
+    }
     if (modeFilter === 'PE' || modeFilter === 'PB') {
       const m = String(r.valuation_mode ?? r['估值模式'] ?? 'PE').toUpperCase();
       if (m !== modeFilter) return false;
@@ -166,6 +179,15 @@ function filterAndSortPublishedRows(rows, params) {
     if (minGrowth !== null) {
       const g = Number(r.revenue_growth_rate ?? r['營收成長率(%)'] ?? -999);
       if (g < minGrowth) return false;
+    }
+    if (minYield !== null) {
+      const rawYield = r.div_yield ?? r['殖利率(%)'];
+      const pCur = Number(r.price_current ?? r['目前股價'] ?? 0);
+      const cDiv = Number(r.cash_div ?? r['現金股利'] ?? 0);
+      const dy = rawYield !== undefined && rawYield !== null && Number.isFinite(Number(rawYield))
+        ? Number(rawYield)
+        : pCur > 0 ? (cDiv / pCur) * 100 : 0;
+      if (dy < minYield) return false;
     }
     if (searchFilter) {
       const sid = String(r.stock_id ?? r['股票代號'] ?? '').toLowerCase();
@@ -213,16 +235,19 @@ function escapePublishedCsvCell(val) {
 
 function formatPublishedScanCsv(rows) {
   const headers = [
-    '股票代號', '公司名稱', '產業別', '估值模式', '目前股價', '現金股利',
+    '股票代號', '公司名稱', '產業別', '估值模式', '目前股價', '現金股利', '殖利率(%)',
     '今年預估EPS', '明年預估EPS', '營收成長率(%)', '平均淨利率(%)',
     '保守股價下限', '保守股價上限', '不動股價下限', '不動股價上限',
     '保守盈虧比', '不動盈虧比', '最佳盈虧比', '分類', '分類等級',
   ];
   const lines = [headers.map(escapePublishedCsvCell).join(',')];
   for (const r of rows) {
+    const p = Number(r.price_current ?? r['目前股價'] ?? 0);
+    const d = Number(r.cash_div ?? r['現金股利'] ?? 0);
+    const dy = r.div_yield ?? r['殖利率(%)'] ?? (p > 0 ? Math.round((d / p) * 10000) / 100 : 0);
     lines.push([
       r.stock_id ?? r['股票代號'], r.company_name ?? r['公司名稱'], r.industry ?? r['產業別'],
-      r.valuation_mode ?? r['估值模式'] ?? 'PE', r.price_current ?? r['目前股價'], r.cash_div ?? r['現金股利'],
+      r.valuation_mode ?? r['估值模式'] ?? 'PE', r.price_current ?? r['目前股價'], r.cash_div ?? r['現金股利'], dy,
       r.eps_this_year ?? r['今年預估EPS'], r.eps_next_year ?? r['明年預估EPS'],
       r.revenue_growth_rate ?? r['營收成長率(%)'], r.avg_net_margin ?? r['平均淨利率(%)'],
       r.price_lower_con ?? r['股價下限（保守）'], r.price_upper_con ?? r['股價上限（保守）'],

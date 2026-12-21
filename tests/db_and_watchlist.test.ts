@@ -214,3 +214,51 @@ test('MarketDatabase checkpointWal flushes WAL writes into the single main sqlit
     cleanupTempDb(copyPath);
   }
 });
+
+test('MarketDatabase persists and reloads adjusted annual price columns (adj_avg_close, adj_close_end)', () => {
+  const tempFile = `test_adj_${process.pid}_${Date.now()}.sqlite`;
+  const db1 = new MarketDatabase(tempFile);
+  const fullPath = db1.dbPath;
+
+  try {
+    db1.upsertAnnualPrices([
+      {
+        stock_id: '2330',
+        year: 2025,
+        year_tw: '114',
+        price_high: 1160,
+        price_low: 780,
+        avg_close: 985.5,
+        adj_avg_close: 960.25,
+        adj_close_end: 1042.5,
+        trade_volume: 8_000_000_000,
+      },
+      {
+        stock_id: '2330',
+        year: 2024,
+        year_tw: '113',
+        price_high: 1080,
+        price_low: 580,
+        avg_close: 840,
+        trade_volume: 7_500_000_000,
+      },
+    ]);
+    db1.close();
+
+    const db2 = new MarketDatabase(path.basename(fullPath));
+    const snap = db2.loadAll();
+    const rows = (snap.annual_prices as any[]).filter((r) => r.stock_id === '2330');
+    assert.equal(rows.length, 2);
+    const y2025 = rows.find((r) => r.year === 2025);
+    const y2024 = rows.find((r) => r.year === 2024);
+    assert.equal(y2025.avg_close, 985.5);
+    assert.equal(y2025.adj_avg_close, 960.25);
+    assert.equal(y2025.adj_close_end, 1042.5);
+    assert.equal(y2024.adj_avg_close, 0);
+    assert.equal(y2024.adj_close_end, 0);
+    db2.close();
+  } finally {
+    cleanupTempDb(fullPath);
+  }
+});
+

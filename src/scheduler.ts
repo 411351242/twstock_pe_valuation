@@ -4,6 +4,7 @@ import {
 } from './backgroundPriceFiller.js';
 import { getFilingSeasonStatus, hasCrossedStatutoryDeadlineSince } from './mopsCalendar.js';
 import { store, SyncMode, syncTwseData } from './store.js';
+import { isYfinanceBlocked } from './yfinanceFallback.js';
 
 export interface SchedulerConfig {
   enabled: boolean;
@@ -254,6 +255,10 @@ export async function evaluateAndRunScheduledSync(
     return { triggered: false, reason: 'up_to_date' };
   }
 
+  if (!force && isYfinanceBlocked()) {
+    return { triggered: false, reason: 'yfinance_cooldown' };
+  }
+
   const syncMode: SyncMode =
     requestedMode ??
     decideScheduledSyncMode(
@@ -267,7 +272,7 @@ export async function evaluateAndRunScheduledSync(
   console.log(
     `[Scheduler] Triggering background TWSE sync (${reason}, mode=${syncMode}, season=${seasonInfo.season_label})...`
   );
-  const result = await syncTwseData(syncMode);
+  const result = await syncTwseData(syncMode, { force });
   const ok = shouldRecordSchedulerRun(result);
 
   if (ok) {
@@ -279,7 +284,7 @@ export async function evaluateAndRunScheduledSync(
       last_run_ok: true,
       last_run_quote_date: String(result.last_quote_date || ''),
     });
-  } else {
+  } else if (!result.twse_unreachable) {
     console.warn(`[Scheduler] Critical quote sync failed during (${reason}); keeping schedule eligible for retry.`);
   }
 

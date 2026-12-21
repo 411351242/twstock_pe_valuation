@@ -40,6 +40,7 @@ export interface ScanFilterOptions {
   mode?: 'ALL' | 'PE' | 'PB';
   min_growth?: number | null;
   min_margin?: number | null;
+  min_yield?: number | null;
   search?: string;
   sort_by?: ScanSortBy;
   sort_dir?: 'asc' | 'desc';
@@ -402,6 +403,14 @@ export function filterAndSortScanResults(
     opts.min_margin !== null && opts.min_margin !== undefined && Number.isFinite(Number(opts.min_margin))
       ? Number(opts.min_margin)
       : null;
+  const minYield =
+    opts.min_yield !== null && opts.min_yield !== undefined && Number.isFinite(Number(opts.min_yield))
+      ? Number(opts.min_yield)
+      : null;
+  const stockIdSet =
+    Array.isArray(opts.stock_ids) && opts.stock_ids.length > 0
+      ? new Set(opts.stock_ids.map((s) => String(s).trim()).filter(Boolean))
+      : null;
 
   const allowedTiers = new Set(
     String(opts.tier ?? '')
@@ -414,6 +423,11 @@ export function filterAndSortScanResults(
   const filtered = rows.filter((r) => {
     const rr = Number(r.best_risk_reward ?? r['最佳盈虧比'] ?? 0);
     if (rr < rrThreshold) return false;
+
+    if (stockIdSet) {
+      const sid = String(r.stock_id ?? r['股票代號'] ?? '').trim();
+      if (!stockIdSet.has(sid)) return false;
+    }
 
     if (modeFilter === 'PE' || modeFilter === 'PB') {
       const m = String(r.valuation_mode ?? r['估值模式'] ?? 'PE').toUpperCase();
@@ -439,6 +453,19 @@ export function filterAndSortScanResults(
     if (minMargin !== null) {
       const m = Number(r.avg_net_margin ?? r['平均淨利率(%)'] ?? -999);
       if (m < minMargin) return false;
+    }
+
+    if (minYield !== null) {
+      const rawYield = r.div_yield ?? r['殖利率(%)'];
+      const pCur = Number(r.price_current ?? r['目前股價'] ?? 0);
+      const cDiv = Number(r.cash_div ?? r['現金股利'] ?? 0);
+      const dy =
+        rawYield !== undefined && rawYield !== null && Number.isFinite(Number(rawYield))
+          ? Number(rawYield)
+          : pCur > 0
+          ? (cDiv / pCur) * 100
+          : 0;
+      if (dy < minYield) return false;
     }
 
     if (searchFilter) {

@@ -422,17 +422,24 @@ async function ensureAnnualPriceHistory(
   }
 
   const merged = new Map<number, AnnualPriceRow>(existing.map((r) => [r.year, { ...r }]));
-  const twseRes = await fetchTwseFmnptkAnnualPricesWithMeta(stockId);
-  const twseAnnual = twseRes.rows;
-  let usedSource = twseAnnual.length > 0 ? 'twse_fmnptk' : '';
-  for (const row of twseAnnual) {
+  const yfRes = await fetchAnnualPricesViaYfinanceBatch([stockId], desiredPriceYears, {
+    batchSize: 1,
+    retries: 1,
+    batchTimeoutMs: 45_000,
+  });
+  const yfRows = yfRes.rowsByStock.get(stockId) ?? [];
+  for (const row of yfRows) {
     const cur = merged.get(row.year);
     if (cur) {
       merged.set(row.year, {
         ...cur,
         price_high: Math.max(cur.price_high || 0, row.price_high),
         price_low: cur.price_low > 0 ? Math.min(cur.price_low, row.price_low) : row.price_low,
-        avg_close: cur.avg_close > 0 ? cur.avg_close : row.avg_close,
+        avg_close: row.avg_close > 0 ? row.avg_close : cur.avg_close,
+        adj_avg_close:
+          row.adj_avg_close && row.adj_avg_close > 0 ? row.adj_avg_close : cur.adj_avg_close,
+        adj_close_end:
+          row.adj_close_end && row.adj_close_end > 0 ? row.adj_close_end : cur.adj_close_end,
         trade_volume: Math.max(cur.trade_volume || 0, row.trade_volume),
       });
     } else {
@@ -440,105 +447,16 @@ async function ensureAnnualPriceHistory(
     }
   }
 
-  // Fallback 1: Python yfinance batch adapter (when installed in runtime)
-  let yfRowsCount = 0;
-  if (merged.size < desiredPriceYears) {
-    const yfRes = await fetchAnnualPricesViaYfinanceBatch([stockId], desiredPriceYears);
-    const yfRows = yfRes.rowsByStock.get(stockId) ?? [];
-    yfRowsCount = yfRows.length;
-    if (yfRows.length > 0) {
-      usedSource = usedSource ? `${usedSource}+yfinance` : 'yfinance';
-      for (const row of yfRows) {
-        const cur = merged.get(row.year);
-        if (cur) {
-          merged.set(row.year, {
-            ...cur,
-            price_high: Math.max(cur.price_high || 0, row.price_high),
-            price_low: cur.price_low > 0 ? Math.min(cur.price_low, row.price_low) : row.price_low,
-            avg_close: cur.avg_close > 0 ? cur.avg_close : row.avg_close,
-            trade_volume: Math.max(cur.trade_volume || 0, row.trade_volume),
-          });
-        } else {
-          merged.set(row.year, row);
-        }
-      }
-    }
-  }
-
-  // Fallback 2: FinMind only if still missing enough years and FinMind isn't blocked
-  if (merged.size < desiredPriceYears && !isFinMindBlocked()) {
-    const startYear = Math.max(2015, currentYear - Math.max(5, desiredPriceYears));
-    const dailyRows = await fetchFinMindDataset('TaiwanStockPrice', stockId, `${startYear}-01-01`);
-    if (dailyRows.length) {
-      const byYear = new Map<
-        number,
-        { hi: number; lo: number; closeSum: number; closeCount: number; vol: number }
-      >();
-
-      for (const r of dailyRows) {
-        const yr = parseInt(String(r.date || '').slice(0, 4), 10);
-        if (!Number.isInteger(yr) || yr < 1990) continue;
-        const hi = Number(r.max);
-        const lo = Number(r.min);
-        const close = Number(r.close);
-        const vol = Number(r.Trading_Volume ?? 0);
-        if (!Number.isFinite(hi) || hi <= 0) continue;
-
-        const acc = byYear.get(yr) ?? {
-          hi: -Infinity,
-          lo: Infinity,
-          closeSum: 0,
-          closeCount: 0,
-          vol: 0,
-        };
-        if (hi > acc.hi) acc.hi = hi;
-        if (Number.isFinite(lo) && lo > 0 && lo < acc.lo) acc.lo = lo;
-        if (Number.isFinite(close) && close > 0) {
-          acc.closeSum += close;
-          acc.closeCount += 1;
-        }
-        if (Number.isFinite(vol) && vol > 0) acc.vol += vol;
-        byYear.set(yr, acc);
-      }
-
-      for (const [yr, agg] of byYear.entries()) {
-        const cur = merged.get(yr);
-        const avgClose =
-          agg.closeCount > 0 ? Math.round((agg.closeSum / agg.closeCount) * 100) / 100 : agg.hi;
-        const loVal = Number.isFinite(agg.lo) && agg.lo < Infinity ? agg.lo : agg.hi;
-        if (cur) {
-          merged.set(yr, {
-            ...cur,
-            price_high: Math.max(cur.price_high || 0, agg.hi),
-            price_low: cur.price_low > 0 ? Math.min(cur.price_low, loVal) : loVal,
-            avg_close: cur.avg_close > 0 ? cur.avg_close : avgClose,
-            trade_volume: Math.max(cur.trade_volume || 0, Math.round(agg.vol)),
-          });
-        } else {
-          merged.set(yr, {
-            stock_id: stockId,
-            year: yr,
-            year_tw: String(yr - 1911),
-            price_high: agg.hi,
-            price_low: loVal,
-            avg_close: avgClose,
-            trade_volume: Math.round(agg.vol),
-          });
-        }
-      }
-    }
-  }
-
   const finalRows = Array.from(merged.values())
     .sort((a, b) => b.year - a.year)
     .slice(0, 12);
-  if (merged.size > existing.length || twseAnnual.length > 0 || yfRowsCount > 0) {
+  if (merged.size > existing.length || yfRows.length > 0) {
     store.annualPrices.set(stockId, finalRows);
     store.db.upsertAnnualPrices(finalRows);
     store.bumpBenchmarkVersion();
   }
 
-  // Record explicit per-stock annual_prices status flag in SQLite
+  // Record explicit per-stock annual_prices status flag in SQLite for resumable verification
   const comp = store.companies.get(stockId) ?? null;
   const listedYears = parseListedYearsAgo(comp?.listed_date);
   const depth = resolveDesiredHistoryDepth(stockId);
@@ -548,34 +466,34 @@ async function ensureAnnualPriceHistory(
       stock_id: stockId,
       dimension: 'annual_prices',
       reason_code: 'ok',
-      source: usedSource || 'twse_fmnptk',
+      source: 'yfinance',
       detail: `已達 ${finalRows.length} 年年度股價`,
     });
-  } else if (twseRes.status === 'timeout') {
+  } else if (yfRes.timedOut) {
     store.db.upsertStockDataFlag({
       stock_id: stockId,
       dimension: 'annual_prices',
       reason_code: 'transient_timeout',
-      source: 'twse_fmnptk',
-      detail: twseRes.error || 'TWSE FMNPTK 逾時',
+      source: 'yfinance',
+      detail: yfRes.error || 'yfinance 逾時',
       increment_retry: true,
     });
-  } else if (twseRes.status === 'rate_limited') {
+  } else if (yfRes.rateLimited) {
     store.db.upsertStockDataFlag({
       stock_id: stockId,
       dimension: 'annual_prices',
       reason_code: 'rate_limited',
-      source: 'twse_fmnptk',
-      detail: twseRes.error || 'TWSE 限流',
+      source: 'yfinance',
+      detail: yfRes.error || 'yfinance 429 限流',
       increment_retry: true,
     });
-  } else if (twseRes.status === 'http_error' || twseRes.status === 'network_error') {
+  } else if (!yfRes.available) {
     store.db.upsertStockDataFlag({
       stock_id: stockId,
       dimension: 'annual_prices',
-      reason_code: twseRes.status,
-      source: 'twse_fmnptk',
-      detail: twseRes.error || 'TWSE 請求失敗',
+      reason_code: 'network_error',
+      source: 'yfinance',
+      detail: yfRes.error || 'yfinance 套件不可用',
       increment_retry: true,
     });
   } else if (listedYears !== null && listedYears < 3.5) {
@@ -583,7 +501,7 @@ async function ensureAnnualPriceHistory(
       stock_id: stockId,
       dimension: 'annual_prices',
       reason_code: 'new_listing',
-      source: usedSource || 'twse_fmnptk',
+      source: 'yfinance',
       detail: `掛牌約 ${listedYears.toFixed(1)} 年（現有 ${finalRows.length} 年）`,
     });
   } else {
@@ -591,8 +509,8 @@ async function ensureAnnualPriceHistory(
       stock_id: stockId,
       dimension: 'annual_prices',
       reason_code: finalRows.length <= 1 ? 'no_source_history' : 'partial_data',
-      source: usedSource || 'twse_fmnptk',
-      detail: twseRes.error || `現有 ${finalRows.length}/${depth.minPriceYears} 年年度股價`,
+      source: 'yfinance',
+      detail: yfRes.error || `現有 ${finalRows.length}/${depth.minPriceYears} 年年度股價`,
       increment_retry: true,
     });
   }

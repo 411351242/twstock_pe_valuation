@@ -1,22 +1,20 @@
 import { parseListedYearsAgo, resolveDesiredHistoryDepth } from './completeness.js';
-import {
-  fetchTwseFmnptkAllAnnualPrices,
-  fetchTwseFmnptkAnnualPricesWithMeta,
-} from './financialHistoryFetcher.js';
 import { AnnualPriceRow, getCompanyList, store } from './store.js';
 import { isMopsBatchRunning, isScannerWorkflowRunning } from './syncCoordinator.js';
-import { fetchAnnualPricesViaYfinanceBatch } from './yfinanceFallback.js';
+import { fetchAnnualPricesViaYfinanceBatch, isYfinanceBlocked } from './yfinanceFallback.js';
 
-const STARTUP_DELAY_MS = 10_000;
-const STEP_INTERVAL_MS = 1_200;
-const PAUSE_RETRY_MS = 5_000;
+const STARTUP_DELAY_MS = 12_000;
+const STEP_INTERVAL_MS = 4_000;
+const PAUSE_RETRY_MS = 10_000;
+const COOLDOWN_RETRY_MS = 60_000;
 const IDLE_RECHECK_MS = 30 * 60 * 1000;
+const BATCH_SIZE = 150;
+const MAX_QUEUE_PER_PASS = 600;
 
 let startupTimer: NodeJS.Timeout | null = null;
 let stepTimer: NodeJS.Timeout | null = null;
 let running = false;
 let stopRequested = false;
-let fmnptkAllCheckedForYear: number | null = null;
 const attemptedStockIds = new Set<string>();
 
 function mergeAnnualRows(existing: AnnualPriceRow[], incoming: AnnualPriceRow[]): AnnualPriceRow[] {
@@ -28,7 +26,11 @@ function mergeAnnualRows(existing: AnnualPriceRow[], incoming: AnnualPriceRow[])
         ...cur,
         price_high: Math.max(cur.price_high || 0, row.price_high),
         price_low: cur.price_low > 0 ? Math.min(cur.price_low, row.price_low) : row.price_low,
-        avg_close: cur.avg_close > 0 ? cur.avg_close : row.avg_close,
+        avg_close: row.avg_close > 0 ? row.avg_close : cur.avg_close,
+        adj_avg_close:
+          row.adj_avg_close && row.adj_avg_close > 0 ? row.adj_avg_close : cur.adj_avg_close,
+        adj_close_end:
+          row.adj_close_end && row.adj_close_end > 0 ? row.adj_close_end : cur.adj_close_end,
         trade_volume: Math.max(cur.trade_volume || 0, row.trade_volume),
       });
     } else {
@@ -41,52 +43,7 @@ function mergeAnnualRows(existing: AnnualPriceRow[], incoming: AnnualPriceRow[])
 }
 
 /**
- * 以單一請求抓取 TWSE OpenAPI FMNPTK_ALL，立即補齊全市場最新完整年度（例如 114 年 / 2025）高低均價。
- */
-export async function applyFmnptkAllBatch(): Promise<number> {
-  const companies = getCompanyList();
-  if (!companies.length) return 0;
-
-  const priorYear = new Date().getFullYear() - 1;
-  const missingPriorCount = companies.filter((c) => {
-    const rows = store.annualPrices.get(c.stock_id) ?? [];
-    return !rows.some((r) => r.year === priorYear && r.price_high > 0);
-  }).length;
-
-  if (missingPriorCount < 10) {
-    fmnptkAllCheckedForYear = priorYear;
-    return 0;
-  }
-
-  const batchMap = await fetchTwseFmnptkAllAnnualPrices();
-  fmnptkAllCheckedForYear = priorYear;
-  if (!batchMap.size) return 0;
-
-  const toPersist: AnnualPriceRow[] = [];
-  let updatedStocks = 0;
-
-  for (const c of companies) {
-    const incoming = batchMap.get(c.stock_id);
-    if (!incoming) continue;
-    const existing = store.annualPrices.get(c.stock_id) ?? [];
-    const nextList = mergeAnnualRows(existing, [incoming]);
-    const hadYear = existing.some((r) => r.year === incoming.year && r.price_high > 0);
-    if (!hadYear || nextList.length > existing.length) {
-      store.annualPrices.set(c.stock_id, nextList);
-      toPersist.push(incoming);
-      updatedStocks += 1;
-    }
-  }
-
-  if (toPersist.length > 0) {
-    store.db.upsertAnnualPrices(toPersist);
-    store.bumpBenchmarkVersion();
-  }
-  return updatedStocks;
-}
-
-/**
- * 找出本地資料庫尚缺歷年年度股價（< minPriceYears 或缺少去年）的個股清單，優先處理自選清單與高市值標的。
+ * 找出本地資料庫尚缺歷年年度股價（< desiredPriceYears 或缺少去年）的上市標的清單，優先處理自選清單與高市值標的。
  */
 export function findStocksNeedingAnnualPrices(excludeIds: Set<string> = new Set()): string[] {
   const companies = getCompanyList();
@@ -133,9 +90,13 @@ function scheduleNext(delayMs: number): void {
 async function runBackgroundPriceTick(): Promise<void> {
   if (stopRequested || !running) return;
 
-  // Never contend with active manual full sync, market scan, or TWSE sync
   if (isMopsBatchRunning() || isScannerWorkflowRunning() || store.isSyncing) {
     scheduleNext(PAUSE_RETRY_MS);
+    return;
+  }
+
+  if (isYfinanceBlocked()) {
+    scheduleNext(COOLDOWN_RETRY_MS);
     return;
   }
 
@@ -146,16 +107,6 @@ async function runBackgroundPriceTick(): Promise<void> {
   }
 
   try {
-    const priorYear = new Date().getFullYear() - 1;
-    if (fmnptkAllCheckedForYear !== priorYear) {
-      const batchUpdated = await applyFmnptkAllBatch();
-      if (batchUpdated > 0) {
-        console.log(`[BgPriceFiller] FMNPTK_ALL filled ${batchUpdated} stocks for ${priorYear}`);
-      }
-      scheduleNext(STEP_INTERVAL_MS);
-      return;
-    }
-
     const queue = findStocksNeedingAnnualPrices(attemptedStockIds);
     if (!queue.length) {
       store.db.upsertSyncCheckpoint({
@@ -172,110 +123,114 @@ async function runBackgroundPriceTick(): Promise<void> {
       return;
     }
 
-    const nextSid = queue[0];
-    const nextComp = store.companies.get(nextSid);
-    const nextName = nextComp?.short_name || nextComp?.company_name || nextSid;
-    attemptedStockIds.add(nextSid);
+    const batch = queue.slice(0, MAX_QUEUE_PER_PASS);
+    const priorYear = new Date().getFullYear() - 1;
+    const desiredYears = batch.reduce(
+      (max, sid) => Math.max(max, resolveDesiredHistoryDepth(sid).desiredPriceYears),
+      8
+    );
 
-    const depth = resolveDesiredHistoryDepth(nextSid);
-    const twseRes = await fetchTwseFmnptkAnnualPricesWithMeta(nextSid);
-    const existing = store.annualPrices.get(nextSid) ?? [];
-    let incoming: AnnualPriceRow[] = twseRes.rows;
-    let source = twseRes.rows.length > 0 ? 'twse_fmnptk' : '';
+    const yfRes = await fetchAnnualPricesViaYfinanceBatch(batch, desiredYears, {
+      batchSize: BATCH_SIZE,
+      retries: 2,
+      batchTimeoutMs: 120_000,
+      onBatch: (batchMap, meta) => {
+        if (stopRequested) return;
+        const chunkRows: AnnualPriceRow[] = [];
+        for (const sid of meta.completedIds) {
+          attemptedStockIds.add(sid);
+          const comp = store.companies.get(sid);
+          const existing = store.annualPrices.get(sid) ?? [];
+          const incoming = batchMap.get(sid) ?? [];
+          const nextList = mergeAnnualRows(existing, incoming);
+          store.annualPrices.set(sid, nextList);
+          chunkRows.push(...nextList);
 
-    if (incoming.length + existing.length < depth.desiredPriceYears) {
-      const yfRes = await fetchAnnualPricesViaYfinanceBatch([nextSid], depth.desiredPriceYears);
-      const yfRows = yfRes.rowsByStock.get(nextSid) ?? [];
-      if (yfRows.length > 0) {
-        incoming = [...incoming, ...yfRows];
-        source = source ? `${source}+yfinance` : 'yfinance';
-      }
-    }
+          const depth = resolveDesiredHistoryDepth(sid);
+          const hasPriorNow = nextList.some((r) => r.year === priorYear && r.price_high > 0);
+          const listedYears = parseListedYearsAgo(comp?.listed_date);
+          if (nextList.length >= depth.minPriceYears && hasPriorNow) {
+            store.db.upsertStockDataFlag({
+              stock_id: sid,
+              dimension: 'annual_prices',
+              reason_code: 'ok',
+              source: 'yfinance',
+              detail: `已補齊 ${nextList.length} 年年度股價`,
+            });
+          } else if (listedYears !== null && listedYears < 3.5) {
+            store.db.upsertStockDataFlag({
+              stock_id: sid,
+              dimension: 'annual_prices',
+              reason_code: 'new_listing',
+              source: 'yfinance',
+              detail: `掛牌約 ${listedYears.toFixed(1)} 年（現有 ${nextList.length} 年）`,
+            });
+          } else {
+            store.db.upsertStockDataFlag({
+              stock_id: sid,
+              dimension: 'annual_prices',
+              reason_code: nextList.length <= 1 ? 'no_source_history' : 'partial_data',
+              source: 'yfinance',
+              detail: `現有 ${nextList.length}/${depth.minPriceYears} 年年度股價`,
+              increment_retry: true,
+            });
+          }
+        }
+        for (const sid of meta.missingIds) {
+          attemptedStockIds.add(sid);
+          const comp = store.companies.get(sid);
+          const listedYears = parseListedYearsAgo(comp?.listed_date);
+          store.db.upsertStockDataFlag({
+            stock_id: sid,
+            dimension: 'annual_prices',
+            reason_code: listedYears !== null && listedYears < 3.5 ? 'new_listing' : 'no_source_history',
+            source: 'yfinance',
+            detail: 'yfinance 暫無歷年年度交易資料',
+            increment_retry: true,
+          });
+        }
+        if (chunkRows.length > 0) {
+          store.db.upsertAnnualPrices(chunkRows);
+          store.bumpBenchmarkVersion();
+          store.db.checkpointWal('PASSIVE');
+        }
+      },
+    });
 
-    const nextList = incoming.length > 0 ? mergeAnnualRows(existing, incoming) : existing;
-    if (incoming.length > 0 && !stopRequested) {
-      store.annualPrices.set(nextSid, nextList);
-      store.db.upsertAnnualPrices(nextList);
-      store.bumpBenchmarkVersion();
-    }
-
-    const hasPriorYearNow = nextList.some((r) => r.year === priorYear && r.price_high > 0);
-    const listedYears = parseListedYearsAgo(nextComp?.listed_date);
-    if (nextList.length >= depth.minPriceYears && hasPriorYearNow) {
-      store.db.upsertStockDataFlag({
-        stock_id: nextSid,
-        dimension: 'annual_prices',
-        reason_code: 'ok',
-        source: source || 'twse_fmnptk',
-        detail: `已補齊 ${nextList.length} 年年度股價`,
-      });
-    } else if (twseRes.status === 'timeout') {
-      store.db.upsertStockDataFlag({
-        stock_id: nextSid,
-        dimension: 'annual_prices',
-        reason_code: 'transient_timeout',
-        source: 'twse_fmnptk',
-        detail: twseRes.error || 'TWSE FMNPTK 逾時',
-        increment_retry: true,
-      });
-    } else if (twseRes.status === 'rate_limited') {
-      store.db.upsertStockDataFlag({
-        stock_id: nextSid,
-        dimension: 'annual_prices',
-        reason_code: 'rate_limited',
-        source: 'twse_fmnptk',
-        detail: twseRes.error || 'TWSE 限流',
-        increment_retry: true,
-      });
-    } else if (twseRes.status === 'http_error' || twseRes.status === 'network_error') {
-      store.db.upsertStockDataFlag({
-        stock_id: nextSid,
-        dimension: 'annual_prices',
-        reason_code: twseRes.status,
-        source: 'twse_fmnptk',
-        detail: twseRes.error || 'TWSE 請求失敗',
-        increment_retry: true,
-      });
-    } else if (listedYears !== null && listedYears < 3.5) {
-      store.db.upsertStockDataFlag({
-        stock_id: nextSid,
-        dimension: 'annual_prices',
-        reason_code: 'new_listing',
-        source: source || 'twse_fmnptk',
-        detail: `掛牌約 ${listedYears.toFixed(1)} 年（現有 ${nextList.length} 年）`,
-      });
-    } else {
-      store.db.upsertStockDataFlag({
-        stock_id: nextSid,
-        dimension: 'annual_prices',
-        reason_code: nextList.length <= 1 ? 'no_source_history' : 'partial_data',
-        source: source || 'twse_fmnptk',
-        detail: twseRes.error || `現有 ${nextList.length}/${depth.minPriceYears} 年年度股價`,
-        increment_retry: true,
-      });
-    }
-
-    if (attemptedStockIds.size % 10 === 0 || queue.length === 1) {
+    if (!yfRes.available) {
       store.db.upsertSyncCheckpoint({
         run_key: 'bg_price_filler',
-        status: queue.length === 1 ? 'completed' : 'running',
+        status: 'failed',
         phase: 'bg_annual_prices',
         phase_label: '背景年度股價預補',
-        last_stock_id: nextSid,
-        last_stock_name: nextName,
-        processed_count: attemptedStockIds.size,
-        total_count: attemptedStockIds.size + Math.max(0, queue.length - 1),
-        message: `已處理 ${attemptedStockIds.size} 檔，剩餘 ${Math.max(0, queue.length - 1)} 檔待預補`,
+        message: yfRes.error || 'yfinance 套件尚未安裝',
       });
+      scheduleNext(IDLE_RECHECK_MS);
+      return;
     }
 
-    if (attemptedStockIds.size % 50 === 0 || queue.length === 1) {
-      console.log(
-        `[BgPriceFiller] Progress: attempted ${attemptedStockIds.size}, remaining ${Math.max(0, queue.length - 1)}`
-      );
-    }
+    const lastSid = yfRes.lastStockId || batch[batch.length - 1];
+    const lastName = store.companies.get(lastSid)?.short_name || lastSid;
+    const remainingCount = Math.max(0, queue.length - yfRes.completedIds.length - yfRes.missingIds.length);
+    store.db.upsertSyncCheckpoint({
+      run_key: 'bg_price_filler',
+      status: remainingCount === 0 ? 'completed' : yfRes.rateLimited || yfRes.timedOut ? 'aborted' : 'running',
+      phase: 'bg_annual_prices',
+      phase_label: '背景年度股價預補',
+      last_stock_id: lastSid,
+      last_stock_name: lastName,
+      processed_count: attemptedStockIds.size,
+      total_count: attemptedStockIds.size + remainingCount,
+      message:
+        yfRes.error ||
+        `已處理 ${attemptedStockIds.size} 檔，剩餘 ${remainingCount} 檔待預補`,
+    });
 
-    scheduleNext(STEP_INTERVAL_MS);
+    if (yfRes.rateLimited || yfRes.timedOut) {
+      scheduleNext(COOLDOWN_RETRY_MS);
+    } else {
+      scheduleNext(STEP_INTERVAL_MS);
+    }
   } catch (err) {
     console.warn('[BgPriceFiller] Step failed:', (err as Error).message);
     scheduleNext(PAUSE_RETRY_MS);

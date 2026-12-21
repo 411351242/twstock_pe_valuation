@@ -1,8 +1,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { MarketDatabase } from './db.js';
-import { fetchWithRetry, getHttpClientStats } from './httpClient.js';
+import {
+  fetchWithRetry,
+  getHttpClientStats,
+  isTwseBlocked,
+  resetTwseCircuitBreaker,
+} from './httpClient.js';
 import type { PeerSample } from './industryDistribution.js';
+import {
+  fetchAnnualPricesViaYfinanceBatch,
+  fetchLatestPricesViaYfinanceBatch,
+  fetchUnifiedPricesViaYfinanceBatch,
+} from './yfinanceFallback.js';
 
 export interface CompanyRow {
   stock_id: string;
@@ -58,6 +68,8 @@ export interface AnnualPriceRow {
   price_high: number;
   price_low: number;
   avg_close: number;
+  adj_avg_close?: number;
+  adj_close_end?: number;
   trade_volume: number;
 }
 
@@ -455,6 +467,8 @@ class MemoryStore {
         const sid = String(r.stock_id ?? '').trim();
         if (!sid) continue;
         const list = this.annualPrices.get(sid) ?? [];
+        const adjAvg = Number(r.adj_avg_close ?? 0);
+        const adjEnd = Number(r.adj_close_end ?? 0);
         list.push({
           stock_id: sid,
           year: Number(r.year),
@@ -462,6 +476,8 @@ class MemoryStore {
           price_high: Number(r.price_high ?? 0),
           price_low: Number(r.price_low ?? 0),
           avg_close: Number(r.avg_close ?? 0),
+          adj_avg_close: Number.isFinite(adjAvg) && adjAvg > 0 ? adjAvg : undefined,
+          adj_close_end: Number.isFinite(adjEnd) && adjEnd > 0 ? adjEnd : undefined,
           trade_volume: Number(r.trade_volume ?? 0),
         });
         this.annualPrices.set(sid, list);
@@ -1975,123 +1991,6 @@ function getTaipeiTodayDigits(): string {
   return fmt.format(new Date()).replace(/-/g, '');
 }
 
-/**
- * 抓取每日收盤行情（優先 www.twse.com.tw RWD 即時盤後端點，失敗或落後時自動回退至 OpenAPI 與 STOCK_DAY_ALL）。
- */
-async function fetchLatestDailyBwibbu(nowTs: string): Promise<{
-  rows: DailyBwibbuRow[];
-  source: string;
-  quoteDate: string;
-}> {
-  let rows: DailyBwibbuRow[] = [];
-  let source = '';
-  let rwdError: Error | null = null;
-
-  try {
-    const resp = await fetchWithRetry(
-      'https://www.twse.com.tw/rwd/zh/afterTrading/BWIBBU_d?response=json',
-      {
-        headers: {
-          Accept: 'application/json',
-          'User-Agent': 'Mozilla/5.0',
-          Referer: 'https://www.twse.com.tw/zh/trading/afterTrading/bwibbu_d.html',
-        },
-      },
-      { timeoutMs: 12000, retries: 2, baseDelayMs: 350 }
-    );
-    if (!resp.ok) throw new Error(`RWD BWIBBU_d HTTP ${resp.status}`);
-    const payload = await resp.json();
-    rows = parseBwibbuRwdPayload(payload, nowTs);
-    if (rows.length > 0) source = 'twse_rwd_bwibbu_d';
-  } catch (err) {
-    rwdError = err instanceof Error ? err : new Error(String(err));
-  }
-
-  // Fallback to OpenAPI BWIBBU_d if RWD returned empty or failed
-  if (rows.length === 0) {
-    try {
-      const peRows = await fetchTwseJson('/exchangeReport/BWIBBU_d');
-      rows = peRows
-        .map((r): DailyBwibbuRow | null => {
-          const sid = String(r.Code ?? '').trim();
-          if (!sid) return null;
-          const cp = safeNumeric(r.ClosePrice);
-          const pe = safeNumeric(r.PEratio);
-          const dy = safeNumeric(r.DividendYield);
-          const pb = safeNumeric(r.PBratio);
-          return {
-            stock_id: sid,
-            company_name: String(r.Name ?? '').trim(),
-            date: normalizeDateDigits(r.Date),
-            close_price: Number.isFinite(cp) ? cp : null,
-            pe_ratio: Number.isFinite(pe) ? pe : null,
-            dividend_yield: Number.isFinite(dy) ? dy : null,
-            div_yield: Number.isFinite(dy) ? dy : null,
-            pb_ratio: Number.isFinite(pb) ? pb : null,
-            dividend_year: String(r.DividendYear ?? '').trim(),
-            fiscal_year_quarter: normalizeFiscalYearQuarter(r.FiscalYearQuarter),
-            implied_ttm_eps: Number.isFinite(cp) && Number.isFinite(pe) && pe > 0 ? cp / pe : null,
-            updated_at: nowTs,
-          };
-        })
-        .filter((x): x is DailyBwibbuRow => x !== null);
-      if (rows.length > 0) source = 'twse_openapi_bwibbu_d';
-    } catch (openErr) {
-      if (rwdError) {
-        throw new Error(`${rwdError.message}; OpenAPI fallback failed: ${(openErr as Error).message}`);
-      }
-      throw openErr;
-    }
-  }
-
-  let quoteDate = rows.reduce((max, r) => (r.date > max ? r.date : max), '');
-  const taipeiToday = getTaipeiTodayDigits();
-
-  // If BWIBBU_d is still behind today or empty, supplement closing prices from STOCK_DAY_ALL
-  if (rows.length === 0 || (quoteDate && quoteDate < taipeiToday)) {
-    try {
-      const dayResp = await fetchWithRetry(
-        'https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY_ALL?response=json',
-        { headers: { 'User-Agent': 'Mozilla/5.0' } },
-        { timeoutMs: 12000, retries: 1, baseDelayMs: 350 }
-      );
-      if (dayResp.ok) {
-        const csvText = await dayResp.text();
-        const dayRows = parseStockDayAllCsv(csvText);
-        const dayDate = dayRows[0]?.date ?? '';
-        if (dayRows.length > 0 && (!quoteDate || dayDate >= quoteDate)) {
-          const byId = new Map(rows.map((r) => [r.stock_id, r]));
-          for (const d of dayRows) {
-            const existing = byId.get(d.stock_id) ?? store.dailyBwibbu.get(d.stock_id);
-            const pe = existing?.pe_ratio ?? null;
-            byId.set(d.stock_id, {
-              stock_id: d.stock_id,
-              company_name: d.company_name || existing?.company_name || '',
-              date: d.date || quoteDate,
-              close_price: d.close_price,
-              pe_ratio: pe,
-              dividend_yield: existing?.dividend_yield ?? null,
-              div_yield: existing?.div_yield ?? null,
-              pb_ratio: existing?.pb_ratio ?? null,
-              dividend_year: existing?.dividend_year ?? '',
-              fiscal_year_quarter: existing?.fiscal_year_quarter ?? '',
-              implied_ttm_eps: pe && pe > 0 ? d.close_price / pe : existing?.implied_ttm_eps ?? null,
-              updated_at: nowTs,
-            });
-          }
-          rows = Array.from(byId.values());
-          if (dayDate > quoteDate) quoteDate = dayDate;
-          source = source ? `${source}+stock_day_all` : 'twse_rwd_stock_day_all';
-        }
-      }
-    } catch {
-      // STOCK_DAY_ALL supplement is best-effort only
-    }
-  }
-
-  return { rows, source, quoteDate };
-}
-
 export type SyncMode = 'light' | 'full';
 
 /**
@@ -2103,9 +2002,23 @@ export type SyncMode = 'light' | 'full';
 let activeSyncPromise: Promise<Record<string, unknown>> | null = null;
 let activeSyncMode: SyncMode | null = null;
 
+export interface SyncPriceProgressInfo {
+  phase: 'daily' | 'annual' | 'unified';
+  chunkIndex: number;
+  totalChunks: number;
+  processed: number;
+  total: number;
+  lastStockId: string;
+}
+
 export async function syncTwseData(
   requestedMode: SyncMode = 'full',
-  opts: { waitForExisting?: boolean } = {}
+  opts: {
+    waitForExisting?: boolean;
+    force?: boolean;
+    signal?: AbortSignal;
+    onPriceProgress?: (info: SyncPriceProgressInfo) => void;
+  } = {}
 ): Promise<Record<string, unknown>> {
   if (activeSyncPromise) {
     if (!opts.waitForExisting) {
@@ -2124,6 +2037,10 @@ export async function syncTwseData(
     if (!(requestedMode === 'full' && prevMode === 'light')) {
       return { ...prevResult, waited_for_existing: true };
     }
+  }
+
+  if (opts.force) {
+    resetTwseCircuitBreaker();
   }
 
   // Upgrade to full sync automatically if cold-started with empty core datasets
@@ -2188,22 +2105,170 @@ export async function syncTwseData(
     }
   };
 
+  const mergeAnnualList = (existing: AnnualPriceRow[], incomingRows: AnnualPriceRow[]): AnnualPriceRow[] => {
+    const merged = new Map<number, AnnualPriceRow>(existing.map((r) => [r.year, { ...r }]));
+    for (const row of incomingRows) {
+      const cur = merged.get(row.year);
+      if (cur) {
+        merged.set(row.year, {
+          ...cur,
+          price_high: Math.max(cur.price_high || 0, row.price_high),
+          price_low: cur.price_low > 0 ? Math.min(cur.price_low, row.price_low) : row.price_low,
+          avg_close: row.avg_close > 0 ? row.avg_close : cur.avg_close,
+          adj_avg_close:
+            row.adj_avg_close && row.adj_avg_close > 0 ? row.adj_avg_close : cur.adj_avg_close,
+          adj_close_end:
+            row.adj_close_end && row.adj_close_end > 0 ? row.adj_close_end : cur.adj_close_end,
+          trade_volume: Math.max(cur.trade_volume || 0, row.trade_volume),
+        });
+      } else {
+        merged.set(row.year, row);
+      }
+    }
+    return Array.from(merged.values())
+      .sort((a, b) => b.year - a.year)
+      .slice(0, 12);
+  };
+
+  const commitLatestQuote = (sid: string, p: { date: string; close_price: number }): DailyBwibbuRow => {
+    const existing = store.dailyBwibbu.get(sid);
+    const comp = store.companies.get(sid);
+    const merged = mergeDailyBwibbuRow(existing, {
+      stock_id: sid,
+      company_name: existing?.company_name || comp?.short_name || comp?.company_name || '',
+      date: p.date,
+      close_price: p.close_price,
+      pe_ratio: null,
+      dividend_yield: null,
+      div_yield: null,
+      pb_ratio: null,
+      dividend_year: '',
+      fiscal_year_quarter: '',
+      implied_ttm_eps: null,
+      updated_at: nowTs,
+    });
+    store.dailyBwibbu.set(sid, merged);
+    store.db.upsertStockDataFlag({
+      stock_id: sid,
+      dimension: 'daily_price',
+      reason_code: 'ok',
+      source: 'yfinance',
+      detail: `收盤價 ${p.close_price} (${p.date})`,
+    });
+    return merged;
+  };
+
+  const getTargetListedIds = (): string[] =>
+    store.companies.size > 0
+      ? Array.from(store.companies.keys())
+      : Array.from(store.dailyBwibbu.keys());
+
   const syncDailyQuotesTask = async (): Promise<void> => {
-    const fetched = await fetchLatestDailyBwibbu(nowTs);
-    if (!fetched.rows.length) {
-      throw new Error('BWIBBU_d returned 0 rows');
+    const taipeiToday = getTaipeiTodayDigits();
+    const allListedIds = getTargetListedIds();
+    const pendingIds = allListedIds.filter((sid) => {
+      const cur = store.dailyBwibbu.get(sid);
+      const curDate = normalizeDateDigits(cur?.date);
+      return !(cur && curDate >= taipeiToday && cur.close_price !== null && cur.close_price > 0);
+    });
+
+    if (pendingIds.length === 0 && allListedIds.length > 0) {
+      quoteSource = 'yfinance';
+      quoteDate = store.refreshLastQuoteDate();
+      criticalQuoteOk = true;
+      return;
     }
-    const updatedRows: DailyBwibbuRow[] = [];
-    for (const row of fetched.rows) {
-      const merged = mergeDailyBwibbuRow(store.dailyBwibbu.get(row.stock_id), row);
-      store.dailyBwibbu.set(row.stock_id, merged);
-      updatedRows.push(merged);
+
+    if (pendingIds.length === 0) {
+      throw new Error('尚無上市股票清單可供 yfinance 更新股價');
     }
-    store.db.upsertDailyBwibbu(updatedRows);
-    quoteSource = fetched.source;
-    quoteDate = fetched.quoteDate || store.refreshLastQuoteDate();
-    criticalQuoteOk = true;
-    console.log(`[TWSE Sync] Committed ${updatedRows.length} daily_bwibbu rows (${quoteDate || 'unknown'}) to twstock.sqlite`);
+
+    let committedCount = 0;
+    const yfRes = await fetchLatestPricesViaYfinanceBatch(pendingIds, {
+      batchSize: 250,
+      retries: 2,
+      batchTimeoutMs: 120_000,
+      signal: opts.signal,
+      onBatch: (batchMap, meta) => {
+        const updatedRows: DailyBwibbuRow[] = [];
+        for (const [sid, p] of batchMap.entries()) {
+          updatedRows.push(commitLatestQuote(sid, p));
+        }
+        if (updatedRows.length > 0) {
+          store.db.upsertDailyBwibbu(updatedRows);
+          committedCount += updatedRows.length;
+        }
+        for (const sid of meta.missingIds) {
+          store.db.upsertStockDataFlag({
+            stock_id: sid,
+            dimension: 'daily_price',
+            reason_code: 'partial_data',
+            source: 'yfinance',
+            detail: 'yfinance 未回傳最新收盤價',
+            increment_retry: true,
+          });
+        }
+        store.db.upsertSyncCheckpoint({
+          run_key: 'yfinance_latest_prices',
+          status: 'running',
+          phase: 'daily_price',
+          phase_label: 'yfinance 批量收盤價同步',
+          last_stock_id: meta.lastStockId,
+          processed_count: committedCount,
+          total_count: pendingIds.length,
+          success_count: committedCount,
+          error_count: meta.missingIds.length,
+          message: `第 ${meta.chunkIndex}/${meta.totalChunks} 批 · 已更新 ${committedCount}/${pendingIds.length} 檔`,
+        });
+        opts.onPriceProgress?.({
+          phase: 'daily',
+          chunkIndex: meta.chunkIndex,
+          totalChunks: meta.totalChunks,
+          processed: committedCount,
+          total: pendingIds.length,
+          lastStockId: meta.lastStockId,
+        });
+      },
+    });
+
+    if (!yfRes.available) {
+      throw new Error(yfRes.error || 'yfinance 套件不可用');
+    }
+
+    const doneAll = yfRes.skippedIds.length === 0;
+    store.db.upsertSyncCheckpoint({
+      run_key: 'yfinance_latest_prices',
+      status: doneAll ? (committedCount > 0 ? 'completed' : 'failed') : 'aborted',
+      phase: 'daily_price',
+      phase_label: 'yfinance 批量收盤價同步',
+      last_stock_id: yfRes.lastStockId,
+      processed_count: committedCount,
+      total_count: pendingIds.length,
+      success_count: committedCount,
+      error_count: yfRes.missingIds.length + yfRes.skippedIds.length,
+      message:
+        yfRes.error ||
+        `已更新 ${committedCount}/${pendingIds.length} 檔收盤價`,
+      completed_at: doneAll ? nowTs : undefined,
+    });
+
+    if (committedCount > 0) {
+      quoteSource = 'yfinance';
+      quoteDate = store.refreshLastQuoteDate();
+      criticalQuoteOk = true;
+      console.log(
+        `[yfinance Sync] Committed ${committedCount}/${pendingIds.length} daily closing prices (${quoteDate || 'unknown'})${
+          yfRes.skippedIds.length > 0 ? `, ${yfRes.skippedIds.length} deferred for resume` : ''
+        }`
+      );
+      if (yfRes.skippedIds.length > 0 && yfRes.error) {
+        syncErrors.push(`yfinance_daily: ${yfRes.error}`);
+      }
+    } else if (yfRes.error) {
+      throw new Error(yfRes.error);
+    } else {
+      throw new Error('yfinance 未取得任何最新收盤價');
+    }
   };
 
   const syncMonthlyRevenueTask = async (): Promise<void> => {
@@ -2455,89 +2520,212 @@ export async function syncTwseData(
   };
 
   const syncAnnualPricesTask = async (): Promise<void> => {
-    const priceRows = await fetchTwseJson('/exchangeReport/FMSRFK_ALL', 20000);
-    const grouped = new Map<string, { year: number; yearTw: string; hi: number; lo: number; avgs: number[]; vol: number }>();
-    for (const r of priceRows) {
-      const sid = String(r.Code ?? '').trim();
-      const ymStr = String(r.Month ?? '').trim();
-      if (!sid || ymStr.length < 3) continue;
-      if (!store.companies.has(sid) && !/^\d{4}$/.test(sid)) continue;
-      const { year } = parseTwseYm(ymStr);
-      const yearTw = String(year - 1911);
-      const hi = safeNumeric(r.HighestPrice);
-      const lo = safeNumeric(r.LowestPrice);
-      const avg = safeNumeric(r.WeightedAvgPriceAB);
-      const vol = safeNumeric(r.TradeVolumeB, 0);
-      if (!Number.isFinite(hi) || !Number.isFinite(lo) || hi <= 0 || lo <= 0) continue;
-      const key = `${sid}:${year}`;
-      const cur = grouped.get(key) ?? { year, yearTw, hi: -Infinity, lo: Infinity, avgs: [], vol: 0 };
-      if (hi > cur.hi) cur.hi = hi;
-      if (lo < cur.lo) cur.lo = lo;
-      if (Number.isFinite(avg) && avg > 0) cur.avgs.push(avg);
-      if (Number.isFinite(vol) && vol > 0) cur.vol += vol;
-      grouped.set(key, cur);
-    }
+    const currentYear = new Date().getFullYear();
+    const priorYear = currentYear - 1;
+    const allListedIds = getTargetListedIds();
+    const needIds = allListedIds.filter((sid) => {
+      const rows = store.annualPrices.get(sid) ?? [];
+      const hasPrior = rows.some((r) => r.year === priorYear && r.price_high > 0);
+      const hasCur = rows.some((r) => r.year === currentYear && r.price_high > 0);
+      return !(rows.length >= 6 && hasPrior && hasCur);
+    });
+    if (needIds.length === 0) return;
 
-    const touchedIds = new Set<string>();
-    for (const [key, agg] of grouped.entries()) {
-      const sid = key.split(':')[0];
-      const list = [...(store.annualPrices.get(sid) ?? [])];
-      const idx = list.findIndex((x) => x.year === agg.year);
-      const avgClose = agg.avgs.length
-        ? Math.round((agg.avgs.reduce((a, b) => a + b, 0) / agg.avgs.length) * 100) / 100
-        : agg.hi;
-      if (idx >= 0) {
-        list[idx] = {
-          ...list[idx],
-          price_high: Math.max(list[idx].price_high || 0, agg.hi),
-          price_low: list[idx].price_low > 0 ? Math.min(list[idx].price_low, agg.lo) : agg.lo,
-          avg_close: avgClose,
-          trade_volume: Math.max(list[idx].trade_volume || 0, agg.vol),
-        };
-      } else {
-        list.push({
-          stock_id: sid,
-          year: agg.year,
-          year_tw: agg.yearTw,
-          price_high: agg.hi,
-          price_low: agg.lo,
-          avg_close: avgClose,
-          trade_volume: agg.vol,
+    let updatedStocks = 0;
+    const yfRes = await fetchAnnualPricesViaYfinanceBatch(needIds, 8, {
+      batchSize: 150,
+      retries: 2,
+      batchTimeoutMs: 120_000,
+      signal: opts.signal,
+      onBatch: (batchMap, meta) => {
+        const toCommit: AnnualPriceRow[] = [];
+        for (const [sid, incomingRows] of batchMap.entries()) {
+          const finalList = mergeAnnualList(store.annualPrices.get(sid) ?? [], incomingRows);
+          store.annualPrices.set(sid, finalList);
+          toCommit.push(...finalList);
+          updatedStocks += 1;
+        }
+        if (toCommit.length > 0) {
+          store.db.upsertAnnualPrices(toCommit);
+        }
+        store.db.upsertSyncCheckpoint({
+          run_key: 'bg_price_filler',
+          status: 'running',
+          phase: 'bg_annual_prices',
+          phase_label: 'yfinance 批量年度股價同步',
+          last_stock_id: meta.lastStockId,
+          processed_count: updatedStocks,
+          total_count: needIds.length,
+          message: `第 ${meta.chunkIndex}/${meta.totalChunks} 批 · 已更新 ${updatedStocks}/${needIds.length} 檔`,
         });
-      }
-      list.sort((a, b) => b.year - a.year);
-      store.annualPrices.set(sid, list.slice(0, 12));
-      touchedIds.add(sid);
+        opts.onPriceProgress?.({
+          phase: 'annual',
+          chunkIndex: meta.chunkIndex,
+          totalChunks: meta.totalChunks,
+          processed: updatedStocks,
+          total: needIds.length,
+          lastStockId: meta.lastStockId,
+        });
+      },
+    });
+
+    if (updatedStocks > 0) {
+      console.log(
+        `[yfinance Sync] Committed annual prices for ${updatedStocks}/${needIds.length} stocks${
+          yfRes.skippedIds.length > 0 ? ` (${yfRes.skippedIds.length} deferred for resume)` : ''
+        }`
+      );
     }
-    const toCommit = Array.from(touchedIds).flatMap((sid) => store.annualPrices.get(sid) ?? []);
-    if (toCommit.length > 0) {
-      store.db.upsertAnnualPrices(toCommit);
-      console.log(`[TWSE Sync] Committed ${toCommit.length} annual_price rows to twstock.sqlite`);
+    if (!yfRes.available && yfRes.error) {
+      throw new Error(yfRes.error);
+    }
+    if (yfRes.skippedIds.length > 0 && yfRes.error) {
+      syncErrors.push(`yfinance_annual: ${yfRes.error}`);
     }
   };
 
-  try {
-    const tasks: Array<{ name: string; run: () => Promise<void> }> = [
-      { name: 'BWIBBU_d', run: syncDailyQuotesTask },
-      { name: 't187ap05_L', run: syncMonthlyRevenueTask },
-    ];
+  const syncUnifiedPricesTask = async (targetIds: string[]): Promise<void> => {
+    if (targetIds.length === 0) return;
+    let updatedLatest = 0;
+    let updatedAnnual = 0;
+    let processedCount = 0;
 
-    if (effectiveMode === 'full') {
-      tasks.unshift({ name: 't187ap03_L', run: syncCompaniesTask });
-      tasks.push(
-        { name: 't187ap06_L', run: syncIncomeStatementsTask },
-        { name: 't187ap07_L', run: syncBalanceSheetsTask },
-        { name: 't187ap45_L', run: syncDividendsTask },
-        { name: 'FMSRFK_ALL', run: syncAnnualPricesTask }
-      );
+    const yfRes = await fetchUnifiedPricesViaYfinanceBatch(targetIds, 8, {
+      batchSize: 150,
+      retries: 2,
+      batchTimeoutMs: 120_000,
+      signal: opts.signal,
+      onBatch: (batchMap, meta) => {
+        const dailyToCommit: DailyBwibbuRow[] = [];
+        const annualToCommit: AnnualPriceRow[] = [];
+
+        for (const [sid, item] of batchMap.entries()) {
+          processedCount += 1;
+          if (item.latest) {
+            dailyToCommit.push(commitLatestQuote(sid, item.latest));
+            updatedLatest += 1;
+          }
+          if (item.annual.length > 0) {
+            const finalList = mergeAnnualList(store.annualPrices.get(sid) ?? [], item.annual);
+            store.annualPrices.set(sid, finalList);
+            annualToCommit.push(...finalList);
+            updatedAnnual += 1;
+          }
+        }
+        if (dailyToCommit.length > 0) {
+          store.db.upsertDailyBwibbu(dailyToCommit);
+        }
+        if (annualToCommit.length > 0) {
+          store.db.upsertAnnualPrices(annualToCommit);
+        }
+        store.db.upsertSyncCheckpoint({
+          run_key: 'yfinance_latest_prices',
+          status: 'running',
+          phase: 'unified_prices',
+          phase_label: 'yfinance 整合批量股價同步',
+          last_stock_id: meta.lastStockId,
+          processed_count: updatedLatest,
+          total_count: targetIds.length,
+          success_count: updatedLatest,
+          error_count: meta.missingIds.length,
+          message: `第 ${meta.chunkIndex}/${meta.totalChunks} 批 · 收盤 ${updatedLatest} 檔 / 年度 ${updatedAnnual} 檔`,
+        });
+        opts.onPriceProgress?.({
+          phase: 'unified',
+          chunkIndex: meta.chunkIndex,
+          totalChunks: meta.totalChunks,
+          processed: processedCount,
+          total: targetIds.length,
+          lastStockId: meta.lastStockId,
+        });
+      },
+    });
+
+    if (!yfRes.available) {
+      throw new Error(yfRes.error || 'yfinance 套件不可用');
     }
 
-    const settled = await Promise.allSettled(tasks.map((t) => t.run()));
-    for (let i = 0; i < settled.length; i++) {
-      const res = settled[i];
-      if (res.status === 'rejected') {
-        const msg = res.reason instanceof Error ? res.reason.message : String(res.reason);
-        syncErrors.push(`${tasks[i].name}: ${msg}`);
+    if (updatedLatest > 0) {
+      quoteSource = 'yfinance';
+      quoteDate = store.refreshLastQuoteDate();
+      criticalQuoteOk = true;
+    } else if (store.dailyBwibbu.size > 0 && getTaipeiTodayDigits() <= normalizeDateDigits(store.refreshLastQuoteDate())) {
+      quoteSource = 'yfinance';
+      quoteDate = store.refreshLastQuoteDate();
+      criticalQuoteOk = true;
+    }
+
+    console.log(
+      `[yfinance Sync] Unified bulk pass committed latest=${updatedLatest}, annual=${updatedAnnual} (${yfRes.skippedIds.length} skipped)`
+    );
+    if (yfRes.skippedIds.length > 0 && yfRes.error) {
+      syncErrors.push(`yfinance_unified: ${yfRes.error}`);
+    }
+  };
+
+  let twseUnreachable = false;
+  try {
+    // Ensure company roster exists first on a fresh database so bulk yfinance has all .TW symbols
+    if (store.companies.size === 0 && !isTwseBlocked()) {
+      try {
+        await syncCompaniesTask();
+      } catch (compErr) {
+        syncErrors.push(`t187ap03_L: ${compErr instanceof Error ? compErr.message : String(compErr)}`);
+      }
+    }
+
+    // Decide between unified 1-pass bulk download (when many stocks need multi-year history) vs fast 10d latest + targeted annual
+    const currentYear = new Date().getFullYear();
+    const priorYear = currentYear - 1;
+    const allListedIds = getTargetListedIds();
+    const needAnnualCount =
+      effectiveMode === 'full'
+        ? allListedIds.filter((sid) => {
+            const rows = store.annualPrices.get(sid) ?? [];
+            const hasPrior = rows.some((r) => r.year === priorYear && r.price_high > 0);
+            const hasCur = rows.some((r) => r.year === currentYear && r.price_high > 0);
+            return !(rows.length >= 6 && hasPrior && hasCur);
+          }).length
+        : 0;
+
+    const tasks: Array<{ name: string; run: () => Promise<void> }> = [];
+    if (effectiveMode === 'full' && needAnnualCount >= 120) {
+      tasks.push({ name: 'yfinance_unified', run: () => syncUnifiedPricesTask(allListedIds) });
+    } else {
+      tasks.push({ name: 'yfinance_daily', run: syncDailyQuotesTask });
+      if (effectiveMode === 'full' && needAnnualCount > 0) {
+        tasks.push({ name: 'yfinance_annual', run: syncAnnualPricesTask });
+      }
+    }
+
+    // Fundamental disclosure endpoints still respect TWSE circuit breaker
+    if (!isTwseBlocked()) {
+      tasks.push({ name: 't187ap05_L', run: syncMonthlyRevenueTask });
+      if (effectiveMode === 'full') {
+        if (store.companies.size > 0) {
+          tasks.push({ name: 't187ap03_L', run: syncCompaniesTask });
+        }
+        tasks.push(
+          { name: 't187ap06_L', run: syncIncomeStatementsTask },
+          { name: 't187ap07_L', run: syncBalanceSheetsTask },
+          { name: 't187ap45_L', run: syncDividendsTask }
+        );
+      }
+    } else {
+      twseUnreachable = true;
+    }
+
+    if (tasks.length > 0) {
+      const settled = await Promise.allSettled(tasks.map((t) => t.run()));
+      for (let i = 0; i < settled.length; i++) {
+        const res = settled[i];
+        if (res.status === 'rejected') {
+          const msg = res.reason instanceof Error ? res.reason.message : String(res.reason);
+          syncErrors.push(`${tasks[i].name}: ${msg}`);
+        }
+      }
+      if (isTwseBlocked()) {
+        twseUnreachable = true;
       }
     }
 
@@ -2565,7 +2753,9 @@ export async function syncTwseData(
     }
     if (syncErrors.length) {
       store.lastSyncError = syncErrors.join('; ');
-      console.warn(`[TWSE Sync:${effectiveMode}] Partial errors:`, store.lastSyncError);
+      if (!twseUnreachable) {
+        console.warn(`[TWSE Sync:${effectiveMode}] Partial errors:`, store.lastSyncError);
+      }
     } else {
       console.log(
         `[TWSE Sync:${effectiveMode}] Completed cleanly (quotes=${store.dailyBwibbu.size}, quote_date=${quoteDate || store.lastQuoteDate}, source=${quoteSource})`
@@ -2582,6 +2772,9 @@ export async function syncTwseData(
   status.sync_mode = effectiveMode;
   status.quote_source = quoteSource || null;
   status.critical_quote_ok = criticalQuoteOk;
+  if (twseUnreachable) {
+    status.twse_unreachable = true;
+  }
   status.errors = syncErrors;
   if (store.lastSyncError) {
     status.last_sync_error = store.lastSyncError;
@@ -2592,7 +2785,11 @@ export async function syncTwseData(
 }
 
 export async function syncAllTwseData(
-  opts: { waitForExisting?: boolean } = {}
+  opts: {
+    waitForExisting?: boolean;
+    signal?: AbortSignal;
+    onPriceProgress?: (info: SyncPriceProgressInfo) => void;
+  } = {}
 ): Promise<Record<string, unknown>> {
   return syncTwseData('full', opts);
 }
