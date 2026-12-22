@@ -143,7 +143,12 @@ export function parseScanFilterQuery(q: Record<string, any>): ScanFilterOptions 
     search: q.search ? String(q.search).trim().slice(0, 64) : undefined,
     sort_by: sortBy,
     sort_dir: sortDir,
-    include_pb: parseBoolParam(q.include_pb) || mode === 'PB',
+    include_pb:
+      q.include_pb !== undefined
+        ? parseBoolParam(q.include_pb) || mode === 'PB'
+        : mode === 'PB'
+        ? true
+        : undefined,
     stock_ids: stockIds,
     target_mode: targetMode,
   };
@@ -181,6 +186,9 @@ function buildEnrichedWatchlist() {
       best_risk_reward: val.best_risk_reward ?? null,
       classification_label: cls.label ?? (val.reason || '—'),
       classification_tier: cls.tier ?? 0,
+      classification_na_count: Number(cls.na_count ?? 0),
+      classification_minor_failed_count: Number(cls.minor_failed_count ?? 0),
+      classification_core_failed_count: Number(cls.core_failed_count ?? 0),
       warnings_count: Number(val.warnings_count ?? 0),
     };
   });

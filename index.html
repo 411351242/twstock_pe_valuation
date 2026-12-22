@@ -17,7 +17,7 @@
       document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"><\/script>');
     }
   </script>
-  <link rel="stylesheet" href="./public/styles.css?v=20261221f" />
+  <link rel="stylesheet" href="./public/styles.css?v=20261222d" />
 </head>
 
 <body>
@@ -238,7 +238,10 @@
                     <div class="rr-sub">盈虧比</div>
                   </div>
                 </div>
-                <div id="classification-badge" class="badge tier-0">—</div>
+                <div class="cls-badge-wrap">
+                  <div id="classification-badge" class="badge tier-0">—</div>
+                  <span id="classification-na-note" class="cls-na-note hidden"></span>
+                </div>
               </div>
               <div id="rr-exit-decision-panel" class="rr-exit-panel hidden"></div>
             </div>
@@ -254,6 +257,7 @@
                 <div class="timescale-tab-bar eps-mode-tabs" id="river-price-mode-tabs" role="tablist" aria-label="河流圖股價基準切換">
                   <button type="button" class="ts-tab active" data-mode="unadjusted" onclick="switchRiverPriceMode('unadjusted')">未還原</button>
                   <button type="button" class="ts-tab" data-mode="adjusted" onclick="switchRiverPriceMode('adjusted')">還原權息</button>
+                  <button type="button" class="ts-tab" data-mode="range" onclick="switchRiverPriceMode('range')">歷史區間</button>
                 </div>
               </div>
               <div class="river-price-summary">
@@ -261,6 +265,7 @@
                 <span class="river-price-value" id="m-price-cur">—</span>
               </div>
             </div>
+            <div id="river-hist-range-summary" class="river-hist-range-summary hidden"></div>
             <div class="chart-box"><canvas id="chart-pe-river"></canvas></div>
           </div>
 
@@ -779,7 +784,8 @@
           <span class="scan-preset-label">快速策略</span>
           <div class="timescale-tab-bar scan-preset-tabs" id="scan-preset-tabs">
             <button type="button" class="ts-tab active" data-preset="all" onclick="applyScanPreset('all')">全部達標</button>
-            <button type="button" class="ts-tab" data-preset="tier3" onclick="applyScanPreset('tier3')">嚴選 Tier 3</button>
+            <button type="button" class="ts-tab" data-preset="tier4" onclick="applyScanPreset('tier4')">滿分 Tier 4</button>
+            <button type="button" class="ts-tab" data-preset="tier3plus" onclick="applyScanPreset('tier3plus')">Tier 3+</button>
             <button type="button" class="ts-tab" data-preset="high_rr" onclick="applyScanPreset('high_rr')">高盈虧比 ≥2x</button>
             <button type="button" class="ts-tab" data-preset="high_yield" onclick="applyScanPreset('high_yield')">高殖利率 ≥5%</button>
             <button type="button" class="ts-tab" data-preset="high_growth" onclick="applyScanPreset('high_growth')">高成長 ≥15%</button>
@@ -809,8 +815,10 @@
             <label for="scan-filter-tier">評級</label>
             <select id="scan-filter-tier" onchange="onScanManualFilterChange()">
               <option value="">全部</option>
-              <option value="3">Tier 3 · 指標幾乎符合</option>
-              <option value="2">Tier 2 · 指標部分符合</option>
+              <option value="4">Tier 4 · 完全通過無瑕疵</option>
+              <option value="3,4">Tier 3+ · 核心全過 (含 Tier 4)</option>
+              <option value="3">Tier 3 · 核心通過 (含小瑕疵)</option>
+              <option value="2">Tier 2 · 含硬傷 / 部分符合</option>
               <option value="1">Tier 1 · 指標多項不符</option>
               <option value="0">Tier 0 · 未達盈虧比門檻</option>
             </select>
@@ -1177,12 +1185,12 @@
     資料來源：<a href="https://openapi.twse.com.tw" target="_blank" rel="noopener noreferrer">TWSE OpenAPI</a> · MOPS · TDCC
   </footer>
 
-  <script src="./public/js/core.js?v=20261222a"></script>
+  <script src="./public/js/core.js?v=20261222b"></script>
   <script src="./public/js/shareholding.js?v=20261220b"></script>
   <script src="./public/js/financials.js?v=20261221d"></script>
-  <script src="./public/js/valuation.js?v=20261221e"></script>
-  <script src="./public/js/scanner.js?v=20261222a"></script>
-  <script src="./public/js/watchlist.js?v=20261221a"></script>
+  <script src="./public/js/valuation.js?v=20261222d"></script>
+  <script src="./public/js/scanner.js?v=20261222b"></script>
+  <script src="./public/js/watchlist.js?v=20261222b"></script>
 </body>
 
 </html>

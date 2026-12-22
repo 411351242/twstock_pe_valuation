@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   MIN_DOWNSIDE_DENOM,
   RR_THRESHOLD,
+  evaluateUnifiedTierClassification,
   peValuation,
 } from '../src/valuationEngine.js';
 import { evaluateFinancialCriteria } from '../src/financialEvaluator.js';
@@ -870,4 +871,170 @@ test('peValuation keeps PE and PB valuation channels strictly unadjusted while e
   );
 });
 
+test('peValuation exposes full historical_price_range across all collected annual_prices and drawdown_20 low/position metrics', () => {
+  const res = peValuation({ stock_id: '2330' });
+  assert.equal(res.status, '完成');
+  const hr = res.historical_price_range as {
+    years_count: number;
+    start_year: number;
+    end_year: number;
+    hist_high: number;
+    hist_high_year: number;
+    hist_low: number;
+    hist_low_year: number;
+    overall_high: number;
+    overall_low: number;
+    position_pct: number;
+    annual_series: Array<{ year: number; price_high: number; price_low: number }>;
+  };
+  assert.ok(hr, 'historical_price_range should be present');
+  assert.ok(hr.years_count >= 5);
+  assert.ok(hr.overall_high >= hr.hist_high);
+  assert.ok(hr.overall_low <= hr.hist_low);
+  assert.ok(hr.overall_high > hr.overall_low);
+  assert.ok(hr.position_pct >= 0 && hr.position_pct <= 100);
+  assert.equal(hr.annual_series.length, hr.years_count);
+  assert.equal(hr.annual_series[0].year, hr.start_year);
+  assert.equal(hr.annual_series[hr.annual_series.length - 1].year, hr.end_year);
+
+  const spec = res.spec_evaluation as {
+    section5_exit_rules: {
+      rules: Array<{ id: string; metrics: Record<string, number | null> }>;
+    };
+  };
+  const ddRule = spec.section5_exit_rules.rules.find((r) => r.id === 'drawdown_20');
+  assert.ok(ddRule);
+  assert.equal(ddRule.metrics.all_time_high, hr.overall_high);
+  assert.equal(ddRule.metrics.all_time_low, hr.overall_low);
+  assert.equal(ddRule.metrics.hist_high_year, hr.hist_high_year);
+  assert.equal(ddRule.metrics.hist_low_year, hr.hist_low_year);
+  assert.equal(ddRule.metrics.range_position_pct, hr.position_pct);
+});
+
+test('evaluateUnifiedTierClassification covers Tier 0-4, minor flaws, hard fails, DSO exclusion, CCC retention, and N/A annotation', () => {
+  const makeBaseFixtures = () => ({
+    financialEvaluation: {
+      checklist: [
+        { id: 1, passed: true, detail: '市值 500 億' },
+        { id: 2, passed: true, detail: '成長 +15%' },
+        { id: 3, passed: true, detail: 'CFO/FCF 正向' },
+        { id: 4, passed: true, detail: '含金量合格' },
+        { id: 5, passed: true, detail: '甲類' },
+        { id: 6, passed: true, detail: 'GAP <= 0' },
+        { id: 7, passed: true, detail: 'CCC 正常' },
+        { id: 8, passed: true, detail: '無保留意見' },
+        { id: 9, passed: true, detail: 'R/R 達標' },
+      ],
+      industry_comparison: {
+        company_gross_margin: 35,
+        company_op_expense_ratio: 12,
+        company_op_conversion_rate: 80,
+        company_dso: 999, // DSO 必須被完全排除，極端值亦不應影響評級
+      },
+      cash_flow_matrix: {
+        cfo_ratio: 120,
+        fcf_ratio: 60,
+      },
+    },
+    specEvaluation: {
+      section2_thresholds: {
+        operational_checks: [
+          { id: 'rev_vs_inv', title: '營收 vs. 存貨', status: 'pass', passed: true, detail: 'OK' },
+          { id: 'rev_vs_ar', title: '營收 vs. 應收帳款', status: 'pass', passed: true, detail: 'OK' },
+          { id: 'gp_vs_rev', title: '毛利 vs. 營收', status: 'pass', passed: true, detail: 'OK' },
+          { id: 'rev_vs_sell', title: '營收 vs. 銷貨費用', status: 'pass', passed: true, detail: 'OK' },
+          { id: 'rev_vs_bad_debt', title: '營收 vs. 備抵呆帳', status: 'pass', passed: true, detail: 'OK' },
+        ],
+        structure_checks: [
+          { id: 'cash_ratio', title: '現金部位佔比', status: 'pass', passed: true, detail: '18%' },
+          { id: 'debt_ratio', title: '負債比率', status: 'pass', passed: true, detail: '35%' },
+          { id: 'cfo_to_ni', title: '獲利含金量', status: 'pass', grade: 'excellent', passed: true, detail: '120%' },
+        ],
+      },
+      section3_characteristics: {
+        dso_status: 'warn', // 即使 section3 DSO 警告亦不計入評級
+      },
+    },
+  });
+
+  // 1. 全數通過（忽略極端 DSO） -> Tier 4
+  const perfect = evaluateUnifiedTierClassification({ riskReward: 2.2, ...makeBaseFixtures() });
+  assert.equal(perfect.tier, 4);
+  assert.equal(perfect.core_failed_count, 0);
+  assert.equal(perfect.minor_failed_count, 0);
+  assert.equal(perfect.na_count, 0);
+
+  // 2. R/R < 1.5 -> Tier 0
+  const lowRr = evaluateUnifiedTierClassification({ riskReward: 1.2, ...makeBaseFixtures() });
+  assert.equal(lowRr.tier, 0);
+
+  // 3. 滾動增量單項未過 -> 小瑕疵 -> Tier 3
+  const minorInc = makeBaseFixtures();
+  minorInc.specEvaluation.section2_thresholds.operational_checks[2].passed = false;
+  minorInc.specEvaluation.section2_thresholds.operational_checks[2].status = 'fail';
+  const resInc = evaluateUnifiedTierClassification({ riskReward: 2.0, ...minorInc });
+  assert.equal(resInc.tier, 3);
+  assert.equal(resInc.core_failed_count, 0);
+  assert.equal(resInc.minor_failed_count, 1);
+
+  // 4. 現金部位佔比偏離 10%~25% -> 小瑕疵 -> Tier 3
+  const minorCash = makeBaseFixtures();
+  minorCash.specEvaluation.section2_thresholds.structure_checks[0].passed = false;
+  minorCash.specEvaluation.section2_thresholds.structure_checks[0].status = 'fail';
+  const resCash = evaluateUnifiedTierClassification({ riskReward: 2.0, ...minorCash });
+  assert.equal(resCash.tier, 3);
+  assert.equal(resCash.minor_failed_count, 1);
+
+  // 5. CFO/NI 介於 50%~100% (qualified) -> 小瑕疵 -> Tier 3
+  const minorCfo = makeBaseFixtures();
+  minorCfo.specEvaluation.section2_thresholds.structure_checks[2].grade = 'qualified';
+  const resCfo = evaluateUnifiedTierClassification({ riskReward: 2.0, ...minorCfo });
+  assert.equal(resCfo.tier, 3);
+  assert.equal(resCfo.minor_failed_count, 1);
+
+  // 6. 毛利率 <= 10%、費用率 >= 20%、營業淨利轉化率 <= 60% -> 硬傷 -> 降至 Tier 2（不可列為 Tier 3/4）
+  const hardGm = makeBaseFixtures();
+  hardGm.financialEvaluation.industry_comparison.company_gross_margin = 9.5;
+  assert.equal(evaluateUnifiedTierClassification({ riskReward: 2.0, ...hardGm }).tier, 2);
+
+  const hardOpex = makeBaseFixtures();
+  hardOpex.financialEvaluation.industry_comparison.company_op_expense_ratio = 22.0;
+  assert.equal(evaluateUnifiedTierClassification({ riskReward: 2.0, ...hardOpex }).tier, 2);
+
+  const hardConv = makeBaseFixtures();
+  hardConv.financialEvaluation.industry_comparison.company_op_conversion_rate = 55.0;
+  assert.equal(evaluateUnifiedTierClassification({ riskReward: 2.0, ...hardConv }).tier, 2);
+
+  // 7. CCC 未通過保留為硬傷 -> 降至 Tier 2
+  const hardCcc = makeBaseFixtures();
+  hardCcc.financialEvaluation.checklist[6].passed = false;
+  const resCcc = evaluateUnifiedTierClassification({ riskReward: 2.0, ...hardCcc });
+  assert.equal(resCcc.tier, 2);
+  assert.ok(resCcc.failed_core_items.some((i) => i.id === 'ccc_cycle'));
+
+  // 8. N/A 不扣分、不影響滿分 Tier 4，但必須列於 na_items / na_count
+  const withNa = makeBaseFixtures();
+  withNa.specEvaluation.section2_thresholds.operational_checks[4].passed = null as unknown as boolean;
+  withNa.specEvaluation.section2_thresholds.operational_checks[4].status = 'na';
+  const resNa = evaluateUnifiedTierClassification({ riskReward: 2.0, ...withNa });
+  assert.equal(resNa.tier, 4);
+  assert.equal(resNa.na_count, 1);
+  assert.equal(resNa.na_items[0].id, 'op_rev_vs_bad_debt');
+
+  // 9. 多項硬傷使通過率 < 55% -> Tier 1
+  const lowTier1 = makeBaseFixtures();
+  for (const id of [1, 2, 3, 5, 6, 7, 8]) {
+    const item = lowTier1.financialEvaluation.checklist.find((c) => c.id === id);
+    if (item) item.passed = false;
+  }
+  lowTier1.financialEvaluation.industry_comparison.company_gross_margin = 5;
+  lowTier1.financialEvaluation.industry_comparison.company_op_expense_ratio = 30;
+  lowTier1.financialEvaluation.industry_comparison.company_op_conversion_rate = 40;
+  lowTier1.financialEvaluation.cash_flow_matrix.fcf_ratio = 10;
+  lowTier1.specEvaluation.section2_thresholds.structure_checks[2].grade = 'fail';
+  lowTier1.specEvaluation.section2_thresholds.structure_checks[2].passed = false;
+  const resTier1 = evaluateUnifiedTierClassification({ riskReward: 2.0, ...lowTier1 });
+  assert.equal(resTier1.tier, 1);
+  assert.ok(resTier1.financial_ratio < 0.55);
+});
 

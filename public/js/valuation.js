@@ -58,14 +58,148 @@ function switchEpsChartMode(mode) {
 }
 window.switchEpsChartMode = switchEpsChartMode;
 
+function resolveHistoricalRangeSummary(d) {
+  if (d?.historical_price_range && Array.isArray(d.historical_price_range.annual_series)) {
+    return d.historical_price_range;
+  }
+  const isPbMode = d?.valuation_mode === 'PB';
+  const rows = (isPbMode && d?.pb_table ? d.pb_table : d?.pe_table) || [];
+  const series = rows
+    .filter((r) => Number(r.price_high) > 0 && Number(r.price_low) > 0)
+    .map((r) => ({
+      year: Number(r.year),
+      price_high: Number(r.price_high),
+      price_low: Number(r.price_low),
+      avg_close: Number(r.avg_close) > 0 ? Number(r.avg_close) : (Number(r.price_high) + Number(r.price_low)) / 2,
+      adj_avg_close: Number(r.adj_avg_close) > 0 ? Number(r.adj_avg_close) : undefined,
+      adj_close_end: Number(r.adj_close_end) > 0 ? Number(r.adj_close_end) : undefined,
+    }))
+    .sort((a, b) => a.year - b.year);
+
+  let histHigh = null;
+  let histHighYear = null;
+  let histLow = null;
+  let histLowYear = null;
+  for (const pt of series) {
+    if (histHigh === null || pt.price_high > histHigh) {
+      histHigh = pt.price_high;
+      histHighYear = pt.year;
+    }
+    if (histLow === null || pt.price_low < histLow) {
+      histLow = pt.price_low;
+      histLowYear = pt.year;
+    }
+  }
+  const cur = Number(d?.price_current) > 0 ? Number(d.price_current) : 0;
+  const overallHigh = histHigh !== null && cur > 0 ? Math.max(histHigh, cur) : histHigh ?? (cur || null);
+  const overallLow = histLow !== null && cur > 0 ? Math.min(histLow, cur) : histLow ?? (cur || null);
+  const posPct =
+    overallHigh !== null && overallLow !== null && cur > 0 && overallHigh > overallLow
+      ? Math.round(Math.max(0, Math.min(100, ((cur - overallLow) / (overallHigh - overallLow)) * 100)) * 10) / 10
+      : null;
+  const vsHighPct =
+    overallHigh && cur > 0 ? Math.round(((cur - overallHigh) / overallHigh) * 1000) / 10 : null;
+  const vsLowPct =
+    overallLow && cur > 0 ? Math.round(((cur - overallLow) / overallLow) * 1000) / 10 : null;
+
+  return {
+    years_count: series.length,
+    start_year: series.length ? series[0].year : null,
+    end_year: series.length ? series[series.length - 1].year : null,
+    hist_high: histHigh,
+    hist_high_year: histHighYear,
+    hist_low: histLow,
+    hist_low_year: histLowYear,
+    overall_high: overallHigh,
+    overall_low: overallLow,
+    price_current: cur,
+    position_pct: posPct,
+    vs_high_pct: vsHighPct,
+    vs_low_pct: vsLowPct,
+    annual_series: series,
+  };
+}
+
+function renderHistoricalRangeSummaryBar(d) {
+  const host = document.getElementById('river-hist-range-summary');
+  if (!host) return;
+  const hr = resolveHistoricalRangeSummary(d);
+  if (!hr || hr.overall_high == null || hr.overall_low == null || hr.overall_high <= 0) {
+    host.innerHTML = '';
+    host.classList.add('hidden');
+    return;
+  }
+
+  const fmtP = (v) =>
+    v == null || isNaN(v)
+      ? '—'
+      : `$${Number(v).toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })}`;
+  const fmtSignedPct = (v) => (v == null || isNaN(v) ? '—' : `${Number(v) >= 0 ? '+' : ''}${Number(v).toFixed(1)}%`);
+
+  const lo = Number(hr.overall_low);
+  const hi = Number(hr.overall_high);
+  const cur = Number(hr.price_current || 0);
+  const posPct = hr.position_pct != null ? Math.max(0, Math.min(100, Number(hr.position_pct))) : 50;
+  const stopLine = hi * 0.8;
+  const stopPct = hi > lo && stopLine >= lo ? Math.max(0, Math.min(100, ((stopLine - lo) / (hi - lo)) * 100)) : null;
+
+  const yearSpanText =
+    hr.start_year && hr.end_year
+      ? hr.start_year === hr.end_year
+        ? `${hr.start_year} (1 年)`
+        : `${hr.start_year}–${hr.end_year} (${hr.years_count} 年)`
+      : '歷史區間';
+
+  host.className = 'river-hist-range-summary';
+  host.innerHTML = `
+    <div class="river-hist-range-top">
+      <div class="river-hist-endpoint low">
+        <span class="hist-ep-tag">歷史最低${hr.hist_low_year ? ` (${hr.hist_low_year})` : ''}</span>
+        <span class="hist-ep-val">${fmtP(lo)}</span>
+        <span class="hist-ep-diff pos">現價 ${fmtSignedPct(hr.vs_low_pct)}</span>
+      </div>
+      <div class="river-hist-center-meta">
+        <span class="hist-span-badge">${escapeHtml(yearSpanText)}</span>
+        <span class="hist-pos-badge">區間位階 <strong>${hr.position_pct != null ? `${hr.position_pct.toFixed(1)}%` : '—'}</strong></span>
+      </div>
+      <div class="river-hist-endpoint high">
+        <span class="hist-ep-tag">歷史最高${hr.hist_high_year ? ` (${hr.hist_high_year})` : ''}</span>
+        <span class="hist-ep-val">${fmtP(hi)}</span>
+        <span class="hist-ep-diff ${Number(hr.vs_high_pct) <= -20 ? 'neg' : 'neu'}">現價 ${fmtSignedPct(hr.vs_high_pct)}</span>
+      </div>
+    </div>
+    <div class="hist-range-bar-track" title="歷史區間 ${fmtP(lo)} ~ ${fmtP(hi)}｜目前 ${fmtP(cur)}（位階 ${hr.position_pct != null ? hr.position_pct.toFixed(1) + '%' : '—'}）">
+      <div class="hist-range-bar-fill" style="width:${posPct.toFixed(1)}%;"></div>
+      ${stopPct !== null ? `<div class="hist-range-stop-tick" style="left:${stopPct.toFixed(1)}%;" title="高點 -20% 停損參考線 ${fmtP(stopLine)}"></div>` : ''}
+      <div class="hist-range-marker" style="left:${posPct.toFixed(1)}%;"></div>
+    </div>
+  `;
+}
+
 function updateRiverChartTitle(d, mode = activeRiverPriceMode) {
   const isPbMode = d?.valuation_mode === 'PB';
-  const riverRows = (isPbMode && d?.pb_table ? d.pb_table : d?.pe_table) || [];
+  const hr = resolveHistoricalRangeSummary(d);
+  const riverRows =
+    mode === 'range' && hr?.annual_series?.length
+      ? hr.annual_series
+      : (isPbMode && d?.pb_table ? d.pb_table : d?.pe_table) || [];
   const hasAdj = riverRows.some((r) => Number(r.adj_avg_close) > 0 || Number(r.adj_close_end) > 0);
   const riverTitle = document.getElementById('chart-river-title');
   if (!riverTitle) return;
-  const baseRiver = isPbMode ? '歷史淨值比 (P/B) 河流圖' : '歷史本益比河流圖';
-  const modeSuffix = mode === 'adjusted' ? (hasAdj ? ' · 還原權息價格' : ' · 尚無還原資料') : '';
+  const baseRiver =
+    mode === 'range'
+      ? '歷史高低價格區間'
+      : isPbMode
+      ? '歷史淨值比 (P/B) 河流圖'
+      : '歷史本益比河流圖';
+  const modeSuffix =
+    mode === 'adjusted'
+      ? hasAdj
+        ? ' · 還原權息價格'
+        : ' · 尚無還原資料'
+      : mode === 'range'
+      ? ' · 現價對照'
+      : '';
   if (riverRows.length >= 2) {
     const yFirst = riverRows[0].year;
     const yLast = riverRows[riverRows.length - 1].year;
@@ -78,7 +212,7 @@ function updateRiverChartTitle(d, mode = activeRiverPriceMode) {
 }
 
 function switchRiverPriceMode(mode) {
-  activeRiverPriceMode = mode === 'adjusted' ? 'adjusted' : 'unadjusted';
+  activeRiverPriceMode = mode === 'adjusted' ? 'adjusted' : mode === 'range' ? 'range' : 'unadjusted';
   document.querySelectorAll('#river-price-mode-tabs .ts-tab').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.mode === activeRiverPriceMode);
   });
@@ -290,10 +424,15 @@ function renderResult(d) {
 
   const isPbMode = d.valuation_mode === 'PB';
   const riverRows = (isPbMode && d.pb_table ? d.pb_table : d.pe_table) || [];
+  const hrSummary = resolveHistoricalRangeSummary(d);
+  const hasRangeSeries = Array.isArray(hrSummary?.annual_series) && hrSummary.annual_series.length > 0;
   const hasAdjPrices = riverRows.some((r) => Number(r.adj_avg_close) > 0 || Number(r.adj_close_end) > 0);
   const riverTabsEl = document.getElementById('river-price-mode-tabs');
   if (riverTabsEl) {
     if (!hasAdjPrices && activeRiverPriceMode === 'adjusted') {
+      activeRiverPriceMode = 'unadjusted';
+    }
+    if (!hasRangeSeries && activeRiverPriceMode === 'range') {
       activeRiverPriceMode = 'unadjusted';
     }
     riverTabsEl.querySelectorAll('.ts-tab').forEach((btn) => {
@@ -301,9 +440,13 @@ function renderResult(d) {
       if (btn.dataset.mode === 'adjusted') {
         btn.disabled = !hasAdjPrices;
         btn.title = hasAdjPrices ? '切換顯示含除權息還原股價趨勢' : '尚無還原權息歷史資料，請先執行資料同步';
+      } else if (btn.dataset.mode === 'range') {
+        btn.disabled = !hasRangeSeries;
+        btn.title = hasRangeSeries ? '檢視全部蒐集年度之歷史最高與最低區間' : '尚無歷年價格區間資料';
       }
     });
   }
+  renderHistoricalRangeSummaryBar(d);
   updateRiverChartTitle(d, activeRiverPriceMode);
   const legHigh = document.getElementById('legend-river-high');
   const legLow = document.getElementById('legend-river-low');
@@ -330,10 +473,41 @@ function renderResult(d) {
 
   const cls = d.classification || {};
   const badge = document.getElementById('classification-badge');
-  badge.className = `badge tier-${cls.tier || 0}`;
+  badge.className = `badge tier-${cls.tier ?? 0}`;
   badge.textContent = isPbMode
     ? `P/B 淨值模式 · 淨值 $${fmt(d.nav_per_share)} · PB ${fmt(d.pb_current)}x · ${cls.label || '—'}`
     : cls.label || '—';
+
+  const coreFailed = Array.isArray(cls.failed_core_items) ? cls.failed_core_items : [];
+  const minorFailed = Array.isArray(cls.failed_minor_items) ? cls.failed_minor_items : [];
+  const naItems = Array.isArray(cls.na_items) ? cls.na_items : [];
+  const tipLines = [];
+  if (typeof cls.core_total_count === 'number' && cls.core_total_count > 0) {
+    tipLines.push(`核心通過 ${cls.core_passed_count ?? 0}/${cls.core_total_count} · 小瑕疵項通過 ${cls.minor_passed_count ?? 0}/${cls.minor_total_count ?? 0}（已排除主觀 DSO）`);
+  }
+  if (coreFailed.length > 0) {
+    tipLines.push(`硬傷未過 (${coreFailed.length})：${coreFailed.map((x) => x.label).join('、')}`);
+  }
+  if (minorFailed.length > 0) {
+    tipLines.push(`小瑕疵 (${minorFailed.length})：${minorFailed.map((x) => x.label).join('、')}`);
+  }
+  if (naItems.length > 0) {
+    tipLines.push(`N/A 不扣分 (${naItems.length})：${naItems.map((x) => x.label).join('、')}`);
+  }
+  badge.title = tipLines.join('\n') || '';
+
+  const naNoteEl = document.getElementById('classification-na-note');
+  if (naNoteEl) {
+    if (naItems.length > 0) {
+      naNoteEl.textContent = `含 ${naItems.length} 項 N/A（不扣分）`;
+      naNoteEl.title = naItems.map((x) => `• ${x.label}：${x.detail || '資料不足'}`).join('\n');
+      naNoteEl.classList.remove('hidden');
+    } else {
+      naNoteEl.textContent = '';
+      naNoteEl.title = '';
+      naNoteEl.classList.add('hidden');
+    }
+  }
   renderExitDecisionPanel(d);
 
   const mopsBadge = document.getElementById('mops-source-badge');
@@ -1149,7 +1323,6 @@ function renderIndustryDistributionChart(d, metricKey) {
   const meanEl = document.getElementById('dist-stat-mean');
   const medEl = document.getElementById('dist-stat-median');
   const rankEl = document.getElementById('dist-stat-rank');
-  const sparseEl = document.getElementById('dist-sparse-note');
 
   if (!dist || !dist.bins || !dist.bins.length) {
     if (titleEl) titleEl.textContent = `${ind.industry_name || '同業'} · 指標分布`;
@@ -1157,7 +1330,6 @@ function renderIndustryDistributionChart(d, metricKey) {
     if (meanEl) meanEl.textContent = '—';
     if (medEl) medEl.textContent = '—';
     if (rankEl) rankEl.textContent = '—';
-    if (sparseEl) sparseEl.classList.add('hidden');
     return;
   }
 
@@ -1178,16 +1350,6 @@ function renderIndustryDistributionChart(d, metricKey) {
       dist.company_rank != null
         ? `${dist.company_rank}/${dist.sample_count}名 · PR${dist.company_percentile}`
         : `${dist.sample_count} 檔`;
-  }
-
-  if (sparseEl) {
-    if (dist.is_sparse) {
-      sparseEl.textContent = `註：目前僅 ${dist.sample_count} / ${dist.total_peers} 檔同業完成 MOPS 季報同步，執行全市場同步後將補齊完整同業分布。`;
-      sparseEl.classList.remove('hidden');
-    } else {
-      sparseEl.textContent = '';
-      sparseEl.classList.add('hidden');
-    }
   }
 
   if (chartIndCompare) {
@@ -1331,7 +1493,11 @@ function renderRiverChart(d, mode = activeRiverPriceMode) {
       : Number(v).toLocaleString(undefined, { minimumFractionDigits: dp, maximumFractionDigits: dp });
 
   const isPbMode = d.valuation_mode === 'PB';
-  const peTable = (isPbMode && d.pb_table ? d.pb_table : d.pe_table) || [];
+  const hr = resolveHistoricalRangeSummary(d);
+  const isRangeMode = mode === 'range' && hr?.annual_series?.length > 0;
+  const peTable = isRangeMode
+    ? hr.annual_series
+    : (isPbMode && d.pb_table ? d.pb_table : d.pe_table) || [];
   const years = peTable.map((r) => String(r.year));
   const priceHighs = peTable.map((r) => r.price_high || 0);
   const priceLows = peTable.map((r) => r.price_low || 0);
@@ -1342,24 +1508,47 @@ function renderRiverChart(d, mode = activeRiverPriceMode) {
     return currentPrice;
   });
   const hasAdj = peTable.some((r) => Number(r.adj_avg_close) > 0 || Number(r.adj_close_end) > 0);
-  const useAdjusted = mode === 'adjusted' && hasAdj;
+  const useAdjusted = !isRangeMode && mode === 'adjusted' && hasAdj;
 
-  updateRiverChartTitle(d, useAdjusted ? 'adjusted' : 'unadjusted');
+  updateRiverChartTitle(d, isRangeMode ? 'range' : useAdjusted ? 'adjusted' : 'unadjusted');
 
   const adjAvgPrices = peTable.map((r) => (r.adj_avg_close != null && Number(r.adj_avg_close) > 0 ? Number(r.adj_avg_close) : null));
   const adjEndPrices = peTable.map((r) => (r.adj_close_end != null && Number(r.adj_close_end) > 0 ? Number(r.adj_close_end) : null));
 
+  const highLabel = isRangeMode
+    ? '年度最高價'
+    : useAdjusted
+    ? isPbMode ? '昂貴 P/B 通道 (未還原)' : '昂貴本益比通道 (未還原)'
+    : isPbMode ? '昂貴 P/B 通道' : '昂貴本益比通道';
+  const lowLabel = isRangeMode
+    ? '年度最低價'
+    : useAdjusted
+    ? isPbMode ? '便宜 P/B 通道 (未還原)' : '便宜本益比通道 (未還原)'
+    : isPbMode ? '便宜 P/B 通道' : '便宜本益比通道';
+
+  // Keep upper and lower bounds adjacent (index 0 & 1) so fill: '-1' shades the exact [low, high] corridor
   const datasets = [
     {
-      label: useAdjusted
-        ? isPbMode ? '昂貴 P/B 通道 (未還原)' : '昂貴本益比通道 (未還原)'
-        : isPbMode ? '昂貴 P/B 通道' : '昂貴本益比通道',
+      label: highLabel,
       data: priceHighs.length ? priceHighs : [currentPrice * 1.1],
       borderColor: useAdjusted ? 'rgba(239,68,68,0.58)' : '#ef4444',
       backgroundColor: 'rgba(239,68,68,0.1)',
       borderWidth: useAdjusted ? 1.5 : 2,
+      pointRadius: isRangeMode ? 3 : 2,
+      pointHoverRadius: 5,
       fill: false,
-      tension: 0.3,
+      tension: 0.25,
+    },
+    {
+      label: lowLabel,
+      data: priceLows.length ? priceLows : [currentPrice * 0.8],
+      borderColor: useAdjusted ? 'rgba(192,132,252,0.58)' : '#c084fc',
+      backgroundColor: isRangeMode ? 'rgba(56,189,248,0.12)' : 'rgba(192,132,252,0.11)',
+      borderWidth: useAdjusted ? 1.5 : 2,
+      pointRadius: isRangeMode ? 3 : 2,
+      pointHoverRadius: 5,
+      fill: '-1',
+      tension: 0.25,
     },
   ];
 
@@ -1393,7 +1582,7 @@ function renderRiverChart(d, mode = activeRiverPriceMode) {
     }
   } else {
     datasets.push({
-      label: '收盤價走勢',
+      label: isRangeMode ? '年度收盤均價' : '收盤價走勢',
       data: closePrices.length ? closePrices : [currentPrice],
       borderColor: '#38bdf8',
       backgroundColor: 'rgba(56,189,248,0.15)',
@@ -1405,28 +1594,42 @@ function renderRiverChart(d, mode = activeRiverPriceMode) {
     });
   }
 
-  datasets.push(
-    {
-      label: useAdjusted
-        ? isPbMode ? '便宜 P/B 通道 (未還原)' : '便宜本益比通道 (未還原)'
-        : isPbMode ? '便宜 P/B 通道' : '便宜本益比通道',
-      data: priceLows.length ? priceLows : [currentPrice * 0.8],
-      borderColor: useAdjusted ? 'rgba(192,132,252,0.58)' : '#c084fc',
-      backgroundColor: 'rgba(192,132,252,0.1)',
-      borderWidth: useAdjusted ? 1.5 : 2,
-      fill: false,
-      tension: 0.3,
-    },
-    {
-      label: '目前收盤價',
-      data: (years.length ? years : ['年度']).map(() => currentPrice),
-      borderColor: '#facc15',
-      borderDash: [6, 5],
-      borderWidth: 1.8,
+  const labelAxis = years.length ? years : ['年度'];
+  const overallHigh = hr?.overall_high != null && hr.overall_high > 0 ? Number(hr.overall_high) : null;
+  const overallLow = hr?.overall_low != null && hr.overall_low > 0 ? Number(hr.overall_low) : null;
+
+  if (overallHigh !== null) {
+    datasets.push({
+      label: `歷史最高 (${hr.hist_high_year || ''}) $${numFmt(overallHigh, 1)}`,
+      data: labelAxis.map(() => overallHigh),
+      borderColor: 'rgba(248, 113, 113, 0.55)',
+      borderDash: [3, 4],
+      borderWidth: 1.3,
       pointRadius: 0,
       fill: false,
-    }
-  );
+    });
+  }
+  if (overallLow !== null) {
+    datasets.push({
+      label: `歷史最低 (${hr.hist_low_year || ''}) $${numFmt(overallLow, 1)}`,
+      data: labelAxis.map(() => overallLow),
+      borderColor: 'rgba(52, 211, 153, 0.55)',
+      borderDash: [3, 4],
+      borderWidth: 1.3,
+      pointRadius: 0,
+      fill: false,
+    });
+  }
+
+  datasets.push({
+    label: '目前收盤價',
+    data: labelAxis.map(() => currentPrice),
+    borderColor: '#facc15',
+    borderDash: [6, 5],
+    borderWidth: 2,
+    pointRadius: 0,
+    fill: false,
+  });
 
   if (chartPERiver) {
     try {
@@ -1439,14 +1642,15 @@ function renderRiverChart(d, mode = activeRiverPriceMode) {
   chartPERiver = new Chart(ctxPE, {
     type: 'line',
     data: {
-      labels: years.length ? years : ['年度'],
+      labels: labelAxis,
       datasets,
     },
     options: {
       responsive: true,
       maintainAspectRatio: false,
+      interaction: { mode: 'index', intersect: false },
       plugins: {
-        legend: { position: 'top', labels: { boxWidth: 12, color: '#f4f4f5' } },
+        legend: { position: 'top', labels: { boxWidth: 11, color: '#f4f4f5', font: { size: 11 } } },
         tooltip: {
           callbacks: {
             label: (ctx) => `${ctx.dataset.label}: $${numFmt(ctx.raw, 1)} 元`,
@@ -1840,11 +2044,16 @@ function drawCanvasPERiver(d) {
   cvs.height = 200;
   ctx.clearRect(0, 0, cvs.width, cvs.height);
 
-  const peTable = (d.valuation_mode === 'PB' && d.pb_table ? d.pb_table : d.pe_table) || [];
+  const hr = resolveHistoricalRangeSummary(d);
+  const isRangeMode = activeRiverPriceMode === 'range' && hr?.annual_series?.length > 0;
+  const peTable = isRangeMode
+    ? hr.annual_series
+    : (d.valuation_mode === 'PB' && d.pb_table ? d.pb_table : d.pe_table) || [];
   const highs = peTable.map((r) => r.price_high || d.price_current * 1.2);
   const lows = peTable.map((r) => r.price_low || d.price_current * 0.8);
   const cur = d.price_current || 100;
   const useAdjusted =
+    !isRangeMode &&
     activeRiverPriceMode === 'adjusted' &&
     peTable.some((r) => r.adj_avg_close != null && Number(r.adj_avg_close) > 0);
   const closes = peTable.map((r) => {
@@ -1855,8 +2064,10 @@ function drawCanvasPERiver(d) {
     if (r.price_high && r.price_low) return (Number(r.price_high) + Number(r.price_low)) / 2;
     return cur;
   });
-  const maxV = Math.max(...highs, ...closes, cur) * 1.1;
-  const minV = Math.min(...lows, ...closes, cur) * 0.9;
+  const ovHigh = hr?.overall_high || Math.max(...highs, cur);
+  const ovLow = hr?.overall_low || Math.min(...lows, cur);
+  const maxV = Math.max(...highs, ...closes, cur, ovHigh) * 1.08;
+  const minV = Math.min(...lows, ...closes, cur, ovLow) * 0.92;
 
   const w = cvs.width,
     h = cvs.height,
@@ -1864,8 +2075,22 @@ function drawCanvasPERiver(d) {
   const getY = (v) => h - padding - ((v - minV) / (maxV - minV || 1)) * (h - 2 * padding);
   const getX = (i) => padding + (i / Math.max(1, highs.length - 1)) * (w - 2 * padding);
 
+  if (highs.length >= 2) {
+    ctx.fillStyle = isRangeMode ? 'rgba(56,189,248,0.12)' : 'rgba(192,132,252,0.11)';
+    ctx.beginPath();
+    highs.forEach((v, i) => {
+      const x = getX(i), y = getY(v);
+      i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    });
+    for (let i = lows.length - 1; i >= 0; i--) {
+      ctx.lineTo(getX(i), getY(lows[i]));
+    }
+    ctx.closePath();
+    ctx.fill();
+  }
+
   ctx.strokeStyle = '#ef4444';
-  ctx.lineWidth = 3;
+  ctx.lineWidth = 2.5;
   ctx.beginPath();
   highs.forEach((v, i) => {
     const x = getX(i),
@@ -1885,7 +2110,7 @@ function drawCanvasPERiver(d) {
   ctx.stroke();
 
   ctx.strokeStyle = '#c084fc';
-  ctx.lineWidth = 3;
+  ctx.lineWidth = 2.5;
   ctx.beginPath();
   lows.forEach((v, i) => {
     const x = getX(i),
@@ -2122,9 +2347,6 @@ function renderDistributionBenchmarkTrack(key, dist, compFallback, meanFallback,
     }
     if (dist?.company_rank != null) {
       parts.push(`第 ${dist.company_rank}/${dist.sample_count} 名 <span class="dist-pr-pill">PR ${dist.company_percentile}</span>`);
-    }
-    if (dist?.is_sparse && Number(dist?.sample_count) > 0) {
-      parts.push(`<span class="dist-sparse-note">樣本偏少 (${dist.sample_count}檔)</span>`);
     }
     numsEl.innerHTML = parts.join(' ');
     numsEl.classList.toggle('hidden', parts.length === 0);
@@ -2557,6 +2779,7 @@ function renderExitDecisionPanel(fullData) {
 
   const rules = Array.isArray(s5.rules) ? s5.rules : [];
   const activeRules = rules.filter((r) => r.id === 'drawdown_20' || r.id === 'upside_under_5');
+  const hr = resolveHistoricalRangeSummary(fullData);
 
   panelEl.className = 'rr-exit-panel';
   panelEl.innerHTML = `
@@ -2572,6 +2795,60 @@ function renderExitDecisionPanel(fullData) {
               ? 'pass'
               : 'na';
           const tag = r.triggered ? r.recommended_action : r.status === 'safe' ? '正常' : '資訊';
+
+          if (r.id === 'drawdown_20') {
+            const m = r.metrics || {};
+            const ovLow = Number(m.all_time_low || hr?.overall_low || 0);
+            const ovHigh = Number(m.all_time_high || hr?.overall_high || 0);
+            const curP = Number(m.price_current || hr?.price_current || 0);
+            const lowYr = m.hist_low_year || hr?.hist_low_year;
+            const highYr = m.hist_high_year || hr?.hist_high_year;
+            const yrsCnt = Number(m.years_checked || hr?.years_count || 0);
+            const posPct =
+              m.range_position_pct != null
+                ? Number(m.range_position_pct)
+                : hr?.position_pct != null
+                ? Number(hr.position_pct)
+                : ovHigh > ovLow && curP > 0
+                ? Math.round(Math.max(0, Math.min(100, ((curP - ovLow) / (ovHigh - ovLow)) * 100)) * 10) / 10
+                : null;
+            const stopP = Number(m.stop_loss_price || 0);
+            const stopPosPct =
+              ovHigh > ovLow && stopP >= ovLow
+                ? Math.max(0, Math.min(100, ((stopP - ovLow) / (ovHigh - ovLow)) * 100))
+                : null;
+            const hasRange = ovHigh > 0 && ovLow > 0;
+            const fmtP = (v) =>
+              Number(v).toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+
+            return `
+              <div class="cm-list-row cm-list-row-with-range" title="${escapeHtml(r.detail || '')}">
+                <div class="cm-row-main">
+                  <span class="cm-row-lbl">${escapeHtml(r.title)}</span>
+                  <span class="cm-row-right">
+                    <span class="cm-row-num">${escapeHtml(r.current_value_label)}</span>
+                    <span class="cm-chip ${cls}">${escapeHtml(tag)}</span>
+                  </span>
+                </div>
+                ${
+                  hasRange
+                    ? `<div class="cm-hist-range-sub">
+                        <div class="cm-hist-range-meta">
+                          <span>歷史區間${yrsCnt > 0 ? `(${yrsCnt}年)` : ''} $${fmtP(ovLow)}${lowYr ? `<small> (${lowYr})</small>` : ''} ~ $${fmtP(ovHigh)}${highYr ? `<small> (${highYr})</small>` : ''}</span>
+                          <span class="cm-hist-pos">位階 ${posPct != null ? `${posPct.toFixed(1)}%` : '—'}</span>
+                        </div>
+                        <div class="cm-hist-mini-track">
+                          <div class="cm-hist-mini-fill" style="width:${posPct != null ? posPct.toFixed(1) : 50}%;"></div>
+                          ${stopPosPct !== null ? `<div class="cm-hist-mini-stop" style="left:${stopPosPct.toFixed(1)}%;" title="停損線 $${fmtP(stopP)}"></div>` : ''}
+                          <div class="cm-hist-mini-dot" style="left:${posPct != null ? posPct.toFixed(1) : 50}%;"></div>
+                        </div>
+                      </div>`
+                    : ''
+                }
+              </div>
+            `;
+          }
+
           return `
             <div class="cm-list-row" title="${escapeHtml(r.detail || '')}">
               <span class="cm-row-lbl">${escapeHtml(r.title)}</span>

@@ -356,6 +356,9 @@ function buildSummaryRow(r: Record<string, unknown>, industryCode: string): Reco
     warnings_count: warningsCount,
     quality_warnings: qualityWarnings,
     tier: clsTier,
+    core_failed_count: Number(cls.core_failed_count ?? 0),
+    minor_failed_count: Number(cls.minor_failed_count ?? 0),
+    na_count: Number(cls.na_count ?? 0),
     classification: cls,
 
     股票代號: r.stock_id,
@@ -382,6 +385,9 @@ function buildSummaryRow(r: Record<string, unknown>, industryCode: string): Reco
     最佳盈虧比: roundTo(bestRr, 2),
     分類: clsLabel,
     分類等級: clsTier,
+    核心未過數: Number(cls.core_failed_count ?? 0),
+    小瑕疵數: Number(cls.minor_failed_count ?? 0),
+    NA項數: Number(cls.na_count ?? 0),
   };
 }
 
@@ -432,6 +438,9 @@ export function filterAndSortScanResults(
     if (modeFilter === 'PE' || modeFilter === 'PB') {
       const m = String(r.valuation_mode ?? r['估值模式'] ?? 'PE').toUpperCase();
       if (m !== modeFilter) return false;
+    } else if (opts.include_pb === false) {
+      const m = String(r.valuation_mode ?? r['估值模式'] ?? 'PE').toUpperCase();
+      if (m === 'PB') return false;
     }
 
     if (indFilter && indFilter !== 'ALL') {

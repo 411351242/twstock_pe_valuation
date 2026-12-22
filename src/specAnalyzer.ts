@@ -1054,11 +1054,58 @@ export function evaluateNormativeSpec(params: EvaluateSpecParams): SpecEvaluatio
   );
 
   // Section V: Operational & Exit Decision Rules
-  const histPriceHigh = annualPrices.reduce(
-    (mx, r) => (r.price_high > mx ? r.price_high : mx),
-    0
-  );
+  let histPriceHigh = 0;
+  let histHighYear: number | null = null;
+  let histPriceLow = Infinity;
+  let histLowYear: number | null = null;
+  let startYear: number | null = null;
+  let endYear: number | null = null;
+  let validPriceYears = 0;
+
+  for (const r of annualPrices) {
+    const yr = Number(r.year);
+    const ph = Number(r.price_high ?? 0);
+    const pl = Number(r.price_low ?? 0);
+    if (ph > 0 || pl > 0) {
+      validPriceYears += 1;
+      if (Number.isInteger(yr)) {
+        startYear = startYear === null ? yr : Math.min(startYear, yr);
+        endYear = endYear === null ? yr : Math.max(endYear, yr);
+      }
+    }
+    if (ph > histPriceHigh) {
+      histPriceHigh = ph;
+      histHighYear = Number.isInteger(yr) ? yr : histHighYear;
+    }
+    if (pl > 0 && pl < histPriceLow) {
+      histPriceLow = pl;
+      histLowYear = Number.isInteger(yr) ? yr : histLowYear;
+    }
+  }
+  const hasHistLow = Number.isFinite(histPriceLow) && histPriceLow > 0;
   const allTimeHigh = Math.max(histPriceHigh, priceCurrent);
+  if (priceCurrent > histPriceHigh && priceCurrent > 0) {
+    histHighYear = new Date().getFullYear();
+  }
+  const allTimeLow = hasHistLow
+    ? priceCurrent > 0
+      ? Math.min(histPriceLow, priceCurrent)
+      : histPriceLow
+    : priceCurrent > 0
+    ? priceCurrent
+    : 0;
+  if (hasHistLow && priceCurrent > 0 && priceCurrent < histPriceLow) {
+    histLowYear = new Date().getFullYear();
+  }
+  const rangePositionPct =
+    allTimeHigh > allTimeLow && priceCurrent > 0
+      ? roundTo(Math.max(0, Math.min(100, ((priceCurrent - allTimeLow) / (allTimeHigh - allTimeLow)) * 100)), 1)
+      : null;
+  const fromLowPct =
+    allTimeLow > 0 && priceCurrent > 0
+      ? roundTo(((priceCurrent - allTimeLow) / allTimeLow) * 100, 1)
+      : null;
+
   const stopLossThreshold = allTimeHigh > 0 ? roundTo(allTimeHigh * 0.8, 2) : 0;
   const drawdownPct =
     allTimeHigh > 0 ? roundTo(((priceCurrent - allTimeHigh) / allTimeHigh) * 100, 1) : 0;
@@ -1265,9 +1312,18 @@ export function evaluateNormativeSpec(params: EvaluateSpecParams): SpecEvaluatio
           metrics: {
             price_current: priceCurrent,
             all_time_high: allTimeHigh,
+            all_time_low: allTimeLow,
+            hist_high: histPriceHigh > 0 ? roundTo(histPriceHigh, 2) : null,
+            hist_low: hasHistLow ? roundTo(histPriceLow, 2) : null,
+            hist_high_year: histHighYear,
+            hist_low_year: histLowYear,
+            start_year: startYear,
+            end_year: endYear,
+            range_position_pct: rangePositionPct,
+            from_low_pct: fromLowPct,
             stop_loss_price: stopLossThreshold,
             drawdown_pct: drawdownPct,
-            years_checked: annualPrices.length,
+            years_checked: validPriceYears,
           },
         },
         {

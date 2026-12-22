@@ -481,6 +481,133 @@ function step6BuildPeRange(
   return { rows: records, peGrowth, epsGrowth };
 }
 
+export interface HistoricalPricePoint {
+  year: number;
+  price_high: number;
+  price_low: number;
+  avg_close: number;
+  adj_avg_close?: number;
+  adj_close_end?: number;
+}
+
+export interface HistoricalPriceRangeSummary {
+  years_count: number;
+  start_year: number | null;
+  end_year: number | null;
+  hist_high: number | null;
+  hist_high_year: number | null;
+  hist_low: number | null;
+  hist_low_year: number | null;
+  overall_high: number | null;
+  overall_low: number | null;
+  price_current: number;
+  position_pct: number | null;
+  vs_high_pct: number | null;
+  vs_low_pct: number | null;
+  annual_series: HistoricalPricePoint[];
+}
+
+function buildHistoricalPriceRangeSummary(
+  annualPriceRows: AnnualPriceRow[],
+  priceCurrent: number
+): HistoricalPriceRangeSummary {
+  const series: HistoricalPricePoint[] = [];
+  const sorted = [...annualPriceRows].sort((a, b) => a.year - b.year);
+  for (const row of sorted) {
+    const yr = Number(row.year);
+    const ph = safeNumeric(row.price_high, 0);
+    const pl = safeNumeric(row.price_low, 0);
+    if (!Number.isInteger(yr) || ph <= 0 || pl <= 0) continue;
+    const rawAvg = safeNumeric(row.avg_close, 0);
+    const avgClose = rawAvg > 0 ? rawAvg : (ph + pl) / 2;
+    const adjAvg = safeNumeric(row.adj_avg_close, 0);
+    const adjEnd = safeNumeric(row.adj_close_end, 0);
+    series.push({
+      year: yr,
+      price_high: roundTo(ph, 2),
+      price_low: roundTo(pl, 2),
+      avg_close: roundTo(avgClose, 2),
+      ...(adjAvg > 0 ? { adj_avg_close: roundTo(adjAvg, 2) } : {}),
+      ...(adjEnd > 0 ? { adj_close_end: roundTo(adjEnd, 2) } : {}),
+    });
+  }
+
+  let histHigh: number | null = null;
+  let histHighYear: number | null = null;
+  let histLow: number | null = null;
+  let histLowYear: number | null = null;
+
+  for (const pt of series) {
+    if (histHigh === null || pt.price_high > histHigh) {
+      histHigh = pt.price_high;
+      histHighYear = pt.year;
+    }
+    if (histLow === null || pt.price_low < histLow) {
+      histLow = pt.price_low;
+      histLowYear = pt.year;
+    }
+  }
+
+  const cur = Number.isFinite(priceCurrent) && priceCurrent > 0 ? roundTo(priceCurrent, 2) : 0;
+  const overallHigh =
+    histHigh !== null && cur > 0
+      ? roundTo(Math.max(histHigh, cur), 2)
+      : histHigh !== null
+      ? histHigh
+      : cur > 0
+      ? cur
+      : null;
+  const overallLow =
+    histLow !== null && cur > 0
+      ? roundTo(Math.min(histLow, cur), 2)
+      : histLow !== null
+      ? histLow
+      : cur > 0
+      ? cur
+      : null;
+
+  const currentYear = new Date().getFullYear();
+  if (overallHigh !== null && cur > 0 && (histHigh === null || cur > histHigh)) {
+    histHighYear = currentYear;
+  }
+  if (overallLow !== null && cur > 0 && (histLow === null || cur < histLow)) {
+    histLowYear = currentYear;
+  }
+
+  let positionPct: number | null = null;
+  if (overallHigh !== null && overallLow !== null && cur > 0 && overallHigh > overallLow) {
+    positionPct = roundTo(
+      Math.max(0, Math.min(100, ((cur - overallLow) / (overallHigh - overallLow)) * 100)),
+      1
+    );
+  }
+  const vsHighPct =
+    overallHigh !== null && overallHigh > 0 && cur > 0
+      ? roundTo(((cur - overallHigh) / overallHigh) * 100, 1)
+      : null;
+  const vsLowPct =
+    overallLow !== null && overallLow > 0 && cur > 0
+      ? roundTo(((cur - overallLow) / overallLow) * 100, 1)
+      : null;
+
+  return {
+    years_count: series.length,
+    start_year: series.length ? series[0].year : null,
+    end_year: series.length ? series[series.length - 1].year : null,
+    hist_high: histHigh,
+    hist_high_year: histHighYear,
+    hist_low: histLow,
+    hist_low_year: histLowYear,
+    overall_high: overallHigh,
+    overall_low: overallLow,
+    price_current: cur,
+    position_pct: positionPct,
+    vs_high_pct: vsHighPct,
+    vs_low_pct: vsLowPct,
+    annual_series: series,
+  };
+}
+
 function step7EstimatePriceRange(peRows: PeRangeRow[], estNextEps: number) {
   const phAvg = mean(peRows.map((r) => r.pe_high));
   const plAvg = mean(peRows.map((r) => r.pe_low));
@@ -536,30 +663,346 @@ function step8CalculateRiskReward(
   };
 }
 
+export interface ClassificationItemDetail {
+  id: string;
+  label: string;
+  severity: 'core' | 'minor';
+  detail: string;
+}
+
+export interface ClassificationResult {
+  tier: number;
+  label: string;
+  risk_reward: number;
+  financial_ratio: number;
+  core_passed_count: number;
+  core_total_count: number;
+  core_failed_count: number;
+  minor_passed_count: number;
+  minor_total_count: number;
+  minor_failed_count: number;
+  na_count: number;
+  failed_core_items: ClassificationItemDetail[];
+  failed_minor_items: ClassificationItemDetail[];
+  na_items: ClassificationItemDetail[];
+}
+
+const TIER2_MIN_PASS_RATIO = 0.55;
+
+function toFiniteOrNull(v: unknown): number | null {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
 /**
- * 依據最佳盈虧比與財務評分產出 Tier 0–3 分級（與 9 項檢核及掃描篩選器統一採用 1.5x）：
+ * 依據最佳盈虧比、財務檢核指標（核心 9 項＋毛利率/費用率/淨利轉化率）與規範檢核
+ * （滾動增量 5 項、現金部位佔比、負債比率、CFO/NI 三段含金量）產出 Tier 0–4 分級：
+ * - 明確排除應收帳款天數 (DSO)，保留現金循環天數 (CCC)
+ * - N/A 缺資料不扣分、不計入分母，另列於 na_items 供介面標註
  * - Tier 0: 盈虧比 < RR_THRESHOLD (1.5)
- * - Tier 1: ratio < 0.4（多項不符）
- * - Tier 2: ratio < 0.75（部分符合）
- * - Tier 3: ratio >= 0.75（幾乎符合）
+ * - Tier 4: 核心硬傷 0 項且小瑕疵 0 項（可評核項目 100% 通過）
+ * - Tier 3: 核心硬傷 0 項但含小瑕疵（滾動增量 5 項 / 現金佔比 / CFO-NI 50~100%）
+ * - Tier 2: 含核心硬傷且整體通過率 >= 55%
+ * - Tier 1: 含核心硬傷且整體通過率 < 55%
  */
-function classifyStock(riskReward: number, financialScore = 0, totalCriteria = 9) {
-  const ratio = totalCriteria > 0 ? financialScore / totalCriteria : 0;
+export function evaluateUnifiedTierClassification(params: {
+  riskReward: number;
+  financialEvaluation?: Record<string, any> | null;
+  specEvaluation?: Record<string, any> | null;
+}): ClassificationResult {
+  const { riskReward, financialEvaluation, specEvaluation } = params;
+  const checklist: Array<Record<string, any>> = Array.isArray(financialEvaluation?.checklist)
+    ? financialEvaluation!.checklist
+    : [];
+  const checkById = new Map<number, Record<string, any>>();
+  for (const c of checklist) {
+    if (typeof c?.id === 'number') checkById.set(c.id, c);
+  }
+
+  const ind = (financialEvaluation?.industry_comparison ?? {}) as Record<string, any>;
+  const cfm = (financialEvaluation?.cash_flow_matrix ?? {}) as Record<string, any>;
+  const sec2 = (specEvaluation?.section2_thresholds ?? {}) as Record<string, any>;
+  const opChecks: Array<Record<string, any>> = Array.isArray(sec2.operational_checks)
+    ? sec2.operational_checks
+    : [];
+  const structChecks: Array<Record<string, any>> = Array.isArray(sec2.structure_checks)
+    ? sec2.structure_checks
+    : [];
+  const structById = new Map<string, Record<string, any>>();
+  for (const s of structChecks) {
+    if (typeof s?.id === 'string') structById.set(s.id, s);
+  }
+
+  let corePassed = 0;
+  let coreTotal = 0;
+  let minorPassed = 0;
+  let minorTotal = 0;
+  const failedCoreItems: ClassificationItemDetail[] = [];
+  const failedMinorItems: ClassificationItemDetail[] = [];
+  const naItems: ClassificationItemDetail[] = [];
+
+  const recordCheck = (
+    id: string,
+    label: string,
+    severity: 'core' | 'minor',
+    passed: boolean | null,
+    detail: string
+  ) => {
+    if (passed === null) {
+      naItems.push({ id, label, severity, detail: detail || 'N/A（資料不足或無法計算）' });
+      return;
+    }
+    if (severity === 'core') {
+      coreTotal += 1;
+      if (passed) corePassed += 1;
+      else failedCoreItems.push({ id, label, severity, detail });
+    } else {
+      minorTotal += 1;
+      if (passed) minorPassed += 1;
+      else failedMinorItems.push({ id, label, severity, detail });
+    }
+  };
+
+  // 1. 公司規模 (>= 200 億) [Core]
+  const c1 = checkById.get(1);
+  if (c1) {
+    recordCheck('market_cap', '公司規模 ≥ 200 億', 'core', Boolean(c1.passed), String(c1.detail || '未達 200 億元門檻'));
+  }
+
+  // 2. 獲利成長動能 [Core]
+  const c2 = checkById.get(2);
+  if (c2) {
+    recordCheck('profit_growth', '營收或營益成長', 'core', Boolean(c2.passed), String(c2.detail || '成長率未達 > 0%'));
+  }
+
+  // 2b. 毛利率 (> 10%) [Core — 使用者確認為硬傷]
+  const gmVal = toFiniteOrNull(ind.company_gross_margin);
+  recordCheck(
+    'gross_margin',
+    '毛利率 > 10%',
+    'core',
+    gmVal === null ? null : gmVal > 10,
+    gmVal === null ? '缺少毛利率資料' : `目前 ${gmVal.toFixed(1)}%（門檻 > 10%）`
+  );
+
+  // 2c. 營業費用率 (< 20%) [Core — 使用者確認為硬傷]
+  const opexVal = toFiniteOrNull(ind.company_op_expense_ratio);
+  recordCheck(
+    'op_expense_ratio',
+    '營業費用率 < 20%',
+    'core',
+    opexVal === null ? null : opexVal < 20,
+    opexVal === null ? '缺少營業費用率資料' : `目前 ${opexVal.toFixed(1)}%（門檻 < 20%）`
+  );
+
+  // 2d. 營業淨利轉化率 (> 60%) [Core — 使用者確認為硬傷]
+  const opConvVal = toFiniteOrNull(ind.company_op_conversion_rate);
+  recordCheck(
+    'op_conversion_rate',
+    '營業淨利轉化率 > 60%',
+    'core',
+    opConvVal === null ? null : opConvVal > 60,
+    opConvVal === null ? '缺少營業淨利轉化率資料' : `目前 ${opConvVal.toFixed(1)}%（門檻 > 60%）`
+  );
+
+  // 2e. 3 年滾動 5 項營運增量品質 [Minor — 使用者確認為小瑕疵]
+  if (opChecks.length > 0) {
+    for (const oc of opChecks) {
+      const ocId = String(oc.id || 'op_inc');
+      const ocLabel = String(oc.title || ocId);
+      const isNa = oc.status === 'na' || oc.passed === null || oc.passed === undefined;
+      recordCheck(
+        `op_${ocId}`,
+        `滾動增量：${ocLabel}`,
+        'minor',
+        isNa ? null : Boolean(oc.passed),
+        String(oc.detail || oc.condition_text || '')
+      );
+    }
+  }
+
+  // 3. 營業與自由現金流量正向安全 [Core]
+  const c3 = checkById.get(3);
+  if (c3) {
+    recordCheck('cf_positive', 'CFO 與 FCF 均為正', 'core', Boolean(c3.passed), String(c3.detail || '現金流未同時為正'));
+  }
+
+  // 4a. 獲利含金量 CFO / NI 三段分級 [>100% 通過 / 50~100% 小瑕疵 / <50% 硬傷 / N/A 不扣分]
+  const cfoCheck = structById.get('cfo_to_ni');
+  if (cfoCheck) {
+    const grade = String(cfoCheck.grade || '');
+    if (cfoCheck.status === 'na' || grade === 'na' || cfoCheck.passed === null) {
+      recordCheck('cfo_to_ni', '獲利含金量 (CFO/NI)', 'minor', null, String(cfoCheck.detail || 'N/A'));
+    } else if (grade === 'excellent') {
+      recordCheck('cfo_to_ni', '獲利含金量 (CFO/NI)', 'core', true, String(cfoCheck.detail || '> 100%'));
+    } else if (grade === 'qualified') {
+      recordCheck(
+        'cfo_to_ni',
+        '獲利含金量 (CFO/NI 50~100%)',
+        'minor',
+        false,
+        String(cfoCheck.detail || '50%~100% 合格但未達優秀 (>100%)')
+      );
+    } else {
+      recordCheck(
+        'cfo_to_ni',
+        '獲利含金量 (CFO/NI < 50%)',
+        'core',
+        false,
+        String(cfoCheck.detail || '< 50% 獲利品質警示')
+      );
+    }
+  } else {
+    const cfoRatioVal = toFiniteOrNull(cfm.cfo_ratio);
+    if (cfoRatioVal === null) {
+      recordCheck('cfo_to_ni', '獲利含金量 (CFO/NI)', 'minor', null, '缺少 CFO/NI 比率');
+    } else if (cfoRatioVal > 100) {
+      recordCheck('cfo_to_ni', '獲利含金量 (CFO/NI)', 'core', true, `${cfoRatioVal.toFixed(1)}% (> 100%)`);
+    } else if (cfoRatioVal >= 50) {
+      recordCheck('cfo_to_ni', '獲利含金量 (CFO/NI 50~100%)', 'minor', false, `${cfoRatioVal.toFixed(1)}% (50%~100%)`);
+    } else {
+      recordCheck('cfo_to_ni', '獲利含金量 (CFO/NI < 50%)', 'core', false, `${cfoRatioVal.toFixed(1)}% (< 50%)`);
+    }
+  }
+
+  // 4b. 自由現金流率 FCF / NI >= 30% [Core]
+  const fcfRatioVal = toFiniteOrNull(cfm.fcf_ratio);
+  recordCheck(
+    'fcf_ratio',
+    '自由現金流率 FCF/NI ≥ 30%',
+    'core',
+    fcfRatioVal === null ? null : fcfRatioVal >= 30,
+    fcfRatioVal === null ? '缺少 FCF/NI 資料' : `目前 ${fcfRatioVal.toFixed(1)}%（門檻 ≥ 30%）`
+  );
+
+  // 4c. 現金部位佔比 10%~25% [Minor — 使用者確認為小瑕疵]
+  const cashCheck = structById.get('cash_ratio');
+  if (cashCheck) {
+    const isNa = cashCheck.status === 'na' || cashCheck.passed === null || cashCheck.passed === undefined;
+    recordCheck(
+      'cash_ratio',
+      '現金部位佔比 10%~25%',
+      'minor',
+      isNa ? null : Boolean(cashCheck.passed),
+      String(cashCheck.detail || '')
+    );
+  }
+
+  // 4d. 負債比率 < 60% [Core]
+  const debtCheck = structById.get('debt_ratio');
+  if (debtCheck) {
+    const isNa = debtCheck.status === 'na' || debtCheck.passed === null || debtCheck.passed === undefined;
+    recordCheck(
+      'debt_ratio',
+      '負債比率 < 60%',
+      'core',
+      isNa ? null : Boolean(debtCheck.passed),
+      String(debtCheck.detail || '')
+    );
+  }
+
+  // 5. 現金流量公司類型矩陣（甲類 / 修正式甲類）[Core]
+  const c5 = checkById.get(5);
+  if (c5) {
+    recordCheck('cf_matrix', '現金流類型（甲類/修正式）', 'core', Boolean(c5.passed), String(c5.detail || '非甲類現金流型態'));
+  }
+
+  // 6. 盈餘品質 GAP <= 0 [Core]
+  const c6 = checkById.get(6);
+  if (c6) {
+    recordCheck('gap_quality', '盈餘品質 GAP ≤ 0', 'core', Boolean(c6.passed), String(c6.detail || 'GAP 大於 0'));
+  }
+
+  // 7. 營運週轉 CCC（保留門檻；DSO 因涉及主觀判斷已明確排除）[Core]
+  const c7 = checkById.get(7);
+  if (c7) {
+    recordCheck('ccc_cycle', '現金循環天數 (CCC)', 'core', Boolean(c7.passed), String(c7.detail || 'CCC 高於同業容許範圍'));
+  }
+
+  // 8. 公司治理、審計意見（無保留意見）[Core]
+  const c8 = checkById.get(8);
+  if (c8) {
+    recordCheck('audit_opinion', '無保留審計意見', 'core', Boolean(c8.passed), String(c8.detail || '審計意見非無保留意見'));
+  }
+
+  // 9. 評價安全邊際 R/R >= 1.5x [Core + Tier 0 Gate]
+  const rrPassed = riskReward >= RR_THRESHOLD;
+  recordCheck(
+    'risk_reward',
+    `盈虧比 ≥ ${RR_THRESHOLD}x`,
+    'core',
+    rrPassed,
+    `目前 ${riskReward.toFixed(2)}x（門檻 ≥ ${RR_THRESHOLD}x）`
+  );
+
+  const totalEvaluated = coreTotal + minorTotal;
+  const totalPassed = corePassed + minorPassed;
+  const ratio = totalEvaluated > 0 ? roundTo(totalPassed / totalEvaluated, 4) : 0;
+
+  let tier = 4;
+  let label = '第四類：盈虧比大，財務指標完全通過';
+  if (!rrPassed) {
+    tier = 0;
+    label = '不符合門檻（盈虧比不足）';
+  } else if (failedCoreItems.length > 0) {
+    if (ratio >= TIER2_MIN_PASS_RATIO) {
+      tier = 2;
+      label = '第二類：盈虧比大，財務指標部分符合';
+    } else {
+      tier = 1;
+      label = '第一類：盈虧比大，財務指標多項不符';
+    }
+  } else if (failedMinorItems.length > 0) {
+    tier = 3;
+    label = '第三類：盈虧比大，核心通過（含小瑕疵）';
+  }
+
+  return {
+    tier,
+    label,
+    risk_reward: riskReward,
+    financial_ratio: ratio,
+    core_passed_count: corePassed,
+    core_total_count: coreTotal,
+    core_failed_count: failedCoreItems.length,
+    minor_passed_count: minorPassed,
+    minor_total_count: minorTotal,
+    minor_failed_count: failedMinorItems.length,
+    na_count: naItems.length,
+    failed_core_items: failedCoreItems,
+    failed_minor_items: failedMinorItems,
+    na_items: naItems,
+  };
+}
+
+function classifyStock(riskReward: number, financialScore = 0, totalCriteria = 9): ClassificationResult {
+  const ratio = totalCriteria > 0 ? roundTo(financialScore / totalCriteria, 4) : 0;
   if (riskReward < RR_THRESHOLD) {
     return {
       tier: 0,
       label: '不符合門檻（盈虧比不足）',
       risk_reward: riskReward,
       financial_ratio: ratio,
+      core_passed_count: financialScore,
+      core_total_count: totalCriteria,
+      core_failed_count: Math.max(0, totalCriteria - financialScore),
+      minor_passed_count: 0,
+      minor_total_count: 0,
+      minor_failed_count: 0,
+      na_count: 0,
+      failed_core_items: [],
+      failed_minor_items: [],
+      na_items: [],
     };
   }
 
-  let tier = 3;
-  let label = '第三類：盈虧比大，財務指標幾乎符合';
-  if (ratio < 0.4) {
+  let tier = 4;
+  let label = '第四類：盈虧比大，財務指標完全通過';
+  if (ratio < TIER2_MIN_PASS_RATIO) {
     tier = 1;
     label = '第一類：盈虧比大，財務指標多項不符';
-  } else if (ratio < 0.75) {
+  } else if (ratio < 1) {
     tier = 2;
     label = '第二類：盈虧比大，財務指標部分符合';
   }
@@ -569,6 +1012,16 @@ function classifyStock(riskReward: number, financialScore = 0, totalCriteria = 9
     label,
     risk_reward: riskReward,
     financial_ratio: ratio,
+    core_passed_count: financialScore,
+    core_total_count: totalCriteria,
+    core_failed_count: Math.max(0, totalCriteria - financialScore),
+    minor_passed_count: 0,
+    minor_total_count: 0,
+    minor_failed_count: 0,
+    na_count: 0,
+    failed_core_items: [],
+    failed_minor_items: [],
+    na_items: [],
   };
 }
 
@@ -1320,6 +1773,7 @@ function runPbValuationModel(opts: {
     pe_high: r.pb_high,
     pe_low: r.pb_low,
   }));
+  result.historical_price_range = buildHistoricalPriceRangeSummary(priceRows, priceNow);
 
   const pbHighAvg = mean(pbRows.map((r) => r.pb_high));
   const pbLowAvg = mean(pbRows.map((r) => r.pb_low));
@@ -1397,12 +1851,11 @@ function runPbValuationModel(opts: {
   const finScore = hasOverrideScore ? financialScoreOverride! : fePassed;
   result.financial_score = finScore;
   result.financial_total_criteria = feTotal;
-  result.classification = classifyStock(bestRr, finScore, feTotal);
 
   const mopsDescPb = [...getNormalizedMopsQuarters(stockId)].sort((a, b) =>
     b.year !== a.year ? b.year - a.year : b.quarter - a.quarter
   );
-  result.spec_evaluation = evaluateNormativeSpec({
+  const specEvalPb = evaluateNormativeSpec({
     stockId,
     company: company ?? null,
     mopsQuartersDesc: mopsDescPb,
@@ -1416,6 +1869,14 @@ function runPbValuationModel(opts: {
     indBench: getDynamicIndustryBenchmark(coInd),
     valuationMode: 'PB',
   });
+  result.spec_evaluation = specEvalPb;
+  result.classification = hasOverrideScore
+    ? classifyStock(bestRr, finScore, feTotal)
+    : evaluateUnifiedTierClassification({
+        riskReward: bestRr,
+        financialEvaluation: fe as Record<string, any>,
+        specEvaluation: specEvalPb as unknown as Record<string, any>,
+      });
 
   const qualityWarnings = collectQualityWarnings({
     company,
@@ -1681,6 +2142,7 @@ export function peValuation(opts: PeValuationOptions): Record<string, unknown> {
     result.eps_quarters = peEpsPayload.eps_quarters;
     const peBuilt = step6BuildPeRange(priceRows, epsFull, priceNow);
     result.pe_table = peBuilt.rows;
+    result.historical_price_range = buildHistoricalPriceRangeSummary(priceRows, priceNow);
     if (peBuilt.peGrowth !== undefined) result.pe_growth = peBuilt.peGrowth;
     if (peBuilt.epsGrowth !== undefined) result.eps_growth = peBuilt.epsGrowth;
     const step61 = evaluateStep61GrowthDiagnostics(peBuilt.peGrowth, peBuilt.epsGrowth);
@@ -1765,12 +2227,11 @@ export function peValuation(opts: PeValuationOptions): Record<string, unknown> {
     const finScore = hasOverrideScore ? opts.financial_score! : fePassed;
     result.financial_score = finScore;
     result.financial_total_criteria = feTotal;
-    result.classification = classifyStock(bestRr, finScore, feTotal);
 
     const mopsDescPe = [...getNormalizedMopsQuarters(stockId)].sort((a, b) =>
       b.year !== a.year ? b.year - a.year : b.quarter - a.quarter
     );
-    result.spec_evaluation = evaluateNormativeSpec({
+    const specEvalPe = evaluateNormativeSpec({
       stockId,
       company: company ?? null,
       mopsQuartersDesc: mopsDescPe,
@@ -1784,6 +2245,14 @@ export function peValuation(opts: PeValuationOptions): Record<string, unknown> {
       indBench: getDynamicIndustryBenchmark(coInd),
       valuationMode: 'PE',
     });
+    result.spec_evaluation = specEvalPe;
+    result.classification = hasOverrideScore
+      ? classifyStock(bestRr, finScore, feTotal)
+      : evaluateUnifiedTierClassification({
+          riskReward: bestRr,
+          financialEvaluation: fe as Record<string, any>,
+          specEvaluation: specEvalPe as unknown as Record<string, any>,
+        });
 
     const qualityWarnings = collectQualityWarnings({
       company,

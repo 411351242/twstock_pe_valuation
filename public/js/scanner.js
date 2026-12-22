@@ -92,6 +92,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
 let activeScanPreset = 'all';
 let scanWatchlistOnly = false;
+let lastScanCompletedAt = null;
+let lastScanIncludePb = false;
+let scanFilterReqSeq = 0;
+let scanFilterAbortController = null;
+let pbAutoRescanInFlight = false;
 
 function syncScanPresetUi() {
   document.querySelectorAll('#scan-preset-tabs .ts-tab[data-preset]').forEach((btn) => {
@@ -107,7 +112,7 @@ function getScanQueryParams(extra = {}) {
   const growth = document.getElementById('scan-filter-growth')?.value ?? '';
   const minYield = document.getElementById('scan-filter-yield')?.value ?? '';
   const search = document.getElementById('scan-filter-search')?.value?.trim() ?? '';
-  const includePb = document.getElementById('scan-include-pb')?.checked ? '1' : '0';
+  const includePb = document.getElementById('scan-include-pb')?.checked || mode === 'PB';
 
   const params = new URLSearchParams();
   params.set('rr_threshold', rr);
@@ -117,7 +122,7 @@ function getScanQueryParams(extra = {}) {
   if (growth !== '') params.set('min_growth', growth);
   if (minYield !== '') params.set('min_yield', minYield);
   if (search) params.set('search', search);
-  if (includePb === '1' || mode === 'PB') params.set('include_pb', '1');
+  params.set('include_pb', includePb ? '1' : '0');
   if (scanWatchlistOnly) {
     const wlIds =
       typeof watchlistItems !== 'undefined' && Array.isArray(watchlistItems)
@@ -133,17 +138,28 @@ function getScanQueryParams(extra = {}) {
   return params;
 }
 
+function clearScanPresetState() {
+  if (activeScanPreset !== '' || scanWatchlistOnly) {
+    activeScanPreset = '';
+    scanWatchlistOnly = false;
+    syncScanPresetUi();
+  }
+}
+
 function onScanManualFilterChange() {
-  activeScanPreset = '';
-  scanWatchlistOnly = false;
-  syncScanPresetUi();
+  clearScanPresetState();
   applyScanFilters();
 }
 
-function applyScanPreset(presetKey) {
+async function applyScanPreset(presetKey) {
   const key = presetKey || 'all';
   activeScanPreset = key;
   scanWatchlistOnly = key === 'watchlist';
+
+  if (scanSearchTimer) {
+    clearTimeout(scanSearchTimer);
+    scanSearchTimer = null;
+  }
 
   const rrEl = document.getElementById('scan-filter-rr');
   const indEl = document.getElementById('scan-filter-industry');
@@ -161,7 +177,15 @@ function applyScanPreset(presetKey) {
   if (growthEl) growthEl.value = '';
   if (yieldEl) yieldEl.value = '';
 
-  if (key === 'tier3') {
+  if (key === 'tier4') {
+    if (tierEl) tierEl.value = '4';
+    scanSortBy = 'best_risk_reward';
+    scanSortDir = 'desc';
+  } else if (key === 'tier3plus') {
+    if (tierEl) tierEl.value = '3,4';
+    scanSortBy = 'tier';
+    scanSortDir = 'desc';
+  } else if (key === 'tier3') {
     if (tierEl) tierEl.value = '3';
     scanSortBy = 'best_risk_reward';
     scanSortDir = 'desc';
@@ -181,9 +205,6 @@ function applyScanPreset(presetKey) {
     if (rrEl) rrEl.value = '0';
     scanSortBy = 'best_risk_reward';
     scanSortDir = 'desc';
-    if (typeof watchlistItems === 'undefined' || !Array.isArray(watchlistItems) || watchlistItems.length === 0) {
-      showAlert('自選清單目前為空，可點擊表格左側 ☆ 快速加入標的', 'info');
-    }
   } else {
     scanSortBy = 'best_risk_reward';
     scanSortDir = 'desc';
@@ -191,7 +212,22 @@ function applyScanPreset(presetKey) {
 
   syncScanPresetUi();
   updateScanSortIndicators();
-  applyScanFilters();
+
+  if (key === 'watchlist') {
+    if (
+      typeof isReadOnlyPublishedMode === 'undefined' || !isReadOnlyPublishedMode
+    ) {
+      if (typeof watchlistLoaded !== 'undefined' && !watchlistLoaded && typeof loadWatchlist === 'function') {
+        await loadWatchlist();
+      }
+    }
+    if (activeScanPreset !== 'watchlist') return;
+    if (typeof watchlistItems === 'undefined' || !Array.isArray(watchlistItems) || watchlistItems.length === 0) {
+      showAlert('自選清單目前為空，可點擊表格左側 ☆ 快速加入標的', 'info');
+    }
+  }
+
+  await applyScanFilters();
 }
 
 function resetScanFilters() {
@@ -199,25 +235,87 @@ function resetScanFilters() {
 }
 
 function applyScanFiltersDebounced() {
+  clearScanPresetState();
   if (scanSearchTimer) clearTimeout(scanSearchTimer);
   scanSearchTimer = setTimeout(() => {
+    scanSearchTimer = null;
     applyScanFilters();
   }, 220);
 }
 
+function updateScanStartButtonCount() {
+  const btnScan = document.getElementById('btn-scan-start');
+  const scanBtnText = document.getElementById('scan-btn-text');
+  if (!btnScan || !scanBtnText || btnScan.disabled) return;
+  const peCount = allCompanies.filter((c) => c.valuation_mode !== 'PB').length;
+  const pbChecked = document.getElementById('scan-include-pb')?.checked;
+  const labelCount = pbChecked ? allCompanies.length : peCount;
+  if (labelCount > 0) {
+    scanBtnText.textContent =
+      typeof isReadOnlyPublishedMode !== 'undefined' && isReadOnlyPublishedMode
+        ? `瀏覽發布結果 (${labelCount} 檔)`
+        : `開始市場掃描 (${labelCount} 檔)`;
+  }
+}
+
 function onScanModeChange() {
+  clearScanPresetState();
   const mode = document.getElementById('scan-filter-mode')?.value;
   const pbCheck = document.getElementById('scan-include-pb');
   if (mode === 'PB' && pbCheck && !pbCheck.checked) {
     pbCheck.checked = true;
-    runScan('full');
-    return;
+    updateScanStartButtonCount();
+    if (typeof isReadOnlyPublishedMode !== 'undefined' && isReadOnlyPublishedMode) {
+      applyScanFilters();
+      return;
+    }
+    if (!lastScanCompletedAt) {
+      showAlert('已勾選含金融 / 營建 PB，請點擊「開始市場掃描」建立結果', 'info');
+      return;
+    }
+    if (!lastScanIncludePb && !pbAutoRescanInFlight) {
+      pbAutoRescanInFlight = true;
+      Promise.resolve(runScan('full')).finally(() => {
+        pbAutoRescanInFlight = false;
+      });
+      return;
+    }
   }
   applyScanFilters();
 }
 
 function onIncludePbToggle() {
-  runScan('full');
+  const pbCheck = document.getElementById('scan-include-pb');
+  const modeEl = document.getElementById('scan-filter-mode');
+  const wantPb = Boolean(pbCheck?.checked);
+  updateScanStartButtonCount();
+
+  if (typeof isReadOnlyPublishedMode !== 'undefined' && isReadOnlyPublishedMode) {
+    if (!wantPb && modeEl?.value === 'PB') modeEl.value = 'ALL';
+    applyScanFilters();
+    return;
+  }
+
+  if (!wantPb) {
+    if (modeEl?.value === 'PB') modeEl.value = 'ALL';
+    if (lastScanCompletedAt) {
+      applyScanFilters();
+    }
+    return;
+  }
+
+  if (!lastScanCompletedAt) {
+    showAlert('已勾選含金融 / 營建 PB，請點擊「開始市場掃描」建立結果', 'info');
+    return;
+  }
+  if (!lastScanIncludePb && !pbAutoRescanInFlight) {
+    pbAutoRescanInFlight = true;
+    Promise.resolve(runScan('full')).finally(() => {
+      pbAutoRescanInFlight = false;
+    });
+    return;
+  }
+  applyScanFilters();
 }
 
 function toggleScanSort(field) {
@@ -286,28 +384,60 @@ async function loadScanStatusIfAvailable() {
 }
 
 async function applyScanFilters() {
+  const reqSeq = ++scanFilterReqSeq;
+  if (scanFilterAbortController) {
+    try {
+      scanFilterAbortController.abort();
+    } catch {
+      // ignore abort error
+    }
+    scanFilterAbortController = null;
+  }
+  const controller = new AbortController();
+  scanFilterAbortController = controller;
+
   try {
     if (typeof isReadOnlyPublishedMode !== 'undefined' && isReadOnlyPublishedMode) {
       const payload = await buildReadOnlyScanPayload();
+      if (reqSeq !== scanFilterReqSeq) return;
       renderScanResultsPanel(payload);
       return;
     }
     const qs = getScanQueryParams().toString();
-    const resp = await fetch(`${API}/scan/status?${qs}`);
+    const resp = await fetch(`${API}/scan/status?${qs}`, { signal: controller.signal });
     const json = await resp.json();
+    if (reqSeq !== scanFilterReqSeq) return;
     if (resp.ok && json.data) {
+      lastScanCompletedAt = json.data.completed_at || null;
+      lastScanIncludePb = Boolean(json.data.include_pb);
       if (json.data.aborted) {
         renderScanAbortBanner(json.data);
         return;
       }
       if (!json.data.completed_at) {
-        await runScan('full');
+        showAlert('尚未執行市場掃描，已保留目前篩選條件；請點擊「開始市場掃描」', 'info');
+        return;
+      }
+      const wantPb =
+        Boolean(document.getElementById('scan-include-pb')?.checked) ||
+        document.getElementById('scan-filter-mode')?.value === 'PB';
+      if (wantPb && !json.data.include_pb && !json.data.is_scanning && !pbAutoRescanInFlight) {
+        pbAutoRescanInFlight = true;
+        showAlert('目前快照未包含 PB 標的，正在自動補掃金融 / 營建股...', 'info');
+        Promise.resolve(runScan('full')).finally(() => {
+          pbAutoRescanInFlight = false;
+        });
         return;
       }
       renderScanResultsPanel(json.data);
     }
   } catch (err) {
+    if (err && err.name === 'AbortError') return;
     console.warn('套用掃描篩選失敗', err);
+  } finally {
+    if (scanFilterAbortController === controller) {
+      scanFilterAbortController = null;
+    }
   }
 }
 
@@ -494,6 +624,12 @@ async function syncSingleStockFromMissing(stockId) {
 }
 
 function renderScanResultsPanel(data) {
+  if (data && data.completed_at) {
+    lastScanCompletedAt = data.completed_at;
+  }
+  if (data && typeof data.include_pb === 'boolean') {
+    lastScanIncludePb = data.include_pb;
+  }
   const coverageStrip = document.getElementById('scan-coverage-strip');
   const resultCard = document.getElementById('scan-result-card');
   const titleEl = document.getElementById('scan-result-title');
@@ -535,8 +671,14 @@ function renderScanResultsPanel(data) {
 
   if (titleEl) {
     const minY = document.getElementById('scan-filter-yield')?.value ?? '';
+    const tierVal = document.getElementById('scan-filter-tier')?.value ?? '';
+    const searchVal = document.getElementById('scan-filter-search')?.value?.trim() ?? '';
     const extraTags = [];
+    if (tierVal === '4') extraTags.push('Tier 4');
+    else if (tierVal === '3,4') extraTags.push('Tier 3+');
+    else if (tierVal) extraTags.push(`Tier ${tierVal}`);
     if (minY !== '' && Number(minY) > 0) extraTags.push(`殖利率 ≥ ${minY}%`);
+    if (searchVal) extraTags.push(`搜尋「${searchVal}」`);
     if (scanWatchlistOnly) extraTags.push('僅自選股');
     const extraSuffix = extraTags.length ? ` · ${extraTags.join(' · ')}` : '';
     titleEl.textContent = `${results.length} / ${completeCount} 檔完整標的符合條件（盈虧比 ≥ ${rr}x${extraSuffix}）`;
@@ -585,8 +727,36 @@ function renderScanResultsPanel(data) {
         const netMargin = r['平均淨利率(%)'] ?? r.avg_net_margin ?? 0;
         const rrCon = Number(r.risk_reward_con ?? r['盈虧比（保守）'] ?? 0);
         const rrVal = r.盈虧比 ?? r.best_risk_reward ?? 0;
-        const clsLabel = escapeHtml(r.分類 || r.classification?.label || '—');
-        const clsTier = Number(r.分類等級 || r.classification?.tier || 0) || 0;
+        const clsObj = r.classification || {};
+        const clsLabel = escapeHtml(r.分類 || clsObj.label || '—');
+        const clsTier = Number(r.分類等級 ?? clsObj.tier ?? 0) || 0;
+        const coreFailCnt = Number(r.核心未過數 ?? r.core_failed_count ?? clsObj.core_failed_count ?? 0) || 0;
+        const minorFailCnt = Number(r.小瑕疵數 ?? r.minor_failed_count ?? clsObj.minor_failed_count ?? 0) || 0;
+        const naCnt = Number(r.NA項數 ?? r.na_count ?? clsObj.na_count ?? 0) || 0;
+        const clsTipParts = [];
+        if (typeof clsObj.core_total_count === 'number' && clsObj.core_total_count > 0) {
+          clsTipParts.push(`核心 ${clsObj.core_passed_count ?? 0}/${clsObj.core_total_count} · 小瑕疵項 ${clsObj.minor_passed_count ?? 0}/${clsObj.minor_total_count ?? 0}`);
+        }
+        if (Array.isArray(clsObj.failed_core_items) && clsObj.failed_core_items.length > 0) {
+          clsTipParts.push(`硬傷：${clsObj.failed_core_items.map((x) => x.label).join('、')}`);
+        } else if (coreFailCnt > 0) {
+          clsTipParts.push(`硬傷 ${coreFailCnt} 項`);
+        }
+        if (Array.isArray(clsObj.failed_minor_items) && clsObj.failed_minor_items.length > 0) {
+          clsTipParts.push(`小瑕疵：${clsObj.failed_minor_items.map((x) => x.label).join('、')}`);
+        } else if (minorFailCnt > 0) {
+          clsTipParts.push(`小瑕疵 ${minorFailCnt} 項`);
+        }
+        if (Array.isArray(clsObj.na_items) && clsObj.na_items.length > 0) {
+          clsTipParts.push(`N/A (不扣分)：${clsObj.na_items.map((x) => x.label).join('、')}`);
+        } else if (naCnt > 0) {
+          clsTipParts.push(`N/A ${naCnt} 項 (不扣分)`);
+        }
+        const clsTipAttr = clsTipParts.length ? ` title="${escapeHtml(clsTipParts.join('\n'))}"` : '';
+        const naBadgeHtml =
+          naCnt > 0
+            ? `<span class="scan-na-note" title="${escapeHtml(Array.isArray(clsObj.na_items) && clsObj.na_items.length ? clsObj.na_items.map((x) => `• ${x.label}`).join('\n') : `有 ${naCnt} 項檢核為 N/A（不扣分）`)}">N/A ${naCnt}</span>`
+            : '';
         const warnCount = Number(r.warnings_count || 0) || 0;
         const warnTitles = Array.isArray(r.quality_warnings)
           ? r.quality_warnings.map((w) => w.title || w.code).filter(Boolean).join('；')
@@ -628,7 +798,7 @@ function renderScanResultsPanel(data) {
           <td class="num-col">${Number(netMargin).toFixed(1)}%</td>
           <td class="num-col col-extra">${rrCon.toFixed(2)}</td>
           <td class="num-col scan-rr-best">${Number(rrVal).toFixed(2)}</td>
-          <td><span class="badge tier-${clsTier}">${clsLabel}</span></td>
+          <td><span class="badge tier-${clsTier}"${clsTipAttr}>${clsLabel}</span>${naBadgeHtml}</td>
         </tr>
       `;
       })

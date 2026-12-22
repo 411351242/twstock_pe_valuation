@@ -28,23 +28,31 @@ function updateWatchlistButtonState() {
 async function loadWatchlist() {
   if (typeof isReadOnlyPublishedMode !== 'undefined' && isReadOnlyPublishedMode) {
     watchlistItems = [];
+    watchlistLoaded = true;
     updateWatchlistButtonState();
     const tbody = document.getElementById('watchlist-table-body');
     if (tbody) tbody.innerHTML = '<tr><td colspan="9" class="empty-cell">唯讀發布模式不支援後端自選清單</td></tr>';
     return;
   }
-  try {
-    const resp = await fetch(`${API}/watchlist`);
-    const json = await resp.json();
-    if (resp.ok && Array.isArray(json.data)) {
-      watchlistItems = json.data;
-      updateWatchlistButtonState();
-      renderWatchlistTable();
-      if (typeof refreshScanWatchlistStars === 'function') refreshScanWatchlistStars();
+  if (watchlistLoadPromise) return watchlistLoadPromise;
+  watchlistLoadPromise = (async () => {
+    try {
+      const resp = await fetch(`${API}/watchlist`);
+      const json = await resp.json();
+      if (resp.ok && Array.isArray(json.data)) {
+        watchlistItems = json.data;
+        watchlistLoaded = true;
+        updateWatchlistButtonState();
+        renderWatchlistTable();
+        if (typeof refreshScanWatchlistStars === 'function') refreshScanWatchlistStars();
+      }
+    } catch (err) {
+      console.warn('載入觀察清單失敗:', err);
+    } finally {
+      watchlistLoadPromise = null;
     }
-  } catch (err) {
-    console.warn('載入觀察清單失敗:', err);
-  }
+  })();
+  return watchlistLoadPromise;
 }
 
 async function toggleActiveStockWatchlist() {
@@ -206,7 +214,7 @@ function renderWatchlistTable() {
           <td class="pos">$${fmt(item.price_current)}</td>
           <td>${rangeStr}</td>
           <td class="pos" style="font-weight:800;">${item.best_risk_reward != null ? fmt(item.best_risk_reward, 2) : '—'}</td>
-          <td><span class="badge tier-${Number(item.classification_tier) || 0}">${clsEsc}</span></td>
+          <td><span class="badge tier-${Number(item.classification_tier) || 0}">${clsEsc}</span>${Number(item.classification_na_count || 0) > 0 ? `<span class="scan-na-note" title="有 ${Number(item.classification_na_count)} 項檢核為 N/A（不扣分）">N/A ${Number(item.classification_na_count)}</span>` : ''}</td>
           <td>
             <input id="wl-target-${sidEsc}" type="number" step="0.5" value="${item.target_buy_price ?? ''}" placeholder="目標價"
               style="width:92px;height:32px;background:var(--bg-inset);border:1px solid var(--border);color:var(--text);border-radius:6px;padding:0 8px;font-size:12px;" />

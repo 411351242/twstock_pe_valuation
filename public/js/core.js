@@ -110,6 +110,9 @@ function filterAndSortPublishedRows(rows, params) {
     if (modeFilter === 'PE' || modeFilter === 'PB') {
       const m = String(r.valuation_mode ?? r['估值模式'] ?? 'PE').toUpperCase();
       if (m !== modeFilter) return false;
+    } else if (params.get('include_pb') === '0') {
+      const m = String(r.valuation_mode ?? r['估值模式'] ?? 'PE').toUpperCase();
+      if (m === 'PB') return false;
     }
     if (indFilter && indFilter !== 'ALL') {
       const indCode = String(r.industry_code ?? '');
@@ -235,6 +238,8 @@ let scanProgressTimer = null;
 let allCompanies = [];
 let currentValuationData = null;
 let watchlistItems = [];
+let watchlistLoaded = false;
+let watchlistLoadPromise = null;
 
 let currentScale = '50w'; // 'month' | 'week' | '50w'
 

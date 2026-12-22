@@ -146,6 +146,32 @@ test('filterAndSortScanResults filters by RR, mode, industry, tier, min_growth, 
 
   const emptyWatchlist = filterAndSortScanResults(SAMPLE_SCAN_ROWS, { rr_threshold: 0, stock_ids: ['__NONE__'] });
   assert.equal(emptyWatchlist.length, 0);
+
+  const peWhenPbDisabled = filterAndSortScanResults(SAMPLE_SCAN_ROWS, {
+    rr_threshold: 0,
+    mode: 'ALL',
+    include_pb: false,
+  });
+  assert.deepEqual(
+    peWhenPbDisabled.map((r) => r.stock_id),
+    ['2330', '1101']
+  );
+
+  const multiTierRows = [
+    { ...SAMPLE_SCAN_ROWS[0], stock_id: 'T4', tier: 4, 分類等級: 4 },
+    { ...SAMPLE_SCAN_ROWS[0], stock_id: 'T3', tier: 3, 分類等級: 3 },
+    { ...SAMPLE_SCAN_ROWS[0], stock_id: 'T2', tier: 2, 分類等級: 2 },
+  ];
+  const tier3Plus = filterAndSortScanResults(multiTierRows, { rr_threshold: 0, tier: '3,4' });
+  assert.deepEqual(
+    tier3Plus.map((r) => r.stock_id),
+    ['T4', 'T3']
+  );
+  const tier4Only = filterAndSortScanResults(multiTierRows, { rr_threshold: 0, tier: '4' });
+  assert.deepEqual(
+    tier4Only.map((r) => r.stock_id),
+    ['T4']
+  );
 });
 
 test('formatScanResultsCsv emits UTF-8 BOM and neutralizes CSV formula injection', () => {
