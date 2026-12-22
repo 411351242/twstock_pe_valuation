@@ -2,165 +2,134 @@
 
 > **TWSE PE/PB Valuation, Financial Diagnosis, Shareholding & Watchlist System (Node.js + TypeScript + Python yfinance)**
 
-本專案是一套針對台灣證券市場（TWSE）打造的基本面量化估值與財務診斷系統，整合台灣證券交易所（TWSE OpenAPI / RWD）、公開資訊觀測站（MOPS iXBRL）、Yahoo Finance（`yfinance` 多執行緒批量抓價）與集保中心（TDCC OpenData / 歷史週報）資料，並以本地 SQLite（`node:sqlite` WAL 模式）持久化儲存、檢驗與排程同步。
+一套針對台灣上市股票（TWSE）打造的量化估值與財務診斷儀表板，整合證交所（TWSE）、公開資訊觀測站（MOPS iXBRL）、Yahoo Finance（`yfinance` 多執行緒批量抓價）與集保中心（TDCC）資料，並以本地 SQLite 持久化儲存與排程同步。
 
 ---
 
-## 核心功能與架構
+## 核心功能
 
-- **雙軌估值引擎（PE / PB）與規範檢核**：
-  - 一般產業採用 **8 步驟本益比價格倍數法**（季節性營收年化、近 4 季 / 近 2 季平均淨利率、盈虧比計算與 Tier 0–3 分級）。
-  - 金融保險業（17）與建材營造業（14）自動切換為 **股價淨值比（P/B）倍數法**，依據每股淨值（BVPS）、永續 ROE 與盈餘留存率推估合理價格區間。
-  - 同步提供 **投資規範分析（Sections I–V）**，檢驗成長爆發力、B2B/B2C 現金流結構、營業槓桿與停損/停利觸發條件。
-  - **估值與檢視價格雙軌保存**：PE/PB 估值通道與買賣價位嚴格使用**未還原股價**（`price_high`、`price_low`、`avg_close`），同時於資料庫保存**還原權息價格**（`adj_avg_close`、`adj_close_end`），供本益比／淨值比河流圖一鍵切換「未還原 / 還原權息」檢視長期含息趨勢。
-- **情境敏感度試算（Scenario Simulator）**：
-  - 支援前端即時調整成長率、淨利率、ROE、股利與倍數情境，呈現 3×3 敏感度矩陣，並可透過 `POST /api/valuation` 送回後端複驗。
-- **9 大財務診斷指標與同業分佈基準**：
-  - 涵蓋公司規模門檻、獲利成長爆發力、CFO/FCF 正向安全、現金流含金量比率、現金流公司類型矩陣、盈餘品質 GAP、現金轉換循環（CCC）、會計師審計意見與盈虧比安全邊際；動態計算全市場同業中位數、PR 排名與分佈圖表。
-- **集保股權分散與籌碼追蹤**：
-  - 整合 TDCC OpenData 與 `twsthr.info` 歷史週報（即時持久化於 `twstock.sqlite`），提供四大族群單期變動、大股東增減、最新持股結構占比、千張大戶趨勢、多期異動對比、集保分級明細與同產業個股切換對照。
-- **單一進程多執行緒 `yfinance` 批量抓價**：
-  - 透過單一 Python 子進程呼叫 `yf.download(..., threads=True)` 分大塊串流抓取（最新收盤 250 檔/批、8 年歷史年度價量 150 檔/批），移除 45 秒強制截斷，並透過 NDJSON 即時將每批結果寫入 `twstock.sqlite`，支援即時進度回報與安全中止保留已完成區塊。
-- **純本地 DB 全市場掃描、策略快捷篩選與 CSV 匯出**：
-  - 嚴格只讀本地 `twstock.sqlite`（Zero External Fetch / Zero Cache）進行 1,000+ 檔標的估值計算，清楚彙整完整覆蓋率與缺漏清單。
-  - 前端提供**一鍵策略快捷預設**（全部通過、極佳財報 Tier 3、高盈虧比 ≥ 2.5、高殖利率 ≥ 4%、高成長 ≥ 15%、僅看自選股）、**最低殖利率（%）篩選**、精簡/完整欄位切換與重設篩選，並支援防公式注入的 UTF-8 BOM CSV 匯出。
-- **資料健檢、統一工作流進度與自選觀察清單**：
-  - 內建多維度資料健檢（紅黃綠燈號、年度股價／季報／月營收／日行情缺漏明細與單檔補齊）、台北時間盤後自動排程（預設 15:15）、`watchlist` 目標買價追蹤，以及 GitHub Pages 嚴格靜態快照發布流程。
+- **雙軌估值（PE / PB）與 Tier 0–4 分級**：一般產業採用 8 步驟本益比倍數法，金融保險與建材營造業自動切換為股價淨值比（P/B）法；結合盈虧比（門檻 ≥ 1.5x）與財報檢核產出 Tier 0–4 分級。
+- **未還原／還原權息雙軌河流圖**：估值區間與買賣價位嚴格使用未還原股價，同時保存還原權息參考價，河流圖可一鍵切換檢視長期含息趨勢。
+- **情境敏感度試算**：即時調整成長率、淨利率、ROE、股利與倍數情境，呈現 3×3 矩陣並可送回後端複驗。
+- **9 大財務診斷與規範分析**：涵蓋規模、成長性、現金流品質、杜邦 ROE、現金轉換循環（CCC）、審計意見與投資規範五節檢核，搭配同業中位數與 PR 分佈。
+- **集保股權分散追蹤**：整合 TDCC 與歷史週報，檢視大戶／散戶單期變動、持股結構占比、千張大戶趨勢與同業對照。
+- **純本地市場掃描與自選清單**：只讀本地資料庫進行全市場掃描，內建快速策略預設、欄位切換、CSV 匯出（含 UTF-8 BOM）與目標買價追蹤。
+- **資料健檢與自動發布**：提供多維度缺漏健檢燈號、台北時間盤後排程，以及 GitHub Pages 嚴格品質門檻自動發布流程。
+
+---
+
+## 本機快速啟動
+
+### 環境需求
+- **Node.js 22.5+**（使用內建 `node:sqlite` 與 `node:test`）
+- **Python 3.10+**（建議 3.11+，供 `yfinance` 批量抓價）
+
+### 安裝與啟動
+```bash
+# 1. 安裝 Node.js 與 Python 依賴
+npm install
+pip install -r requirements.txt
+
+# 2. 啟動開發伺服器（預設 http://127.0.0.1:3000）
+npm run dev
+```
+
+### 常用指令
+
+| 指令 | 說明 |
+| :--- | :--- |
+| `npm run dev` | 啟動開發伺服器（監聽 `0.0.0.0:3000`） |
+| `npm test` | 執行全部自動化測試（12 支測試檔） |
+| `npm run lint` | 執行 TypeScript 型別檢查 |
+| `npm run build && npm start` | 編譯至 `dist/` 並啟動正式伺服器 |
+| `npm run db:checkpoint` | 將 SQLite WAL 收斂回單一 `data/twstock.sqlite` 並匯出分片備份 |
+| `npm run pages:publish -- --sync-mode=light --out=dist-pages/public/published` | 執行嚴格驗證並輸出靜態發布包（可加 `--skip-sync` 略過即時抓價） |
+
+---
+
+## 介面操作速查
+
+本機連線後端時可使用全部功能；GitHub Pages 靜態站點偵測到發布資料包後會自動切換為**唯讀發布瀏覽模式**（停用同步與修改操作）。
+
+- **個股估值**：輸入代號／名稱或透過產業下拉切換標的；可於河流圖右上角切換 **「未還原 / 還原權息」**、點擊 **「四大報表」** 查看 MOPS 季報、或按 **「追蹤」** 加入自選。
+- **股權籌碼**：檢視當前標的之大股東、千張大戶、散戶比例與歷期變化，本機模式可按 **「更新籌碼」** 重新抓取。
+- **市場掃描**：點擊 **「開始市場掃描」** 進行純本地評估；支援一鍵快速策略（**全部達標、滿分 Tier 4、Tier 3+、高盈虧比 ≥2x、高殖利率 ≥5%、高成長 ≥15%、只看自選股**）、**「精簡欄位 / 完整欄位」** 切換、**「重設篩選」** 與 **「匯出 CSV」**。
+- **自選清單**：新增追蹤代號、目標買價與備註，現價低於目標買價時自動提示達標。
+- **資料同步（右上角按鈕）**：開啟 **「市場資料同步與排程」** 彈窗，可檢視 **資料健檢燈號與缺漏明細（重新檢驗）**、切換盤後自動排程（本機預設台北時間 **15:15**），以及執行 **「立即同步今日行情」** 或 **「完整同步＋補齊財報」**。
+
+---
+
+## GitHub Pages 自動發布與部署教學
+
+專案內建 `.github/workflows/daily-publish.yml`，會自動同步盤後資料、驗證覆蓋率並發布至 GitHub Pages：
+
+1. **開啟儲存庫權限**（首次設定一次）：
+   - 前往 `Settings > Actions > General > Workflow permissions`，勾選 **Read and write permissions**。
+   - 前往 `Settings > Pages`，將 **Source** 設為 **GitHub Actions**。
+2. **自動排程**：每個平日台北時間 **15:30**（`07:30 UTC`）自動執行，並依財報季動態調整同步策略；完成後會將最新 `data/twstock.sqlite` 寫回主分支。
+3. **手動觸發**：進入儲存庫 **Actions** 分頁 → 選擇 **Daily Strict Market Publish (GitHub Pages)** → 點擊 **Run workflow**，可選擇：
+   - `light`：日常更新當日行情與月營收（速度較快）。
+   - `full`：完整同步公司資料、財報、股利與年度價量。
+4. **嚴格品質保護機制**：若掃描後**缺漏超過 50 檔或比例超過 5%**，工作流程會自動中止本次 Pages 部署（保留既有站點內容），但仍會保存已補齊的 SQLite 進度供下次續跑。
+
+---
+
+## 資料保存與環境設定
+
+- **免金鑰與免 `.env`**：本專案**不需要任何外部 API Key 或 `.env` 檔案**，所有資料來源皆透過公開端點取得。
+- **可選環境變數**：僅需在自訂環境時指定：
+  - `PORT`：HTTP 伺服器連接埠（預設 `3000`）。
+  - `PYTHON_BIN`：指定執行 `yfinance` 的 Python 執行檔路徑。
+- **資料庫與分片備份**：
+  - `data/twstock.sqlite`：SQLite 主資料庫（由 `.gitignore` 保留追蹤，作為冷啟動與排程基準）。
+  - `data/snapshot/`：自動同步的純文字 JSON 分片備份（`manifest.json` 與 `shard_*.json`）。
+  - 若執行過 `npm run db:checkpoint`，WAL 變更會完整收斂回單一主資料庫檔。
 
 ---
 
 ## 專案目錄結構
 
 ```text
-├── server.ts                         # Express 伺服器、輸入驗證與 REST API 端點
-├── index.html                        # 單頁式儀表板入口（黑橘視覺介面與 4 大功能分頁）
-├── requirements.txt                  # Python 套件依賴（yfinance>=0.2.54）
+├── server.ts                         # Express 伺服器與 REST API
+├── index.html                        # 單頁儀表板（4 大功能分頁與同步彈窗）
+├── requirements.txt                  # Python 依賴（yfinance）
 ├── .github/workflows/
-│   └── daily-publish.yml             # GitHub Actions 平日盤後自動同步與嚴格 Pages 發布
+│   └── daily-publish.yml             # GitHub Actions 平日 15:30 自動發布排程
 ├── public/
-│   ├── styles.css                    # 儀表板樣式表（黑橘主題配色與 RWD 響應式版面）
-│   └── js/
-│       ├── core.js                   # 分頁切換、搜尋補全、發布模式偵測與共用工具
-│       ├── valuation.js              # PE/PB 河流圖（支援未還原/還原權息切換）與情境試算器
-│       ├── financials.js             # 9 大財務診斷卡片圖表與 MOPS 四大報表彈窗
-│       ├── shareholding.js           # 集保四大族群籌碼圖表、明細表與同產業個股切換對照
-│       ├── scanner.js                # 全市場掃描、快捷策略篩選、資料健檢、同步工作流與排程控制
-│       └── watchlist.js              # 自選觀察清單 CRUD、目標買價警示與即時估值對照
-├── scripts/
-│   ├── yfinance_annual_prices.py     # 多執行緒 yf.download 批量串流抓價腳本（NDJSON stdout）
-│   ├── publish-strict-pages-data.ts  # 嚴格全市場靜態快照輸出工具（缺漏超標自動中止）
-│   └── checkpoint-db.ts              # SQLite WAL Checkpointing（TRUNCATE）維護腳本
-├── src/
-│   ├── db.ts                         # node:sqlite 資料庫管理（twstock.sqlite）、觀察清單與快照調度
-│   ├── dbSnapshot.ts                 # 純文字 JSON 分片快照匯出／自動還原（每片 <= 450 KB，防重啟重置）
-│   ├── store.ts                      # 記憶體資料集、MOPS YTD 還原、動態同業基準與 TWSE 同步
-│   ├── completeness.ts               # 資料同步與市場掃描共用之單一真實完整性判斷標準
-│   ├── dataHealth.ts                 # 多維度資料健檢報告、紅黃綠燈號與缺漏原因分類
-│   ├── syncCoordinator.ts            # 統一同步工作流狀態管理與雙軌階段進度回報
-│   ├── httpClient.ts                 # Host 併發限流器、429 Cooldown 與指數退避重試工具
-│   ├── yfinanceFallback.ts           # Python 子進程串流接收、逐批寫庫回呼、熔斷與 AbortSignal 中止
-│   ├── financialHistoryFetcher.ts    # 年度股價（TWSE FMNPTK + yfinance）與歷史財報抓取
-│   ├── backgroundPriceFiller.ts      # 優先佇列背景補齊缺漏年度股價（自選股/高市值優先）
-│   ├── revenueFetcher.ts             # 月營收趨勢補值與連續性檢查
-│   ├── mopsCalendar.ts               # 台灣各類公司財報法定期限日曆（含 KY/金控/閏年規則）
-│   ├── mopsFetcher.ts                # MOPS t164sb01 iXBRL 損益/資負/現金流量表與審計意見解析
-│   ├── mopsBatchFetcher.ts           # MOPS 摘要報表批次抓取與併發處理
-│   ├── mopsSync.ts                   # 個股即時同步（含去重）、全市場背景批次同步與 Abort 中止
-│   ├── valuationEngine.ts            # PE（8 步驟）/ PB 雙軌估值與情境覆寫引擎
-│   ├── financialEvaluator.ts         # 9 大財務指標診斷、現金流矩陣與杜邦 ROE 拆解
-│   ├── industryDistribution.ts       # 同產業財務指標統計分佈與 PR 排名運算
-│   ├── specAnalyzer.ts               # 投資規範五節檢核引擎（Sections I–V）
-│   ├── scanner.ts                    # 純本地 DB 全市場掃描器、篩選排序與 CSV 匯出格式化
-│   ├── shareholding.ts               # TDCC OpenData 與 twsthr.info 週報持久化整合
-│   └── scheduler.ts                  # 台北時間盤後自動排程器（依財報季動態切換 light/full）
-├── tests/                            # 自動化單元與 API 整合測試（node:test，共 12 檔測試）
-└── data/
-    ├── twstock.sqlite                # SQLite 持久化資料庫
-    └── snapshot/                     # 自動同步之純文字 JSON 分片備份（manifest.json + shard_*.json）
+│   ├── styles.css                    # 介面樣式表（黑橘主題與 RWD）
+│   └── js/                           # 前端模組（核心、估值、財報、籌碼、掃描、自選）
+├── scripts/                          # yfinance 批量抓價、嚴格 Pages 發布與 DB 維護腳本
+├── src/                              # 資料庫、同步協調、估值／診斷／規範引擎、掃描與排程
+├── tests/                            # 自動化測試套件（12 支 node:test）
+└── data/                             # SQLite 主資料庫與純文字分片備份
 ```
 
 ---
 
-## 開發、測試與建置指令
-
-需要 **Node.js 22.5+**（內建 `node:sqlite` 與 `node:test`）與 **Python 3.10+**（建議 3.11+）：
-
-```bash
-# 安裝 Node.js 與 Python 依賴
-npm install
-pip install -r requirements.txt
-
-# 啟動開發伺服器（監聽 0.0.0.0:3000，本機可開啟 http://127.0.0.1:3000）
-npm run dev
-
-# 執行自動化測試套件（全部 12 支測試檔）
-npm test
-
-# TypeScript 型別檢查
-npm run lint
-
-# 編譯建置至 dist/ 並啟動生產伺服器
-npm run build
-npm start
-
-# 將 WAL 寫入收斂回單一 data/twstock.sqlite 檔案
-npm run db:checkpoint
-
-# 輸出嚴格驗證後的靜態發布快照至指定目錄
-npm run pages:publish -- --sync-mode=light --out=dist-pages/public/published
-```
-
----
-
-## REST API 端點總覽
+## REST API 速查表
 
 | 路徑 | 方法 | 說明 |
 | :--- | :---: | :--- |
-| `/api/health` | GET | 系統健康檢查、版本與同步狀態 |
-| `/api/companies` | GET | 全市場上市公司清單（含 PE / PB 模式標記） |
-| `/api/company/:stock_id` | GET | 單一公司基本資料、股本與簽證會計師資訊 |
-| `/api/revenue/:stock_id` | GET | 個股近 36 個月月營收與 YoY / MoM 趨勢 |
-| `/api/eps/:stock_id` | GET | 個股季度 EPS 紀錄（無財報時以 BWIBBU 本益比反推補值） |
-| `/api/price/current/:stock_id` | GET | 個股最新收盤價、PE 與 PB |
-| `/api/price/annual/:stock_id` | GET | 個股歷年年度最高／最低／未還原均價，以及 `adj_avg_close`、`adj_close_end` 還原權息參考價 |
-| `/api/pe_ratio/:stock_id` | GET | 個股最新本益比、殖利率、股價淨值比與財報季別 |
-| `/api/dividend/:stock_id` | GET | 個股近 10 筆股利分派政策紀錄 |
-| `/api/income/:stock_id` | GET | 個股近 8 季損益表（無季報時提供反推補值） |
-| `/api/balance/:stock_id` | GET | 個股資產負債表（優先回傳 MOPS 季報，否則回傳 TWSE 資負表） |
-| `/api/valuation/:stock_id` | GET | 指定標的 PE/PB 估值、投資規範分析與 9 大財務診斷 |
-| `/api/valuation` | POST | 自訂或情境覆寫參數估值計算與後端複驗 |
-| `/api/mops/report/:stock_id` | GET | 歷史季度 MOPS iXBRL 四大報表與審計意見 |
-| `/api/stock/sync/:stock_id` | ALL | 即時同步單一標的 MOPS 季報、股價與營收 |
-| `/api/market/sync/start` | POST | 背景啟動全市場行情與季報更新（支援指定 `stock_ids` 或 `mode`） |
-| `/api/market/sync/status` | GET | 查詢全市場背景批次同步進度與紀錄 |
-| `/api/market/sync/stop` | POST | 安全中止進行中的全市場背景同步與 `yfinance` 子進程並保留已寫入進度 |
-| `/api/workflow/status` | GET | 查詢統一工作流進度（包含批量價格階段分批計數與掃描狀態） |
-| `/api/scan/start` | ALL | 啟動純本地 DB 全市場掃描背景任務 |
-| `/api/scan/status` | GET | 查詢全市場掃描進度、覆蓋率、缺漏清單與篩選排序結果（支援 `min_yield`、`stock_ids` 等參數） |
-| `/api/scan/full` | GET | 同步等待並回傳完整全市場掃描結果 |
-| `/api/scan/export` | GET | 匯出目前篩選結果為 CSV（含 `殖利率(%)`、UTF-8 BOM 與公式注入防護） |
-| `/api/shareholding/:stock_id` | GET | 集保股權分散、15 級距明細與四大族群籌碼變動分析 |
-| `/api/watchlist` | GET / POST | 取得清單（含即時估值）與新增／更新觀察標的與目標買價 |
-| `/api/watchlist/:stock_id` | DELETE | 從觀察清單移除標的 |
-| `/api/data/health` | GET | 取得多維度資料健檢燈號、季節狀態與缺漏明細清單 |
-| `/api/scheduler/status` / `/api/scheduler/config` | GET / POST | 查詢與設定盤後自動同步排程與手動立即觸發（支援 `sync_mode: 'light' \| 'full'`） |
-| `/api/db/status` / `/api/db/sync` | GET / POST | 查詢本地 SQLite 狀態（含純文字快照資訊）、Host 請求統計與觸發市場資料同步 |
-| `/api/db/snapshot` | POST | 手動立即將目前 SQLite 完整寫出至 `data/snapshot/` 純文字分片 |
+| `/api/health` | GET | 健康檢查、版本與同步狀態 |
+| `/api/companies` / `/api/company/:stock_id` | GET | 上市公司清單／單一公司基本資料 |
+| `/api/revenue/:stock_id` / `/api/eps/:stock_id` | GET | 月營收趨勢／季度 EPS |
+| `/api/price/current/:stock_id` / `/api/price/annual/:stock_id` | GET | 最新股價／歷年未還原與還原權息均價 |
+| `/api/pe_ratio/:stock_id` / `/api/dividend/:stock_id` | GET | 本益比殖利率／近 10 筆股利紀錄 |
+| `/api/income/:stock_id` / `/api/balance/:stock_id` | GET | 損益表／資產負債表 |
+| `/api/valuation/:stock_id` / `/api/valuation` | GET / POST | 個股估值與診斷／情境覆寫複驗 |
+| `/api/mops/report/:stock_id` | GET | MOPS iXBRL 四大報表與審計意見 |
+| `/api/shareholding/:stock_id` | GET | 集保股權分散與籌碼變動 |
+| `/api/stock/sync/:stock_id` | ALL | 同步單一標的財報、股價與營收 |
+| `/api/market/sync/start` / `status` / `stop` | POST / GET | 啟動、查詢、中止全市場批次同步 |
+| `/api/workflow/status` | GET | 查詢統一工作流與批量抓價進度 |
+| `/api/scan/start` / `status` / `full` / `export` | ALL / GET | 啟動掃描、篩選查詢、完整結果與 CSV 匯出 |
+| `/api/watchlist` / `/api/watchlist/:stock_id` | GET / POST / DELETE | 自選清單查詢、新增／更新、移除 |
+| `/api/data/health` | GET | 多維度資料健檢燈號與缺漏明細 |
+| `/api/scheduler/status` / `/api/scheduler/config` | GET / POST | 查詢與調整盤後自動排程／手動觸發 |
+| `/api/db/status` / `/api/db/sync` / `/api/db/snapshot` | GET / POST | 查詢資料庫狀態、觸發同步與立即匯出分片快照 |
 
 ---
 
-## 環境設定與資料初始化
-
-- **環境設定**：本專案無需任何外部 API Key 或 `.env` 檔，啟動時預設監聽 `PORT=3000`（可依需求於執行環境指定 `PORT` 或 `PYTHON_BIN`）。
-- **冷啟動初始化**：首次啟動若 `data/twstock.sqlite` 不存在或為空，系統會自動透過背景排程從 TWSE / MOPS / yfinance 即時補齊全市場資料並即時寫入持久化資料庫。
-- **自動化與效能設計**：
-  1. **盤後即時收盤價優先鏈**：`fetchLatestDailyBwibbu` 優先採用 `www.twse.com.tw` RWD 盤後端點取得當日最新收盤價與 PE/PB，並具備日期防倒退保護及 OpenAPI / `STOCK_DAY_ALL` / `yfinance` 備援。
-  2. **單一進程批量抓價與逐批寫庫**：`yfinanceFallback.ts` 啟動單一 Python 進程執行 `yf.download(..., threads=True)` 分大塊串流回傳每批 NDJSON 結果，每完成一大塊立即寫入 SQLite，免除舊版 45 秒強制截斷問題。
-  3. **分層季節排程（`light` / `full`）**：日常盤後排程採用 `light` 模式（僅抓日行情與月營收），於財報申報季期間依規則自動加密 `full` 全市場檢查頻率；並僅於關鍵日行情成功取得時才更新完成時間戳。
-  4. **MOPS 優先佇列與 Worker Pool**：批次同步優先處理自選清單與高市值權值股，依台灣各類公司財報法定期限日曆檢查是否具備最新應公告季度，並以受 `HostRateLimiter` 保護的併發架構加速補齊缺漏季報。
-
----
-
-## 授權條款 (License)
+## 授權條款
 
 本專案採用 [MIT License](./LICENSE) 釋出。
