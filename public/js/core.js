@@ -1,45 +1,11 @@
-const API_STORAGE_KEY = 'twstock_api_base';
-
-function normalizeApiBase(rawUrl) {
-  const s = String(rawUrl || '').trim().replace(/\/+$/, '');
-  if (!s) return '';
-  if (!/^https?:\/\//i.test(s)) return '';
-  return s.endsWith('/api') ? s : `${s}/api`;
-}
-
-(function initApiQueryOverride() {
-  try {
-    const params = new URLSearchParams(window.location.search);
-    const apiParam = params.get('api');
-    if (apiParam) {
-      const normalized = normalizeApiBase(apiParam);
-      if (normalized) {
-        localStorage.setItem(API_STORAGE_KEY, normalized);
-      }
-    }
-  } catch {
-    // ignore storage/URL errors
-  }
-})();
-
-function getStoredApiBase() {
-  try {
-    return normalizeApiBase(localStorage.getItem(API_STORAGE_KEY) || '');
-  } catch {
-    return '';
-  }
-}
-
 function resolveDefaultApiBase() {
-  const stored = getStoredApiBase();
-  if (stored) return stored;
   if (window.location.protocol.startsWith('http') && window.location.host) {
     return `${window.location.origin}/api`;
   }
   return 'http://127.0.0.1:3000/api';
 }
 
-let API = resolveDefaultApiBase();
+const API = resolveDefaultApiBase();
 let isBackendConnected = true;
 let isReadOnlyPublishedMode = false;
 let publishedManifest = null;
@@ -81,7 +47,6 @@ async function detectReadOnlyPublishedBundle() {
 }
 
 async function detectApiConnectionMode() {
-  API = resolveDefaultApiBase();
   isReadOnlyPublishedMode = false;
   publishedManifest = null;
   try {
@@ -106,27 +71,6 @@ async function detectApiConnectionMode() {
   }
 }
 
-function updateApiConnectionPanelUi() {
-  const input = document.getElementById('input-api-base-url');
-  const line = document.getElementById('api-conn-status-line');
-  const stored = getStoredApiBase();
-  if (input && !input.matches(':focus')) {
-    input.value = stored ? stored.replace(/\/api$/, '') : '';
-  }
-  if (line) {
-    if (isReadOnlyPublishedMode && publishedManifest) {
-      line.textContent = `唯讀發布模式 · 基準日 ${publishedManifest.benchmark_date_iso}`;
-    } else if (!isBackendConnected) {
-      line.textContent = stored
-        ? `後端連線失敗：${stored.replace(/\/api$/, '')}`
-        : '後端連線失敗';
-    } else {
-      line.textContent = stored
-        ? `已連線：${stored.replace(/\/api$/, '')}`
-        : '已連線至即時服務';
-    }
-  }
-}
 
 function filterAndSortPublishedRows(rows, params) {
   const rrThreshold = Number.isFinite(Number(params.get('rr_threshold')))
@@ -260,55 +204,6 @@ function formatPublishedScanCsv(rows) {
   return '\uFEFF' + lines.join('\r\n');
 }
 
-async function saveCustomApiBase() {
-  const input = document.getElementById('input-api-base-url');
-  const raw = String(input?.value || '').trim();
-  const normalized = normalizeApiBase(raw);
-  if (!normalized) {
-    showAlert('請輸入有效的 http:// 或 https:// 後端網址', 'warning');
-    return;
-  }
-  try {
-    localStorage.setItem(API_STORAGE_KEY, normalized);
-  } catch {
-    // ignore
-  }
-  API = normalized;
-  const connected = await detectApiConnectionMode();
-  updateApiConnectionPanelUi();
-  if (connected) {
-    showAlert(`已連線：${normalized.replace(/\/api$/, '')}`, 'success');
-  } else {
-    showAlert('無法連上該後端位址，請確認服務已啟動', 'error');
-  }
-  await checkDbStatus();
-  await loadCompaniesData();
-  await loadWatchlist();
-  if ((document.getElementById('input-stock-id')?.value || '').trim()) {
-    await runAutoValuation();
-  } else {
-    syncEmptyStockViewStates();
-  }
-}
-
-async function resetCustomApiBase() {
-  try {
-    localStorage.removeItem(API_STORAGE_KEY);
-  } catch {
-    // ignore
-  }
-  API = resolveDefaultApiBase();
-  await detectApiConnectionMode();
-  updateApiConnectionPanelUi();
-  await checkDbStatus();
-  await loadCompaniesData();
-  await loadWatchlist();
-  if ((document.getElementById('input-stock-id')?.value || '').trim()) {
-    await runAutoValuation();
-  } else {
-    syncEmptyStockViewStates();
-  }
-}
 
 function escapeHtml(val) {
   return String(val ?? '')
@@ -697,7 +592,6 @@ window.addEventListener('DOMContentLoaded', async () => {
   }
   syncEmptyStockViewStates();
   await detectApiConnectionMode();
-  updateApiConnectionPanelUi();
   if (!isBackendConnected && !isReadOnlyPublishedMode) {
     showAlert('目前無法連線至資料服務，請稍後再試', 'error');
   }

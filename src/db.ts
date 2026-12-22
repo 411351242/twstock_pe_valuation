@@ -6,6 +6,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import {
+  exportDatabaseToTextSnapshot,
+  readSnapshotManifest,
+  restoreDatabaseFromTextSnapshotIfNeeded,
+  type SnapshotExportResult,
+} from './dbSnapshot.js';
 import type {
   AnnualPriceRow,
   BalanceSheetRow,
@@ -32,19 +38,30 @@ function toDbNum(v: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+function isRunningAutomatedTest(): boolean {
+  return Boolean(process.env.NODE_TEST_CONTEXT) || process.argv.some((a) => /(?:^|[\\/])tests[\\/]/.test(a));
+}
+
 export class MarketDatabase {
   public readonly dbPath: string;
+  public readonly snapshotDir: string | null;
   private db: DatabaseSync;
+  private snapshotTimer: NodeJS.Timeout | null = null;
+  private isClosing = false;
 
   constructor(dbFileName = 'twstock.sqlite') {
     const dataDir = resolveDataDir();
     fs.mkdirSync(dataDir, { recursive: true });
     this.dbPath = path.join(dataDir, dbFileName);
+    this.snapshotDir = dbFileName === 'twstock.sqlite' ? path.join(dataDir, 'snapshot') : null;
     if (dbFileName === 'twstock.sqlite') {
       this.migrateLegacyDatabase(dataDir);
     }
     this.db = new DatabaseSync(this.dbPath);
     this.initSchema();
+    if (this.snapshotDir) {
+      restoreDatabaseFromTextSnapshotIfNeeded(this.db, this.snapshotDir);
+    }
   }
 
   private migrateLegacyDatabase(dataDir: string): void {
@@ -86,10 +103,17 @@ export class MarketDatabase {
   }
 
   private initSchema(): void {
+    this.db.exec('PRAGMA busy_timeout = 15000;');
+    try {
+      const modeRow = this.db.prepare('PRAGMA journal_mode').get() as { journal_mode?: string } | undefined;
+      if (String(modeRow?.journal_mode ?? '').toLowerCase() !== 'delete') {
+        this.db.exec('PRAGMA journal_mode = DELETE;');
+      }
+    } catch {
+      // Another process may hold a shared lock briefly; busy_timeout still applies to subsequent queries
+    }
     this.db.exec(`
-      PRAGMA journal_mode = DELETE;
       PRAGMA synchronous = NORMAL;
-      PRAGMA busy_timeout = 10000;
 
       CREATE TABLE IF NOT EXISTS companies (
         stock_id TEXT PRIMARY KEY,
@@ -246,8 +270,6 @@ export class MarketDatabase {
         updated_at TEXT
       );
 
-      DROP TABLE IF EXISTS scan_cache;
-
       CREATE TABLE IF NOT EXISTS watchlist (
         stock_id TEXT PRIMARY KEY,
         note TEXT NOT NULL DEFAULT '',
@@ -287,6 +309,13 @@ export class MarketDatabase {
         PRIMARY KEY (stock_id, dimension)
       );
     `);
+
+    const hasLegacyScanCache = this.db
+      .prepare(`SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = 'scan_cache' LIMIT 1`)
+      .get();
+    if (hasLegacyScanCache) {
+      this.db.exec('DROP TABLE IF EXISTS scan_cache;');
+    }
 
     const mopsCols = new Set(
       (this.db.prepare('PRAGMA table_info(mops_financial_reports)').all() as Array<{ name: string }>).map((c) => c.name)
@@ -422,6 +451,9 @@ export class MarketDatabase {
     this.db
       .prepare('INSERT OR REPLACE INTO sync_metadata (key, value, updated_at) VALUES (?, ?, ?)')
       .run(key, value, nowTs);
+    if (key !== 'text_snapshot_seq') {
+      this.scheduleTextSnapshotExport();
+    }
   }
 
   upsertCompanies(rows: CompanyRow[]): void {
@@ -454,6 +486,7 @@ export class MarketDatabase {
         );
       }
     });
+    this.scheduleTextSnapshotExport();
   }
 
   upsertDailyBwibbu(rows: DailyBwibbuRow[]): void {
@@ -482,6 +515,7 @@ export class MarketDatabase {
         );
       }
     });
+    this.scheduleTextSnapshotExport();
   }
 
   upsertMonthlyRevenues(rows: MonthlyRevenueRow[]): void {
@@ -508,6 +542,7 @@ export class MarketDatabase {
         );
       }
     });
+    this.scheduleTextSnapshotExport();
   }
 
   upsertIncomeStatements(rows: IncomeStatementRow[]): void {
@@ -533,6 +568,7 @@ export class MarketDatabase {
         );
       }
     });
+    this.scheduleTextSnapshotExport();
   }
 
   upsertBalanceSheets(rows: BalanceSheetRow[]): void {
@@ -567,6 +603,7 @@ export class MarketDatabase {
         );
       }
     });
+    this.scheduleTextSnapshotExport();
   }
 
   upsertDividends(rows: DividendRow[]): void {
@@ -596,6 +633,7 @@ export class MarketDatabase {
         );
       }
     });
+    this.scheduleTextSnapshotExport();
   }
 
   upsertAnnualPrices(rows: AnnualPriceRow[]): void {
@@ -620,6 +658,7 @@ export class MarketDatabase {
         );
       }
     });
+    this.scheduleTextSnapshotExport();
   }
 
   upsertMopsReports(rows: MopsReportRow[]): void {
@@ -678,6 +717,7 @@ export class MarketDatabase {
         );
       }
     });
+    this.scheduleTextSnapshotExport();
   }
 
   upsertShareholding(stockId: string, payload: Record<string, unknown>): void {
@@ -685,6 +725,7 @@ export class MarketDatabase {
     this.db
       .prepare('INSERT OR REPLACE INTO twsthr_shareholding (stock_id, data_json, updated_at) VALUES (?, ?, ?)')
       .run(stockId, JSON.stringify(payload), nowTs);
+    this.scheduleTextSnapshotExport();
   }
 
   loadAll(): {
@@ -753,11 +794,14 @@ export class MarketDatabase {
          VALUES (?, ?, ?, ?, ?)`
       )
       .run(sid, note.slice(0, 200), target, createdAt, nowTs);
+    this.scheduleTextSnapshotExport();
   }
 
   removeWatchlistItem(stockId: string): boolean {
     const res = this.db.prepare('DELETE FROM watchlist WHERE stock_id = ?').run(stockId.trim());
-    return Number(res.changes ?? 0) > 0;
+    const removed = Number(res.changes ?? 0) > 0;
+    if (removed) this.scheduleTextSnapshotExport();
+    return removed;
   }
 
   upsertSyncCheckpoint(row: {
@@ -805,6 +849,7 @@ export class MarketDatabase {
         nowTs,
         row.completed_at ?? ''
       );
+    this.scheduleTextSnapshotExport(4000);
   }
 
   getSyncCheckpoints(): Array<{
@@ -909,12 +954,14 @@ export class MarketDatabase {
         nowTs,
         nowTs
       );
+    this.scheduleTextSnapshotExport(4000);
   }
 
   clearStockDataFlag(stockId: string, dimension: string): void {
     this.db
       .prepare('DELETE FROM stock_data_flags WHERE stock_id = ? AND dimension = ?')
       .run(stockId.trim(), dimension.trim());
+    this.scheduleTextSnapshotExport(4000);
   }
 
   getStockDataFlags(dimension?: string): Array<{
@@ -999,7 +1046,86 @@ export class MarketDatabase {
     return counts;
   }
 
+  scheduleTextSnapshotExport(delayMs = 2000): void {
+    if (!this.snapshotDir || this.isClosing || isRunningAutomatedTest()) return;
+    if (this.snapshotTimer) {
+      clearTimeout(this.snapshotTimer);
+    }
+    this.snapshotTimer = setTimeout(() => {
+      this.snapshotTimer = null;
+      try {
+        this.exportTextSnapshotNow();
+      } catch (err) {
+        console.warn('[DB Snapshot] Scheduled export error:', (err as Error).message);
+      }
+    }, Math.max(250, delayMs));
+    this.snapshotTimer.unref();
+  }
+
+  exportTextSnapshotNow(): SnapshotExportResult | null {
+    if (!this.snapshotDir || this.isClosing) return null;
+    if (this.snapshotTimer) {
+      clearTimeout(this.snapshotTimer);
+      this.snapshotTimer = null;
+    }
+    return exportDatabaseToTextSnapshot(this.db, this.snapshotDir);
+  }
+
+  getTextSnapshotInfo(): {
+    enabled: boolean;
+    snapshot_dir: string | null;
+    seq: number;
+    exported_at: string | null;
+    shard_count: number;
+    total_kb: number;
+    total_rows: number;
+  } {
+    if (!this.snapshotDir) {
+      return {
+        enabled: false,
+        snapshot_dir: null,
+        seq: 0,
+        exported_at: null,
+        shard_count: 0,
+        total_kb: 0,
+        total_rows: 0,
+      };
+    }
+    const manifest = readSnapshotManifest(this.snapshotDir);
+    if (!manifest) {
+      return {
+        enabled: true,
+        snapshot_dir: path.relative(process.cwd(), this.snapshotDir),
+        seq: 0,
+        exported_at: null,
+        shard_count: 0,
+        total_kb: 0,
+        total_rows: 0,
+      };
+    }
+    const totalBytes = manifest.shards.reduce((acc, s) => acc + Number(s.bytes || 0), 0);
+    return {
+      enabled: true,
+      snapshot_dir: path.relative(process.cwd(), this.snapshotDir),
+      seq: manifest.seq,
+      exported_at: manifest.exported_at,
+      shard_count: manifest.shards.length,
+      total_kb: Math.round((totalBytes / 1024) * 10) / 10,
+      total_rows: manifest.total_rows,
+    };
+  }
+
   close(): void {
+    if (this.snapshotTimer && !isRunningAutomatedTest() && this.snapshotDir) {
+      clearTimeout(this.snapshotTimer);
+      this.snapshotTimer = null;
+      try {
+        exportDatabaseToTextSnapshot(this.db, this.snapshotDir);
+      } catch {
+        // ignore close export failure
+      }
+    }
+    this.isClosing = true;
     this.checkpointWal('TRUNCATE');
     this.db.close();
   }

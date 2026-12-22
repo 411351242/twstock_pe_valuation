@@ -674,6 +674,12 @@ export function startBatchMopsCrawler(opts: {
       );
     }
 
+    try {
+      store.db.exportTextSnapshotNow();
+    } catch (snapErr) {
+      console.warn('[DB Snapshot] Post-batch export warning:', (snapErr as Error).message);
+    }
+
     crawlerState.is_running = false;
   })();
 

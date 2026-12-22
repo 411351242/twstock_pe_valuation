@@ -641,6 +641,7 @@ class MemoryStore {
       last_quote_date: this.lastQuoteDate || this.refreshLastQuoteDate(),
       is_syncing: this.isSyncing,
       data_version: this.dataVersion,
+      text_snapshot: this.db.getTextSnapshotInfo(),
       http_client_stats: getHttpClientStats(),
     };
     if (this.lastSyncError) {
@@ -2750,6 +2751,11 @@ export async function syncTwseData(
     const walRes = store.db.checkpointWal();
     if (!walRes.ok) {
       console.warn('[TWSE Sync] WAL checkpoint warning:', walRes.error);
+    }
+    try {
+      store.db.exportTextSnapshotNow();
+    } catch (snapErr) {
+      console.warn('[DB Snapshot] Post-sync export warning:', (snapErr as Error).message);
     }
     if (syncErrors.length) {
       store.lastSyncError = syncErrors.join('; ');

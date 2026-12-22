@@ -27,6 +27,7 @@ function main(): void {
   const beforeWal = getFileSize(walPath);
 
   const res = db.checkpointWal('TRUNCATE');
+  const snapRes = db.exportTextSnapshotNow();
   const counts = db.getTableRowCounts();
   db.close();
 
@@ -35,6 +36,11 @@ function main(): void {
   const afterShm = getFileSize(shmPath);
 
   console.log(`[DB Checkpoint] file=${path.relative(process.cwd(), db.dbPath)}`);
+  if (snapRes) {
+    console.log(
+      `[DB Snapshot] seq=${snapRes.seq} shards=${snapRes.shard_count} rows=${snapRes.total_rows} size=${formatBytes(snapRes.total_bytes)} dir=${path.relative(process.cwd(), snapRes.snapshot_dir)}`
+    );
+  }
   console.log(
     `[DB Checkpoint] ok=${res.ok} busy=${res.busy} log=${res.log} checkpointed=${res.checkpointed}`
   );

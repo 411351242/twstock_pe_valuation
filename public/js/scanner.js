@@ -1494,7 +1494,6 @@ async function syncSingleStockFromHealth(stockId) {
 function openMasterSyncModal() {
   const modal = document.getElementById('mops-batch-modal');
   if (modal) modal.classList.remove('hidden');
-  if (typeof updateApiConnectionPanelUi === 'function') updateApiConnectionPanelUi();
   loadSchedulerStatus();
   if (!(typeof isReadOnlyPublishedMode !== 'undefined' && isReadOnlyPublishedMode)) {
     pollMasterSyncStatus();

@@ -2,7 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { MarketDatabase } from '../src/db.js';
+import {
+  exportDatabaseToTextSnapshot,
+  restoreDatabaseFromTextSnapshotIfNeeded,
+} from '../src/dbSnapshot.js';
 import {
   cleanJsonData,
   isExcludedIndustry,
@@ -259,6 +264,132 @@ test('MarketDatabase persists and reloads adjusted annual price columns (adj_avg
     db2.close();
   } finally {
     cleanupTempDb(fullPath);
+  }
+});
+
+test('dbSnapshot exports sharded UTF-8 JSON files and restores empty or stale SQLite databases without overwriting newer DBs', () => {
+  const srcFile = `test_snap_src_${process.pid}_${Date.now()}.sqlite`;
+  const dstFile = `test_snap_dst_${process.pid}_${Date.now()}.sqlite`;
+  const snapDir = path.join(process.cwd(), 'data', `test_snap_dir_${process.pid}_${Date.now()}`);
+
+  const srcDb = new MarketDatabase(srcFile);
+  const dstDb = new MarketDatabase(dstFile);
+
+  try {
+    srcDb.upsertCompanies([
+      {
+        stock_id: '2330',
+        company_name: '台積電',
+        short_name: '台積電',
+        industry_code: '24',
+        industry_name: '半導體業',
+        ind_code: '24',
+        ind_name: '半導體業',
+        industry: '24',
+        paid_capital: 259_323_649_700,
+        shares_outstanding: 25_932_364_970,
+        preferred_shares: 0,
+        private_placement_shares: 0,
+        par_value: '新台幣 10 元',
+        setup_date: '19870221',
+        listed_date: '19940905',
+        cpa_firm: '勤業眾信',
+        website: 'tsmc.com',
+      },
+      {
+        stock_id: '2317',
+        company_name: '鴻海',
+        short_name: '鴻海',
+        industry_code: '31',
+        industry_name: '其他電子業',
+        ind_code: '31',
+        ind_name: '其他電子業',
+        industry: '31',
+        paid_capital: 138_629_906_090,
+        shares_outstanding: 13_862_990_609,
+        preferred_shares: 0,
+        private_placement_shares: 0,
+        par_value: '新台幣 10 元',
+        setup_date: '19740220',
+        listed_date: '19910618',
+        cpa_firm: '資誠',
+        website: 'foxconn.com',
+      },
+    ]);
+    srcDb.upsertAnnualPrices([
+      {
+        stock_id: '2330',
+        year: 2025,
+        year_tw: '114',
+        price_high: 1550,
+        price_low: 780,
+        avg_close: 1163.15,
+        adj_avg_close: 1140,
+        adj_close_end: 1531.25,
+        trade_volume: 7_997_224_472,
+      },
+    ]);
+    srcDb.upsertWatchlistItem('2330', 'Snapshot survival', 950);
+    srcDb.close();
+
+    // Export using raw DatabaseSync handle to test sharding & manifest
+    const rawSrc = new DatabaseSync(srcDb.dbPath);
+    const exp = exportDatabaseToTextSnapshot(rawSrc, snapDir, { maxShardPayloadBytes: 32 * 1024 });
+    rawSrc.close();
+
+    assert.equal(exp.exported, true);
+    assert.equal(exp.seq, 1);
+    assert.ok(exp.shard_count >= 3);
+    assert.equal(fs.existsSync(path.join(snapDir, 'manifest.json')), true);
+
+    // 1) Empty destination DB restores cleanly from text shards
+    dstDb.close();
+    const rawDst = new DatabaseSync(dstDb.dbPath);
+    const resEmpty = restoreDatabaseFromTextSnapshotIfNeeded(rawDst, snapDir);
+    assert.equal(resEmpty.restored, true);
+    assert.equal(resEmpty.reason, 'db_empty');
+    assert.equal(resEmpty.seq, 1);
+
+    const restoredComps = rawDst.prepare('SELECT stock_id FROM companies ORDER BY stock_id').all() as Array<{ stock_id: string }>;
+    assert.deepEqual(restoredComps.map((r) => r.stock_id), ['2317', '2330']);
+    const restoredPrice = rawDst.prepare('SELECT adj_avg_close, adj_close_end FROM annual_prices WHERE stock_id = ?').get('2330') as {
+      adj_avg_close: number;
+      adj_close_end: number;
+    };
+    assert.equal(restoredPrice.adj_avg_close, 1140);
+    assert.equal(restoredPrice.adj_close_end, 1531.25);
+
+    // 2) Up-to-date DB is NOT overwritten when seq matches or is higher
+    const resSame = restoreDatabaseFromTextSnapshotIfNeeded(rawDst, snapDir);
+    assert.equal(resSame.restored, false);
+    assert.equal(resSame.reason, 'db_up_to_date');
+
+    // 3) Re-exporting after adding newer data bumps seq=2 and overwrites stale DB
+    rawDst.prepare(`INSERT OR REPLACE INTO watchlist (stock_id, note, target_buy_price, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`).run(
+      '2317',
+      'Newer item',
+      200,
+      '2026-12-21 14:30:00',
+      '2026-12-21 14:30:00'
+    );
+    const exp2 = exportDatabaseToTextSnapshot(rawDst, snapDir, { maxShardPayloadBytes: 32 * 1024 });
+    assert.equal(exp2.seq, 2);
+    rawDst.close();
+
+    // Source DB still at seq=1 -> behind seq=2 -> auto-restores watchlist '2317'
+    const rawSrc2 = new DatabaseSync(srcDb.dbPath);
+    const resBehind = restoreDatabaseFromTextSnapshotIfNeeded(rawSrc2, snapDir);
+    assert.equal(resBehind.restored, true);
+    assert.equal(resBehind.reason, 'db_behind_seq');
+    const wlRows = rawSrc2.prepare('SELECT stock_id FROM watchlist ORDER BY stock_id').all() as Array<{ stock_id: string }>;
+    assert.deepEqual(wlRows.map((w) => w.stock_id), ['2317', '2330']);
+    rawSrc2.close();
+  } finally {
+    cleanupTempDb(srcDb.dbPath);
+    cleanupTempDb(dstDb.dbPath);
+    if (fs.existsSync(snapDir)) {
+      fs.rmSync(snapDir, { recursive: true, force: true });
+    }
   }
 });
 

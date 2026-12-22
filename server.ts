@@ -662,6 +662,15 @@ export function createApp(): Express {
     return ok(res, { message: `資料庫${mode === 'light' ? '輕量即時' : '完整'}同步完成`, status });
   });
 
+  app.post('/api/db/snapshot', (_req: Request, res: Response) => {
+    const result = store.db.exportTextSnapshotNow();
+    return ok(res, {
+      message: '已更新純文字分片快照',
+      snapshot: result,
+      info: store.db.getTextSnapshotInfo(),
+    });
+  });
+
   app.get('/api/scheduler/status', (_req: Request, res: Response) => {
     return ok(res, getSchedulerStatus());
   });

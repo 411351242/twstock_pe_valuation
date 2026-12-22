@@ -7,9 +7,17 @@ import {
   isYfinanceBlocked,
   parseAnnualPricePayload,
   parseLatestPricePayload,
+  probeYfinanceAvailability,
   resetYfinanceCircuitBreaker,
   tripYfinanceCircuitBreaker,
 } from '../src/yfinanceFallback.js';
+
+test('probeYfinanceAvailability detects installed Python and yfinance runtime cleanly', async () => {
+  const probe = await probeYfinanceAvailability();
+  assert.equal(probe.available, true, `Expected yfinance to be ready, got: ${probe.reason}`);
+  assert.ok(probe.python_bin);
+  assert.ok(probe.version);
+});
 
 test('parseLatestPricePayload and parseAnnualPricePayload extract unadjusted OHLC and adjusted reference prices cleanly', () => {
   const latest = parseLatestPricePayload('2330', {

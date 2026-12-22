@@ -73,9 +73,19 @@ function nowIso(): string {
   return new Date().toISOString().slice(0, 19).replace('T', ' ');
 }
 
+const VENV_DIR = path.resolve(process.cwd(), '.venv');
+const REQUIREMENTS_PATH = path.resolve(process.cwd(), 'requirements.txt');
+let bootstrapPromise: Promise<boolean> | null = null;
+let lastBootstrapAttemptMs = 0;
+
 function getPythonCandidates(): string[] {
   const envPy = String(process.env.PYTHON_BIN || '').trim();
-  const list = envPy ? [envPy, 'python3', 'python'] : ['python3', 'python'];
+  const venvBins = [
+    path.join(VENV_DIR, 'bin', 'python3'),
+    path.join(VENV_DIR, 'bin', 'python'),
+    path.join(VENV_DIR, 'Scripts', 'python.exe'),
+  ].filter((p) => fs.existsSync(p));
+  const list = [...(envPy ? [envPy] : []), ...venvBins, 'python3', 'python'];
   return Array.from(new Set(list));
 }
 
@@ -158,9 +168,10 @@ export async function probeYfinanceAvailability(): Promise<YfinanceAvailability>
     } catch (err) {
       const e = err as NodeJS.ErrnoException & { stderr?: string };
       if (e?.code === 'ENOENT') continue;
-      foundPython = bin;
-      lastErr = String(e?.stderr || e?.message || '').trim();
-      break;
+      if (!foundPython) foundPython = bin;
+      const errText = String(e?.stderr || e?.message || '').trim();
+      if (errText) lastErr = errText;
+      // Continue checking remaining candidates (e.g. system python3 vs .venv)
     }
   }
 
@@ -184,6 +195,74 @@ export async function probeYfinanceAvailability(): Promise<YfinanceAvailability>
       : `yfinance 無法載入（${lastErr.slice(0, 80) || '未知錯誤'}）`,
     checked_at,
   };
+}
+
+/**
+ * 若執行環境具備 Python 但尚未建立 .venv／安裝 yfinance，於首次同步時自動從 requirements.txt 補齊。
+ */
+async function ensureYfinanceVenvInstalled(basePython: string): Promise<boolean> {
+  if (!fs.existsSync(REQUIREMENTS_PATH)) return false;
+  if (bootstrapPromise) return bootstrapPromise;
+  if (Date.now() - lastBootstrapAttemptMs < 5 * 60 * 1000) return false;
+
+  lastBootstrapAttemptMs = Date.now();
+  bootstrapPromise = (async () => {
+    const venvPy = process.platform === 'win32'
+      ? path.join(VENV_DIR, 'Scripts', 'python.exe')
+      : path.join(VENV_DIR, 'bin', 'python');
+    const getPipTmp = path.join(process.cwd(), '.venv_get_pip.py');
+    try {
+      console.info('[yfinance] 偵測到環境尚未安裝 yfinance，正在自動建立 .venv 並安裝 requirements.txt...');
+      if (!fs.existsSync(venvPy)) {
+        try {
+          await execFileAsync(basePython, ['-m', 'venv', VENV_DIR], { timeout: 60_000 });
+        } catch {
+          await execFileAsync(basePython, ['-m', 'venv', '--without-pip', VENV_DIR], { timeout: 60_000 });
+        }
+      }
+      if (!fs.existsSync(venvPy)) return false;
+
+      let hasPip = false;
+      try {
+        await execFileAsync(venvPy, ['-m', 'pip', '--version'], { timeout: 10_000 });
+        hasPip = true;
+      } catch {
+        hasPip = false;
+      }
+      if (!hasPip) {
+        try {
+          await execFileAsync(venvPy, ['-m', 'ensurepip', '--upgrade'], { timeout: 60_000 });
+          hasPip = true;
+        } catch {
+          const resp = await fetch('https://bootstrap.pypa.io/get-pip.py');
+          if (!resp.ok) return false;
+          fs.writeFileSync(getPipTmp, await resp.text(), 'utf8');
+          await execFileAsync(venvPy, [getPipTmp], { timeout: 120_000 });
+        }
+      }
+
+      await execFileAsync(
+        venvPy,
+        ['-m', 'pip', 'install', '--no-cache-dir', '-r', REQUIREMENTS_PATH],
+        { timeout: 180_000, maxBuffer: 1024 * 1024 }
+      );
+      await execFileAsync(venvPy, ['-c', 'import yfinance'], { timeout: 10_000 });
+      console.info('[yfinance] .venv 與 yfinance 安裝完成');
+      return true;
+    } catch (err) {
+      console.warn('[yfinance] 自動安裝 yfinance 失敗:', (err as Error).message);
+      return false;
+    } finally {
+      try {
+        if (fs.existsSync(getPipTmp)) fs.unlinkSync(getPipTmp);
+      } catch {
+        // ignore
+      }
+      bootstrapPromise = null;
+    }
+  })();
+
+  return bootstrapPromise;
 }
 
 export function parseLatestPricePayload(sid: string, raw: any): YfinanceLatestPriceRow | null {
@@ -303,7 +382,13 @@ async function runStreamingYfinance<T>(
     };
   }
 
-  const probe = await probeYfinanceAvailability();
+  let probe = await probeYfinanceAvailability();
+  if ((!probe.available || !probe.python_bin) && probe.python_bin && fs.existsSync(REQUIREMENTS_PATH)) {
+    const installed = await ensureYfinanceVenvInstalled(probe.python_bin);
+    if (installed) {
+      probe = await probeYfinanceAvailability();
+    }
+  }
   if (!probe.available || !probe.python_bin) {
     return {
       available: false,
