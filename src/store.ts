@@ -2753,9 +2753,9 @@ export async function syncTwseData(
       console.warn('[TWSE Sync] WAL checkpoint warning:', walRes.error);
     }
     try {
-      store.db.exportTextSnapshotNow();
+      store.db.scheduleTextSnapshotExport(1500);
     } catch (snapErr) {
-      console.warn('[DB Snapshot] Post-sync export warning:', (snapErr as Error).message);
+      console.warn('[DB Snapshot] Post-sync schedule warning:', (snapErr as Error).message);
     }
     if (syncErrors.length) {
       store.lastSyncError = syncErrors.join('; ');

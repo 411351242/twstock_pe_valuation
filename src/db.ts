@@ -8,6 +8,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
   exportDatabaseToTextSnapshot,
+  exportDatabaseToTextSnapshotAsync,
   readSnapshotManifest,
   restoreDatabaseFromTextSnapshotIfNeeded,
   type SnapshotExportResult,
@@ -47,6 +48,8 @@ export class MarketDatabase {
   public readonly snapshotDir: string | null;
   private db: DatabaseSync;
   private snapshotTimer: NodeJS.Timeout | null = null;
+  private snapshotInFlight = false;
+  private snapshotPendingAfterFlight = false;
   private isClosing = false;
 
   constructor(dbFileName = 'twstock.sqlite') {
@@ -1046,20 +1049,37 @@ export class MarketDatabase {
     return counts;
   }
 
-  scheduleTextSnapshotExport(delayMs = 2000): void {
+  scheduleTextSnapshotExport(delayMs = 8000): void {
     if (!this.snapshotDir || this.isClosing || isRunningAutomatedTest()) return;
+    if (this.snapshotInFlight) {
+      this.snapshotPendingAfterFlight = true;
+      return;
+    }
     if (this.snapshotTimer) {
       clearTimeout(this.snapshotTimer);
     }
     this.snapshotTimer = setTimeout(() => {
       this.snapshotTimer = null;
-      try {
-        this.exportTextSnapshotNow();
-      } catch (err) {
-        console.warn('[DB Snapshot] Scheduled export error:', (err as Error).message);
-      }
-    }, Math.max(250, delayMs));
+      void this.runAsyncSnapshotExport();
+    }, Math.max(1500, delayMs));
     this.snapshotTimer.unref();
+  }
+
+  private async runAsyncSnapshotExport(): Promise<void> {
+    if (!this.snapshotDir || this.isClosing || this.snapshotInFlight) return;
+    this.snapshotInFlight = true;
+    this.snapshotPendingAfterFlight = false;
+    try {
+      await exportDatabaseToTextSnapshotAsync(this.db, this.snapshotDir);
+    } catch (err) {
+      console.warn('[DB Snapshot] Scheduled export error:', (err as Error).message);
+    } finally {
+      this.snapshotInFlight = false;
+      if (this.snapshotPendingAfterFlight && !this.isClosing) {
+        this.snapshotPendingAfterFlight = false;
+        this.scheduleTextSnapshotExport(12000);
+      }
+    }
   }
 
   exportTextSnapshotNow(): SnapshotExportResult | null {

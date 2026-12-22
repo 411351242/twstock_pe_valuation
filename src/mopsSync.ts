@@ -675,9 +675,9 @@ export function startBatchMopsCrawler(opts: {
     }
 
     try {
-      store.db.exportTextSnapshotNow();
+      store.db.scheduleTextSnapshotExport(1500);
     } catch (snapErr) {
-      console.warn('[DB Snapshot] Post-batch export warning:', (snapErr as Error).message);
+      console.warn('[DB Snapshot] Post-batch schedule warning:', (snapErr as Error).message);
     }
 
     crawlerState.is_running = false;

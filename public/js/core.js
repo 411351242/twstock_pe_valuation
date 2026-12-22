@@ -214,6 +214,17 @@ function escapeHtml(val) {
     .replace(/'/g, '&#39;');
 }
 
+async function safeJsonFromResponse(resp) {
+  if (!resp) return null;
+  const raw = await resp.text();
+  if (!raw || !raw.trim()) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
 // 全域應用狀態與圖表實體
 let chartPERiver = null;
 let chartMonthlyRev = null;
@@ -273,8 +284,10 @@ async function loadCompaniesData() {
       data = await fetchPublishedJson('companies.json');
     } else {
       const resp = await fetch(`${API}/companies`);
-      const json = await resp.json();
-      if (!resp.ok || !json.data) throw new Error('無法取得公司清單');
+      const json = await safeJsonFromResponse(resp);
+      if (!resp.ok || !json || !json.data) {
+        throw new Error(`無法取得公司清單 (HTTP ${resp.status})`);
+      }
       data = json.data;
     }
     allCompanies = Array.isArray(data) ? data : [];

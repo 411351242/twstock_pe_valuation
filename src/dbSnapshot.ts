@@ -1,7 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import type { DatabaseSync } from 'node:sqlite';
+
+const gzipAsync = promisify(zlib.gzip);
 
 export const SNAPSHOT_SCHEMA_VERSION = 1;
 export const DEFAULT_MAX_SHARD_PAYLOAD_BYTES = 420 * 1024;
@@ -251,6 +254,135 @@ export function exportDatabaseToTextSnapshot(
       }
       if (entry.endsWith('.tmp')) {
         fs.unlinkSync(path.join(snapshotDir, entry));
+      }
+    }
+  } catch {
+    // ignore cleanup failures
+  }
+
+  return {
+    exported: true,
+    seq: nextSeq,
+    total_rows: totalRows,
+    core_rows: coreRows,
+    shard_count: shards.length,
+    total_bytes: totalBytes,
+    snapshot_dir: snapshotDir,
+  };
+}
+
+/**
+ * 非同步版純文字 JSON 分片匯出：gzip 與檔案寫入皆交由 libuv 背景執行緒池處理，
+ * 避免在同步寫入期間阻塞 Express 主執行緒導致前端輪詢逾時或回傳非 JSON 錯誤頁。
+ */
+export async function exportDatabaseToTextSnapshotAsync(
+  db: DatabaseSync,
+  snapshotDir: string,
+  opts: { maxShardPayloadBytes?: number } = {}
+): Promise<SnapshotExportResult> {
+  const maxPayloadBytes = Math.max(16 * 1024, opts.maxShardPayloadBytes ?? DEFAULT_MAX_SHARD_PAYLOAD_BYTES);
+  await fs.promises.mkdir(snapshotDir, { recursive: true });
+
+  const prevManifest = readSnapshotManifest(snapshotDir);
+  const prevSeq = Math.max(Number(prevManifest?.seq ?? 0), readDbSnapshotSeq(db));
+  const nextSeq = prevSeq + 1;
+  const exportedAt = new Date().toISOString();
+
+  db.prepare(
+    `INSERT OR REPLACE INTO sync_metadata (key, value, updated_at) VALUES ('text_snapshot_seq', ?, ?)`
+  ).run(String(nextSeq), exportedAt.slice(0, 19).replace('T', ' '));
+
+  const shards: SnapshotShardMeta[] = [];
+  const tableCounts: Record<string, number> = {};
+  let totalRows = 0;
+  let coreRows = 0;
+  let totalBytes = 0;
+  let shardIdx = 0;
+  const writtenFiles = new Set<string>();
+
+  for (const table of SNAPSHOT_TABLES) {
+    const rows = db.prepare(`SELECT * FROM ${quoteIdent(table)}`).all() as Array<Record<string, unknown>>;
+    tableCounts[table] = rows.length;
+    totalRows += rows.length;
+    if (CORE_COUNT_TABLES.includes(table)) {
+      coreRows += rows.length;
+    }
+    if (rows.length === 0) continue;
+
+    let cursor = 0;
+    let batchSize = Math.min(rows.length, 3000);
+    while (cursor < rows.length) {
+      let take = Math.min(batchSize, rows.length - cursor);
+      let encoded = '';
+      let sliceRowsCount = take;
+
+      while (take >= 1) {
+        const slice = rows.slice(cursor, cursor + take);
+        const gz = (await gzipAsync(Buffer.from(JSON.stringify(slice), 'utf8'), { level: 4 })) as Buffer;
+        encoded = gz.toString('base64');
+        if (encoded.length <= maxPayloadBytes || take === 1) {
+          sliceRowsCount = slice.length;
+          cursor += take;
+          if (take === batchSize && encoded.length < maxPayloadBytes * 0.5 && batchSize < 6000) {
+            batchSize = Math.min(rows.length - cursor, Math.round(batchSize * 1.4));
+          } else {
+            batchSize = Math.max(50, take);
+          }
+          break;
+        }
+        take = Math.max(1, Math.floor(take * 0.6));
+      }
+
+      shardIdx += 1;
+      const fileName = `shard_${String(shardIdx).padStart(3, '0')}.json`;
+      const body: SnapshotShardPayload = {
+        table,
+        encoding: 'gzip+base64+json',
+        rows: sliceRowsCount,
+        payload: encoded,
+      };
+      const jsonText = JSON.stringify(body);
+      const targetPath = path.join(snapshotDir, fileName);
+      const tmpPath = `${targetPath}.tmp`;
+      await fs.promises.writeFile(tmpPath, jsonText, 'utf8');
+      await fs.promises.rename(tmpPath, targetPath);
+
+      const byteLen = Buffer.byteLength(jsonText, 'utf8');
+      totalBytes += byteLen;
+      writtenFiles.add(fileName);
+      shards.push({
+        file: fileName,
+        table,
+        rows: sliceRowsCount,
+        bytes: byteLen,
+      });
+    }
+  }
+
+  const manifest: SnapshotManifest = {
+    schema_version: SNAPSHOT_SCHEMA_VERSION,
+    seq: nextSeq,
+    exported_at: exportedAt,
+    total_rows: totalRows,
+    core_rows: coreRows,
+    table_counts: tableCounts,
+    shards,
+  };
+  const manifestPath = path.join(snapshotDir, 'manifest.json');
+  const manifestTmp = `${manifestPath}.tmp`;
+  const manifestText = JSON.stringify(manifest, null, 2);
+  await fs.promises.writeFile(manifestTmp, manifestText, 'utf8');
+  await fs.promises.rename(manifestTmp, manifestPath);
+  totalBytes += Buffer.byteLength(manifestText, 'utf8');
+
+  try {
+    const entries = await fs.promises.readdir(snapshotDir);
+    for (const entry of entries) {
+      if (entry.startsWith('shard_') && entry.endsWith('.json') && !writtenFiles.has(entry)) {
+        await fs.promises.unlink(path.join(snapshotDir, entry));
+      }
+      if (entry.endsWith('.tmp')) {
+        await fs.promises.unlink(path.join(snapshotDir, entry));
       }
     }
   } catch {

@@ -892,8 +892,8 @@ async function loadSchedulerStatus() {
 
   try {
     const resp = await fetch(`${API}/scheduler/status`);
-    const json = await resp.json();
-    if (!resp.ok || !json.data) return null;
+    const json = await safeJsonFromResponse(resp);
+    if (!resp.ok || !json || !json.data) return null;
     const s = json.data;
     if (chk) chk.checked = Boolean(s.enabled);
     if (line) {
@@ -979,8 +979,8 @@ async function checkDbStatus() {
 
   try {
     const [resp, sched] = await Promise.all([fetch(`${API}/db/status`), loadSchedulerStatus()]);
-    const json = await resp.json();
-    if (resp.ok && json.data) {
+    const json = await safeJsonFromResponse(resp);
+    if (resp.ok && json && json.data) {
       const d = json.data;
       if (badge) {
         const schedTag = sched
@@ -992,14 +992,18 @@ async function checkDbStatus() {
           badge.innerHTML = `${Number(d.companies_count) || 0} 檔 · <span style="color:var(--orange-lite);font-weight:700;">同步中...</span>`;
           if (!_syncPollInterval) {
             _syncPollInterval = setInterval(async () => {
-              const checkResp = await fetch(`${API}/db/status`);
-              const checkJson = await checkResp.json();
-              if (checkResp.ok && checkJson.data && !checkJson.data.is_syncing) {
-                clearInterval(_syncPollInterval);
-                _syncPollInterval = null;
-                await checkDbStatus();
-                await loadCompaniesData();
-                showAlert('市場資料同步完成', 'success');
+              try {
+                const checkResp = await fetch(`${API}/db/status`);
+                const checkJson = await safeJsonFromResponse(checkResp);
+                if (checkResp.ok && checkJson && checkJson.data && !checkJson.data.is_syncing) {
+                  clearInterval(_syncPollInterval);
+                  _syncPollInterval = null;
+                  await checkDbStatus();
+                  await loadCompaniesData();
+                  showAlert('市場資料同步完成', 'success');
+                }
+              } catch {
+                // Transient proxy/network hiccup; retry on next tick
               }
             }, 3000);
           }
@@ -1259,8 +1263,8 @@ async function syncWorkflowStatusOnce(options = {}) {
   }
   const qs = getScanQueryParams().toString();
   const resp = await fetch(`${API}/workflow/status?${qs}`);
-  const json = await resp.json();
-  if (!resp.ok || !json.data) return null;
+  const json = await safeJsonFromResponse(resp);
+  if (!resp.ok || !json || !json.data) return null;
 
   const wf = json.data;
   const isSyncRunning = Boolean(wf.sync?.is_running);
@@ -1461,8 +1465,8 @@ async function loadDataHealthReport() {
   if (search) qs.set('search', search);
   try {
     const resp = await fetch(`${API}/data/health?${qs.toString()}`);
-    const json = await resp.json();
-    if (resp.ok && json.data) {
+    const json = await safeJsonFromResponse(resp);
+    if (resp.ok && json && json.data) {
       renderDataHealthPanel(json.data);
       return json.data;
     }
@@ -1482,8 +1486,10 @@ async function syncSingleStockFromHealth(stockId) {
   showAlert(`正在補齊 ${stockId} 完整資料...`, 'info');
   try {
     const resp = await fetch(`${API}/stock/sync/${encodeURIComponent(stockId)}`, { method: 'POST' });
-    const json = await resp.json();
-    if (!resp.ok || json.error) throw new Error(json.error || `HTTP ${resp.status}`);
+    const json = await safeJsonFromResponse(resp);
+    if (!resp.ok || !json || json.error) {
+      throw new Error((json && json.error) || `HTTP ${resp.status}`);
+    }
     showAlert(`${stockId} 補齊完成，正在更新檢驗報告...`, 'success');
     await Promise.all([loadDataHealthReport(), checkDbStatus()]);
   } catch (e) {
