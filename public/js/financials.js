@@ -693,30 +693,15 @@ function renderChecklist(items, fullData) {
       const downPctShare = totalMag > 0 ? Math.round((downMag / totalMag) * 1000) / 10 : downRaw < 0 ? 0 : upRaw < 0 ? 100 : 0;
       const upPctShare = totalMag > 0 ? Math.max(0, Math.round((100 - downPctShare) * 10) / 10) : upRaw < 0 ? 0 : downRaw < 0 ? 100 : 0;
 
-      const downLabelVal =
-        downRaw > 0
-          ? `下行空間 -${fmtMag(downRaw)}%`
-          : downRaw < 0
-            ? `低於下限 +${fmtMag(downRaw)}%`
-            : '下行空間 0.0%';
-      const upLabelVal =
-        upRaw > 0
-          ? `上行空間 +${fmtMag(upRaw)}%`
-          : upRaw < 0
-            ? `高於上限 -${fmtMag(upRaw)}%`
-            : '上行空間 0.0%';
+      const downValText =
+        downRaw > 0 ? `-${fmtMag(downRaw)}%` : downRaw < 0 ? `+${fmtMag(downRaw)}%` : '0.0%';
+      const upValText =
+        upRaw > 0 ? `+${fmtMag(upRaw)}%` : upRaw < 0 ? `-${fmtMag(upRaw)}%` : '0.0%';
+      const downLabelVal = `下行空間 ${downValText}`;
+      const upLabelVal = `上行空間 ${upValText}`;
 
       const thresholdRr = Number(d.threshold_rr ?? 1.5);
       const downThresholdShare = Math.round((1 / (1 + thresholdRr)) * 1000) / 10;
-      const upThresholdShare = Math.round((100 - downThresholdShare) * 10) / 10;
-      const downBarText =
-        downPctShare >= 14 ? `${downPctShare.toFixed(0)}%` : '';
-      const upBarText =
-        upPctShare >= 14
-          ? downRaw < 0 && upRaw > 0
-            ? `安全墊 +${fmtMag(downRaw)}% · 上行 +${fmtMag(upRaw)}%`
-            : `${upPctShare.toFixed(0)}%`
-          : '';
       const hasValidBar = totalMag > 0 || downRaw < 0 || upRaw < 0;
 
       innerVisualHtml = `
@@ -725,27 +710,21 @@ function renderChecklist(items, fullData) {
             <div class="rr-prop-side down">
               <span class="rr-prop-dot down"></span>
               <span>${downLabelVal}</span>
-              <span class="rr-prop-share">${downPctShare.toFixed(0)}%</span>
             </div>
             <div class="rr-prop-side up">
-              <span class="rr-prop-share">${upPctShare.toFixed(0)}%</span>
               <span>${upLabelVal}</span>
               <span class="rr-prop-dot up"></span>
             </div>
           </div>
 
           <div class="rr-combined-wrap">
-            <div class="rr-combined-track" title="${downLabelVal} vs ${upLabelVal}">
+            <div class="rr-combined-track" title="${downLabelVal} / ${upLabelVal}">
               ${hasValidBar ? `
-                <div class="rr-seg-downside" style="width:${downPctShare}%;">
-                  ${downBarText ? `<span>${downBarText}</span>` : ''}
-                </div>
-                <div class="rr-seg-upside${downPctShare > 0 && upPctShare > 0 ? ' has-seam' : ''}" style="width:${upPctShare}%;">
-                  ${upBarText ? `<span>${upBarText}</span>` : ''}
-                </div>
+                <div class="rr-seg-downside" style="width:${downPctShare}%;"></div>
+                <div class="rr-seg-upside${downPctShare > 0 && upPctShare > 0 ? ' has-seam' : ''}" style="width:${upPctShare}%;"></div>
               ` : `<div class="rr-seg-empty">無有效價差區間</div>`}
             </div>
-            <div class="rr-threshold-marker" style="left:${downThresholdShare}%;" title="${thresholdRr}x 門檻比例（下行 ${downThresholdShare.toFixed(0)}% : 上行 ${upThresholdShare.toFixed(0)}%）">
+            <div class="rr-threshold-marker" style="left:${downThresholdShare}%;" title="門檻 ${thresholdRr}x">
               <span class="rr-threshold-tick"></span>
             </div>
           </div>
@@ -762,6 +741,22 @@ function renderChecklist(items, fullData) {
 
     const mergedPanelHtml = buildCheckMergedPanelHtml(c.id, d, fullData);
     const isSplitCard = CHECKLIST_SPLIT_IDS.has(c.id) && Boolean(mergedPanelHtml);
+
+    let cardTitle = c.title;
+    let cardDesc = c.desc;
+    let cardDetail = c.detail;
+    if (c.id === 9) {
+      const upRaw = Number(d.upside_pct ?? 0);
+      const downRaw = Number(d.downside_pct ?? 0);
+      const fmtMag = (v) => (Math.abs(v) > 0 && Math.abs(v) < 0.1 ? Math.abs(v).toFixed(2) : Math.abs(v).toFixed(1));
+      const thresholdRr = Number(d.threshold_rr ?? 1.5);
+      const upValText = upRaw > 0 ? `+${fmtMag(upRaw)}%` : upRaw < 0 ? `-${fmtMag(upRaw)}%` : '0.0%';
+      const downValText = downRaw > 0 ? `-${fmtMag(downRaw)}%` : downRaw < 0 ? `+${fmtMag(downRaw)}%` : '0.0%';
+      const isPbMode = fullData?.valuation_mode === 'PB';
+      cardTitle = isPbMode ? '計算盈虧比 (P/B)' : '計算盈虧比 (R/R)';
+      cardDesc = `衡量上行空間與下行空間，盈虧比門檻 ≥ ${thresholdRr}x`;
+      cardDetail = `盈虧比 ${(d.best_rr || 0).toFixed(2)}x | 上行空間 ${upValText} · 下行空間 ${downValText}`;
+    }
 
     const bodyHtml = isSplitCard
       ? `
@@ -784,15 +779,15 @@ function renderChecklist(items, fullData) {
         <div class="check-card-top">
           <div class="check-header">
             <div class="check-title">
-              <span>${idx + 1}. ${escapeHtml(c.title)}</span>
+              <span>${idx + 1}. ${escapeHtml(cardTitle)}</span>
             </div>
             <span class="check-badge-pill ${c.passed ? 'pass' : 'fail'}">
               ${c.passed ? '符合' : '注意'}
             </span>
           </div>
           <div class="check-sub-banner">
-            <div class="check-sub-rule">${escapeHtml(c.desc)}</div>
-            <div class="check-sub-val">${escapeHtml(c.detail)}</div>
+            <div class="check-sub-rule">${escapeHtml(cardDesc)}</div>
+            <div class="check-sub-val">${escapeHtml(cardDetail)}</div>
           </div>
         </div>
         ${bodyHtml}

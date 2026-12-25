@@ -41,7 +41,7 @@ function renderQualityWarnings(d) {
 }
 
 let activeEpsChartMode = 'annual';
-let activeRiverPriceMode = 'unadjusted';
+let activeRiverPriceMode = 'range';
 
 function switchEpsChartMode(mode) {
   activeEpsChartMode = mode === 'quarter' ? 'quarter' : 'annual';
@@ -120,9 +120,70 @@ function resolveHistoricalRangeSummary(d) {
   };
 }
 
+function updateRiverPriceDrawdown(d, mode = activeRiverPriceMode) {
+  const ddEl = document.getElementById('m-price-dd');
+  const sepEl = document.getElementById('m-price-dd-sep');
+  if (!ddEl) return;
+
+  const cur = Number(d?.price_current);
+  if (!Number.isFinite(cur) || cur <= 0) {
+    ddEl.textContent = '';
+    ddEl.className = 'river-price-dd hidden';
+    ddEl.removeAttribute('title');
+    if (sepEl) sepEl.classList.add('hidden');
+    return;
+  }
+
+  const isPbMode = d?.valuation_mode === 'PB';
+  const hr = resolveHistoricalRangeSummary(d);
+  const useRange = mode === 'range' && hr?.annual_series?.length > 0;
+  const rows = useRange
+    ? hr.annual_series
+    : (isPbMode && d?.pb_table ? d.pb_table : d?.pe_table) || [];
+
+  let peak = null;
+  let peakYear = null;
+  for (const r of rows) {
+    const h = Number(r?.price_high);
+    if (Number.isFinite(h) && h > 0 && (peak === null || h > peak)) {
+      peak = h;
+      peakYear = r?.year ?? null;
+    }
+  }
+  if (peak === null && useRange && hr?.overall_high > 0) {
+    peak = Number(hr.overall_high);
+    peakYear = hr.hist_high_year ?? null;
+  }
+  if (peak === null || peak <= 0) {
+    ddEl.textContent = '';
+    ddEl.className = 'river-price-dd hidden';
+    ddEl.removeAttribute('title');
+    if (sepEl) sepEl.classList.add('hidden');
+    return;
+  }
+
+  const effectivePeak = Math.max(peak, cur);
+  const effectiveYear = cur > peak ? (new Date().getFullYear()) : peakYear;
+  const ddPct = ((cur - effectivePeak) / effectivePeak) * 100;
+  const startYr = rows.length ? rows[0].year : null;
+  const endYr = rows.length ? rows[rows.length - 1].year : null;
+  const spanLabel = startYr && endYr ? (startYr === endYr ? `${startYr} 年` : `${startYr}–${endYr}`) : '資料區間';
+  const adjHint = mode === 'adjusted' ? '（未還原價基準）' : '';
+
+  ddEl.textContent = ddPct <= -0.05 ? `回撤 ${ddPct.toFixed(1)}%` : '回撤 0.0%';
+  ddEl.title = `${spanLabel}高點 $${effectivePeak.toFixed(1)}${effectiveYear ? ` (${effectiveYear})` : ''} 起算回撤${adjHint}`;
+  ddEl.className = `river-price-dd ${ddPct <= -20 ? 'warn' : ddPct <= -0.05 ? 'neg' : 'flat'}`;
+  if (sepEl) sepEl.classList.remove('hidden');
+}
+
 function renderHistoricalRangeSummaryBar(d) {
   const host = document.getElementById('river-hist-range-summary');
   if (!host) return;
+  if (activeRiverPriceMode !== 'range') {
+    host.innerHTML = '';
+    host.classList.add('hidden');
+    return;
+  }
   const hr = resolveHistoricalRangeSummary(d);
   if (!hr || hr.overall_high == null || hr.overall_low == null || hr.overall_high <= 0) {
     host.innerHTML = '';
@@ -143,13 +204,6 @@ function renderHistoricalRangeSummaryBar(d) {
   const stopLine = hi * 0.8;
   const stopPct = hi > lo && stopLine >= lo ? Math.max(0, Math.min(100, ((stopLine - lo) / (hi - lo)) * 100)) : null;
 
-  const yearSpanText =
-    hr.start_year && hr.end_year
-      ? hr.start_year === hr.end_year
-        ? `${hr.start_year} (1 年)`
-        : `${hr.start_year}–${hr.end_year} (${hr.years_count} 年)`
-      : '歷史區間';
-
   host.className = 'river-hist-range-summary';
   host.innerHTML = `
     <div class="river-hist-range-top">
@@ -159,7 +213,6 @@ function renderHistoricalRangeSummaryBar(d) {
         <span class="hist-ep-diff pos">現價 ${fmtSignedPct(hr.vs_low_pct)}</span>
       </div>
       <div class="river-hist-center-meta">
-        <span class="hist-span-badge">${escapeHtml(yearSpanText)}</span>
         <span class="hist-pos-badge">區間位階 <strong>${hr.position_pct != null ? `${hr.position_pct.toFixed(1)}%` : '—'}</strong></span>
       </div>
       <div class="river-hist-endpoint high">
@@ -195,10 +248,8 @@ function updateRiverChartTitle(d, mode = activeRiverPriceMode) {
   const modeSuffix =
     mode === 'adjusted'
       ? hasAdj
-        ? ' · 還原權息價格'
+        ? ' · 還原權息'
         : ' · 尚無還原資料'
-      : mode === 'range'
-      ? ' · 現價對照'
       : '';
   if (riverRows.length >= 2) {
     const yFirst = riverRows[0].year;
@@ -217,6 +268,8 @@ function switchRiverPriceMode(mode) {
     btn.classList.toggle('active', btn.dataset.mode === activeRiverPriceMode);
   });
   if (currentValuationData) {
+    renderHistoricalRangeSummaryBar(currentValuationData);
+    updateRiverPriceDrawdown(currentValuationData, activeRiverPriceMode);
     updateRiverChartTitle(currentValuationData, activeRiverPriceMode);
     if (typeof Chart !== 'undefined') {
       renderRiverChart(currentValuationData, activeRiverPriceMode);
@@ -447,6 +500,7 @@ function renderResult(d) {
     });
   }
   renderHistoricalRangeSummaryBar(d);
+  updateRiverPriceDrawdown(d, activeRiverPriceMode);
   updateRiverChartTitle(d, activeRiverPriceMode);
   const legHigh = document.getElementById('legend-river-high');
   const legLow = document.getElementById('legend-river-low');
@@ -1486,11 +1540,171 @@ function renderIndustryDistributionChart(d, metricKey) {
   });
 }
 
+function resolveRiverForecastBand(d) {
+  if (!d) return null;
+  const isPbMode = d.valuation_mode === 'PB';
+  const preferredKey = d.winning_scenario === 'static_pe' ? 'static_pe' : 'conservative';
+  const fallbackKey = preferredKey === 'static_pe' ? 'conservative' : 'static_pe';
+
+  const readRange = (key) => {
+    const raw = key === 'static_pe' ? d.price_range_static_pe : d.price_range_conservative;
+    if (!raw || typeof raw !== 'object') return null;
+    const upper = Number(raw.price_upper);
+    const lower = Number(raw.price_lower);
+    if (!Number.isFinite(upper) || upper <= 0) return null;
+    if (!Number.isFinite(lower) || lower < 0) return null;
+    if (upper < lower) return null;
+    return { key, lower, upper };
+  };
+
+  const chosen = readRange(preferredKey) || readRange(fallbackKey);
+  if (!chosen) return null;
+
+  const cur = Number(d.price_current);
+  const hasCur = Number.isFinite(cur) && cur > 0;
+  const scenarioLabel = isPbMode
+    ? chosen.key === 'static_pe'
+      ? '近一年 P/B'
+      : '保守均值 P/B'
+    : chosen.key === 'static_pe'
+    ? '近一年基準'
+    : '保守均值';
+
+  return {
+    scenarioKey: chosen.key,
+    scenarioLabel,
+    lower: chosen.lower,
+    upper: chosen.upper,
+    isSinglePoint: Math.abs(chosen.upper - chosen.lower) < 0.05,
+    upsidePct: hasCur ? ((chosen.upper - cur) / cur) * 100 : null,
+    downsidePct: hasCur ? ((chosen.lower - cur) / cur) * 100 : null,
+  };
+}
+
+function createRiverForecastPlugin(opts) {
+  const { forecast, forecastIdx, useAdjusted, numFmt } = opts || {};
+  return {
+    id: 'riverForecastBandPlugin',
+    beforeDatasetsDraw(chart) {
+      if (!forecast || !Number.isInteger(forecastIdx) || forecastIdx < 1) return;
+      const { ctx, chartArea, scales } = chart;
+      const xScale = scales?.x;
+      if (!ctx || !chartArea || !xScale) return;
+
+      const lastHistX = xScale.getPixelForValue(forecastIdx - 1);
+      const forecastX = xScale.getPixelForValue(forecastIdx);
+      if (!Number.isFinite(lastHistX) || !Number.isFinite(forecastX)) return;
+      const dividerX = (lastHistX + forecastX) / 2;
+
+      ctx.save();
+      ctx.fillStyle = 'rgba(249, 115, 22, 0.06)';
+      ctx.fillRect(dividerX, chartArea.top, Math.max(0, chartArea.right - dividerX), chartArea.bottom - chartArea.top);
+
+      ctx.strokeStyle = 'rgba(251, 146, 60, 0.42)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(dividerX, chartArea.top);
+      ctx.lineTo(dividerX, chartArea.bottom);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      const centerX = dividerX + Math.max(0, chartArea.right - dividerX) / 2;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.font = '600 10px "Plus Jakarta Sans", "Noto Sans TC", sans-serif';
+      ctx.fillStyle = 'rgba(251, 146, 60, 0.88)';
+      ctx.fillText('模型預估', Math.min(chartArea.right - 22, Math.max(dividerX + 22, centerX)), chartArea.top + 5);
+      if (useAdjusted) {
+        ctx.font = '500 9px "Plus Jakarta Sans", "Noto Sans TC", sans-serif';
+        ctx.fillStyle = 'rgba(253, 186, 116, 0.72)';
+        ctx.fillText('未還原基準', Math.min(chartArea.right - 24, Math.max(dividerX + 24, centerX)), chartArea.top + 18);
+      }
+      ctx.restore();
+    },
+    afterDatasetsDraw(chart) {
+      if (!forecast || !Number.isInteger(forecastIdx) || forecastIdx < 1) return;
+      const { ctx, chartArea, scales } = chart;
+      const xScale = scales?.x;
+      const yScale = scales?.y;
+      if (!ctx || !chartArea || !xScale || !yScale) return;
+
+      const forecastX = xScale.getPixelForValue(forecastIdx);
+      if (!Number.isFinite(forecastX)) return;
+
+      const endpoints = [];
+      let upperY = null;
+      let lowerY = null;
+
+      chart.data.datasets.forEach((ds, idx) => {
+        const role = ds._forecastRole;
+        if (!role || !chart.isDatasetVisible(idx)) return;
+        const val = ds.data[forecastIdx];
+        if (val == null || !Number.isFinite(Number(val))) return;
+        const y = yScale.getPixelForValue(Number(val));
+        if (!Number.isFinite(y)) return;
+        const color = role === 'lower' ? '#fbbf24' : '#fb923c';
+        if (role === 'upper') upperY = y;
+        if (role === 'lower') lowerY = y;
+        endpoints.push({
+          role,
+          val: Number(val),
+          y,
+          drawY: y,
+          text: `$${numFmt(Number(val), 1)}`,
+          color,
+        });
+      });
+
+      if (!endpoints.length) return;
+
+      ctx.save();
+      if (upperY !== null && lowerY !== null && Math.abs(lowerY - upperY) > 1) {
+        ctx.strokeStyle = 'rgba(251, 146, 60, 0.58)';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(forecastX, upperY);
+        ctx.lineTo(forecastX, lowerY);
+        ctx.stroke();
+      }
+
+      endpoints.sort((a, b) => a.y - b.y);
+      const minGap = 13;
+      const topLimit = chartArea.top + 8;
+      const bottomLimit = chartArea.bottom - 8;
+
+      for (let i = 0; i < endpoints.length; i++) {
+        if (endpoints[i].drawY < topLimit) endpoints[i].drawY = topLimit;
+        if (i > 0 && endpoints[i].drawY - endpoints[i - 1].drawY < minGap) {
+          endpoints[i].drawY = endpoints[i - 1].drawY + minGap;
+        }
+      }
+      for (let i = endpoints.length - 1; i >= 0; i--) {
+        if (endpoints[i].drawY > bottomLimit) endpoints[i].drawY = bottomLimit;
+        if (i < endpoints.length - 1 && endpoints[i + 1].drawY - endpoints[i].drawY < minGap) {
+          endpoints[i].drawY = endpoints[i + 1].drawY - minGap;
+        }
+      }
+
+      ctx.font = '600 10.5px "JetBrains Mono", ui-monospace, monospace';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+
+      endpoints.forEach((ep) => {
+        ctx.fillStyle = ep.color;
+        ctx.fillText(ep.text, forecastX + 8, ep.drawY);
+      });
+      ctx.restore();
+    },
+  };
+}
+
 function renderRiverChart(d, mode = activeRiverPriceMode) {
   const numFmt = (v, dp = 1) =>
     v == null || isNaN(v)
       ? '—'
       : Number(v).toLocaleString(undefined, { minimumFractionDigits: dp, maximumFractionDigits: dp });
+  const fmtSignedPct = (v) => (v == null || !Number.isFinite(v) ? '' : `${v >= 0 ? '+' : ''}${v.toFixed(1)}%`);
 
   const isPbMode = d.valuation_mode === 'PB';
   const hr = resolveHistoricalRangeSummary(d);
@@ -1501,7 +1715,7 @@ function renderRiverChart(d, mode = activeRiverPriceMode) {
   const years = peTable.map((r) => String(r.year));
   const priceHighs = peTable.map((r) => r.price_high || 0);
   const priceLows = peTable.map((r) => r.price_low || 0);
-  const currentPrice = d.price_current || 0;
+  const currentPrice = Number(d.price_current) || 0;
   const closePrices = peTable.map((r) => {
     if (r.avg_close != null && Number(r.avg_close) > 0) return Number(r.avg_close);
     if (r.price_high && r.price_low) return (Number(r.price_high) + Number(r.price_low)) / 2;
@@ -1512,25 +1726,26 @@ function renderRiverChart(d, mode = activeRiverPriceMode) {
 
   updateRiverChartTitle(d, isRangeMode ? 'range' : useAdjusted ? 'adjusted' : 'unadjusted');
 
+  const forecast = resolveRiverForecastBand(d);
+  const baseYears = years.length ? years : [forecast ? '目前' : '年度'];
+  const labelAxis = forecast ? [...baseYears, '預估'] : baseYears;
+  const forecastIdx = forecast ? labelAxis.length - 1 : -1;
+  const padTail = (arr) => (forecast ? [...arr, null] : arr);
+
   const adjAvgPrices = peTable.map((r) => (r.adj_avg_close != null && Number(r.adj_avg_close) > 0 ? Number(r.adj_avg_close) : null));
-  const adjEndPrices = peTable.map((r) => (r.adj_close_end != null && Number(r.adj_close_end) > 0 ? Number(r.adj_close_end) : null));
 
   const highLabel = isRangeMode
     ? '年度最高價'
-    : useAdjusted
-    ? isPbMode ? '昂貴 P/B 通道 (未還原)' : '昂貴本益比通道 (未還原)'
     : isPbMode ? '昂貴 P/B 通道' : '昂貴本益比通道';
   const lowLabel = isRangeMode
     ? '年度最低價'
-    : useAdjusted
-    ? isPbMode ? '便宜 P/B 通道 (未還原)' : '便宜本益比通道 (未還原)'
     : isPbMode ? '便宜 P/B 通道' : '便宜本益比通道';
 
   // Keep upper and lower bounds adjacent (index 0 & 1) so fill: '-1' shades the exact [low, high] corridor
   const datasets = [
     {
       label: highLabel,
-      data: priceHighs.length ? priceHighs : [currentPrice * 1.1],
+      data: padTail(priceHighs.length ? priceHighs : [currentPrice > 0 ? currentPrice * 1.1 : 0]),
       borderColor: useAdjusted ? 'rgba(239,68,68,0.58)' : '#ef4444',
       backgroundColor: 'rgba(239,68,68,0.1)',
       borderWidth: useAdjusted ? 1.5 : 2,
@@ -1541,7 +1756,7 @@ function renderRiverChart(d, mode = activeRiverPriceMode) {
     },
     {
       label: lowLabel,
-      data: priceLows.length ? priceLows : [currentPrice * 0.8],
+      data: padTail(priceLows.length ? priceLows : [currentPrice > 0 ? currentPrice * 0.8 : 0]),
       borderColor: useAdjusted ? 'rgba(192,132,252,0.58)' : '#c084fc',
       backgroundColor: isRangeMode ? 'rgba(56,189,248,0.12)' : 'rgba(192,132,252,0.11)',
       borderWidth: useAdjusted ? 1.5 : 2,
@@ -1555,7 +1770,7 @@ function renderRiverChart(d, mode = activeRiverPriceMode) {
   if (useAdjusted) {
     datasets.push({
       label: '還原權息均價',
-      data: adjAvgPrices,
+      data: padTail(adjAvgPrices),
       borderColor: '#34d399',
       backgroundColor: 'rgba(52,211,153,0.15)',
       borderWidth: 2.5,
@@ -1565,25 +1780,10 @@ function renderRiverChart(d, mode = activeRiverPriceMode) {
       fill: false,
       tension: 0.25,
     });
-    if (adjEndPrices.some((v) => v !== null)) {
-      datasets.push({
-        label: '還原權息年底價',
-        data: adjEndPrices,
-        borderColor: '#38bdf8',
-        backgroundColor: 'rgba(56,189,248,0.12)',
-        borderDash: [4, 3],
-        borderWidth: 1.8,
-        pointRadius: 3,
-        pointHoverRadius: 5,
-        spanGaps: true,
-        fill: false,
-        tension: 0.25,
-      });
-    }
   } else {
     datasets.push({
       label: isRangeMode ? '年度收盤均價' : '收盤價走勢',
-      data: closePrices.length ? closePrices : [currentPrice],
+      data: padTail(closePrices.length ? closePrices : [currentPrice]),
       borderColor: '#38bdf8',
       backgroundColor: 'rgba(56,189,248,0.15)',
       borderWidth: 2.5,
@@ -1594,31 +1794,83 @@ function renderRiverChart(d, mode = activeRiverPriceMode) {
     });
   }
 
-  const labelAxis = years.length ? years : ['年度'];
-  const overallHigh = hr?.overall_high != null && hr.overall_high > 0 ? Number(hr.overall_high) : null;
-  const overallLow = hr?.overall_low != null && hr.overall_low > 0 ? Number(hr.overall_low) : null;
+  if (forecast) {
+    const lastHistClose = closePrices.length ? closePrices[closePrices.length - 1] : 0;
+    const anchorPrice =
+      currentPrice > 0
+        ? currentPrice
+        : lastHistClose > 0
+        ? lastHistClose
+        : (forecast.upper + forecast.lower) / 2;
+    const buildForecastSeries = (targetVal) => {
+      const arr = new Array(labelAxis.length).fill(null);
+      arr[forecastIdx - 1] = anchorPrice;
+      arr[forecastIdx] = targetVal;
+      return arr;
+    };
+    const ptRadii = labelAxis.map((_, i) => (i === forecastIdx ? 4.5 : 0));
+    const ptHoverRadii = labelAxis.map((_, i) => (i === forecastIdx ? 6.5 : 0));
+    const forecastLegend = useAdjusted ? '預估區間 (未還原)' : '預估區間';
 
-  if (overallHigh !== null) {
-    datasets.push({
-      label: `歷史最高 (${hr.hist_high_year || ''}) $${numFmt(overallHigh, 1)}`,
-      data: labelAxis.map(() => overallHigh),
-      borderColor: 'rgba(248, 113, 113, 0.55)',
-      borderDash: [3, 4],
-      borderWidth: 1.3,
-      pointRadius: 0,
-      fill: false,
-    });
-  }
-  if (overallLow !== null) {
-    datasets.push({
-      label: `歷史最低 (${hr.hist_low_year || ''}) $${numFmt(overallLow, 1)}`,
-      data: labelAxis.map(() => overallLow),
-      borderColor: 'rgba(52, 211, 153, 0.55)',
-      borderDash: [3, 4],
-      borderWidth: 1.3,
-      pointRadius: 0,
-      fill: false,
-    });
+    if (forecast.isSinglePoint) {
+      datasets.push({
+        label: forecastLegend,
+        data: buildForecastSeries(forecast.upper),
+        borderColor: '#fb923c',
+        backgroundColor: '#fb923c',
+        borderDash: [5, 4],
+        borderWidth: 2,
+        pointRadius: ptRadii,
+        pointHoverRadius: ptHoverRadii,
+        pointBackgroundColor: '#fb923c',
+        pointBorderColor: '#09090b',
+        pointBorderWidth: 1.5,
+        fill: false,
+        spanGaps: false,
+        tension: 0,
+        _forecastRole: 'single',
+        _tooltipLabel: '預估目標',
+      });
+    } else {
+      // Single legend toggle controls both upper & lower forecast datasets together
+      datasets.push({
+        label: forecastLegend,
+        data: buildForecastSeries(forecast.upper),
+        borderColor: '#fb923c',
+        backgroundColor: 'rgba(249, 115, 22, 0.28)',
+        borderDash: [5, 4],
+        borderWidth: 2,
+        pointRadius: ptRadii,
+        pointHoverRadius: ptHoverRadii,
+        pointBackgroundColor: '#fb923c',
+        pointBorderColor: '#09090b',
+        pointBorderWidth: 1.5,
+        fill: false,
+        spanGaps: false,
+        tension: 0,
+        _forecastRole: 'upper',
+        _tooltipLabel: '預估上緣',
+      });
+      datasets.push({
+        label: '預估下緣',
+        data: buildForecastSeries(forecast.lower),
+        borderColor: '#f59e0b',
+        backgroundColor: 'rgba(249, 115, 22, 0.16)',
+        borderDash: [5, 4],
+        borderWidth: 2,
+        pointRadius: ptRadii,
+        pointHoverRadius: ptHoverRadii,
+        pointBackgroundColor: '#fbbf24',
+        pointBorderColor: '#09090b',
+        pointBorderWidth: 1.5,
+        fill: '-1',
+        spanGaps: false,
+        tension: 0,
+        _forecastRole: 'lower',
+        _tooltipLabel: '預估下緣',
+        _hideInLegend: true,
+      });
+    }
   }
 
   datasets.push({
@@ -1629,6 +1881,7 @@ function renderRiverChart(d, mode = activeRiverPriceMode) {
     borderWidth: 2,
     pointRadius: 0,
     fill: false,
+    _hideInLegend: true,
   });
 
   if (chartPERiver) {
@@ -1639,31 +1892,97 @@ function renderRiverChart(d, mode = activeRiverPriceMode) {
   const canvas = document.getElementById('chart-pe-river');
   if (!canvas) return;
   const ctxPE = canvas.getContext('2d');
+
+  const plugins = forecast
+    ? [createRiverForecastPlugin({ forecast, forecastIdx, useAdjusted, numFmt })]
+    : [];
+  const rightPad = forecast
+    ? Math.max(58, `$${numFmt(forecast.upper, 1)}`.length * 7.2 + 16)
+    : 0;
+
   chartPERiver = new Chart(ctxPE, {
     type: 'line',
     data: {
       labels: labelAxis,
       datasets,
     },
+    plugins,
     options: {
       responsive: true,
       maintainAspectRatio: false,
+      layout: forecast ? { padding: { right: rightPad, top: 6, bottom: 2 } } : undefined,
       interaction: { mode: 'index', intersect: false },
       plugins: {
-        legend: { position: 'top', labels: { boxWidth: 11, color: '#f4f4f5', font: { size: 11 } } },
+        legend: {
+          position: 'top',
+          labels: {
+            boxWidth: 11,
+            color: '#f4f4f5',
+            font: { size: 11 },
+            filter: (item, data) => !data.datasets[item.datasetIndex]?._hideInLegend,
+          },
+          onClick(e, legendItem, legend) {
+            const chart = legend.chart;
+            const idx = legendItem.datasetIndex;
+            const ds = chart.data.datasets[idx];
+            if (ds?._forecastRole === 'upper') {
+              const willShow = !chart.isDatasetVisible(idx);
+              chart.data.datasets.forEach((item, i) => {
+                if (item._forecastRole === 'upper' || item._forecastRole === 'lower') {
+                  chart.setDatasetVisibility(i, willShow);
+                }
+              });
+              chart.update();
+              return;
+            }
+            Chart.defaults.plugins.legend.onClick.call(this, e, legendItem, legend);
+          },
+        },
         tooltip: {
           callbacks: {
-            label: (ctx) => `${ctx.dataset.label}: $${numFmt(ctx.raw, 1)} 元`,
+            label: (ctx) => {
+              if (ctx.raw == null || !Number.isFinite(Number(ctx.raw))) return null;
+              const role = ctx.dataset._forecastRole;
+              if (role) {
+                if (ctx.dataIndex !== forecastIdx) return null;
+                const diffPct = role === 'lower' ? forecast.downsidePct : forecast.upsidePct;
+                const pctSuffix = diffPct != null ? ` (較現價 ${fmtSignedPct(diffPct)})` : '';
+                const name = ctx.dataset._tooltipLabel || ctx.dataset.label;
+                return `${name}: $${numFmt(ctx.raw, 1)} 元${pctSuffix}`;
+              }
+              return `${ctx.dataset.label}: $${numFmt(ctx.raw, 1)} 元`;
+            },
+            afterBody: (items) => {
+              if (!forecast || !items?.length) return [];
+              if (items[0].dataIndex !== forecastIdx) return [];
+              const lines = [
+                `採用情境：${forecast.scenarioLabel} ($${numFmt(forecast.lower, 1)} ~ $${numFmt(forecast.upper, 1)})`,
+              ];
+              if (useAdjusted) {
+                lines.push('※ 模型預估係以未還原股價與財報計算');
+              }
+              return lines;
+            },
           },
         },
       },
       scales: {
         y: {
+          grace: forecast ? '6%' : undefined,
           grid: { color: 'rgba(255,255,255,0.05)' },
           title: { display: true, text: useAdjusted ? '股價 (元 · 含還原參考)' : '股價 (元)', color: '#a1a1aa' },
           ticks: { color: '#a1a1aa', callback: (v) => `$${numFmt(v, 0)}` },
         },
-        x: { grid: { display: false }, ticks: { color: '#a1a1aa' } },
+        x: {
+          grid: { display: false },
+          ticks: {
+            color: (ctx) => (forecast && ctx.index === forecastIdx ? '#fb923c' : '#a1a1aa'),
+            font: (ctx) => ({
+              size: 11,
+              weight: forecast && ctx.index === forecastIdx ? '700' : '400',
+            }),
+          },
+        },
       },
     },
   });
@@ -2049,9 +2368,10 @@ function drawCanvasPERiver(d) {
   const peTable = isRangeMode
     ? hr.annual_series
     : (d.valuation_mode === 'PB' && d.pb_table ? d.pb_table : d.pe_table) || [];
+  const forecast = resolveRiverForecastBand(d);
   const highs = peTable.map((r) => r.price_high || d.price_current * 1.2);
   const lows = peTable.map((r) => r.price_low || d.price_current * 0.8);
-  const cur = d.price_current || 100;
+  const cur = Number(d.price_current) || 100;
   const useAdjusted =
     !isRangeMode &&
     activeRiverPriceMode === 'adjusted' &&
@@ -2064,16 +2384,47 @@ function drawCanvasPERiver(d) {
     if (r.price_high && r.price_low) return (Number(r.price_high) + Number(r.price_low)) / 2;
     return cur;
   });
-  const ovHigh = hr?.overall_high || Math.max(...highs, cur);
-  const ovLow = hr?.overall_low || Math.min(...lows, cur);
-  const maxV = Math.max(...highs, ...closes, cur, ovHigh) * 1.08;
-  const minV = Math.min(...lows, ...closes, cur, ovLow) * 0.92;
+  const forecastBounds = forecast ? [forecast.upper, forecast.lower] : [];
+  const maxV = Math.max(...highs, ...closes, cur, ...forecastBounds) * 1.08;
+  const minV = Math.min(...lows, ...closes, cur, ...forecastBounds) * 0.92;
 
-  const w = cvs.width,
-    h = cvs.height,
-    padding = 40;
-  const getY = (v) => h - padding - ((v - minV) / (maxV - minV || 1)) * (h - 2 * padding);
-  const getX = (i) => padding + (i / Math.max(1, highs.length - 1)) * (w - 2 * padding);
+  const w = cvs.width;
+  const h = cvs.height;
+  const padLeft = 40;
+  const padTop = 32;
+  const padBottom = 34;
+  const padRight = forecast ? Math.max(64, `$${forecast.upper.toFixed(1)}`.length * 7.2 + 16) : 40;
+  const totalSlots = highs.length > 0 ? highs.length + (forecast ? 1 : 0) : forecast ? 2 : 1;
+  const getY = (v) => h - padBottom - ((v - minV) / (maxV - minV || 1)) * (h - padTop - padBottom);
+  const getX = (i) => padLeft + (i / Math.max(1, totalSlots - 1)) * (w - padLeft - padRight);
+
+  if (forecast) {
+    const lastHistIdx = highs.length > 0 ? highs.length - 1 : 0;
+    const lastHistX = getX(lastHistIdx);
+    const forecastX = getX(totalSlots - 1);
+    const dividerX = (lastHistX + forecastX) / 2;
+
+    ctx.fillStyle = 'rgba(249, 115, 22, 0.06)';
+    ctx.fillRect(dividerX, padTop, Math.max(0, w - padRight + 8 - dividerX), h - padTop - padBottom);
+
+    ctx.strokeStyle = 'rgba(251, 146, 60, 0.42)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(dividerX, padTop);
+    ctx.lineTo(dividerX, h - padBottom);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.fillStyle = 'rgba(251, 146, 60, 0.88)';
+    ctx.font = '600 10px Plus Jakarta Sans, Noto Sans TC, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(useAdjusted ? '預估(未還原)' : '模型預估', (dividerX + w - padRight + 8) / 2, padTop + 12);
+    ctx.fillStyle = '#fb923c';
+    ctx.font = '700 10.5px Plus Jakarta Sans, Noto Sans TC, sans-serif';
+    ctx.fillText('預估', forecastX, h - 12);
+    ctx.textAlign = 'left';
+  }
 
   if (highs.length >= 2) {
     ctx.fillStyle = isRangeMode ? 'rgba(56,189,248,0.12)' : 'rgba(192,132,252,0.11)';
@@ -2089,49 +2440,112 @@ function drawCanvasPERiver(d) {
     ctx.fill();
   }
 
-  ctx.strokeStyle = '#ef4444';
-  ctx.lineWidth = 2.5;
-  ctx.beginPath();
-  highs.forEach((v, i) => {
-    const x = getX(i),
-      y = getY(v);
-    i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
-  });
-  ctx.stroke();
+  if (highs.length >= 1) {
+    ctx.strokeStyle = '#ef4444';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    highs.forEach((v, i) => {
+      const x = getX(i), y = getY(v);
+      i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    });
+    ctx.stroke();
 
-  ctx.strokeStyle = useAdjusted ? '#34d399' : '#38bdf8';
-  ctx.lineWidth = 2.5;
-  ctx.beginPath();
-  closes.forEach((v, i) => {
-    const x = getX(i),
-      y = getY(v);
-    i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
-  });
-  ctx.stroke();
+    ctx.strokeStyle = useAdjusted ? '#34d399' : '#38bdf8';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    closes.forEach((v, i) => {
+      const x = getX(i), y = getY(v);
+      i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    });
+    ctx.stroke();
 
-  ctx.strokeStyle = '#c084fc';
-  ctx.lineWidth = 2.5;
-  ctx.beginPath();
-  lows.forEach((v, i) => {
-    const x = getX(i),
-      y = getY(v);
-    i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
-  });
-  ctx.stroke();
+    ctx.strokeStyle = '#c084fc';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    lows.forEach((v, i) => {
+      const x = getX(i), y = getY(v);
+      i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+  }
 
+  const curY = getY(cur);
   ctx.strokeStyle = '#facc15';
   ctx.setLineDash([5, 5]);
   ctx.lineWidth = 2;
   ctx.beginPath();
-  const curY = getY(cur);
-  ctx.moveTo(padding, curY);
-  ctx.lineTo(w - padding, curY);
+  ctx.moveTo(padLeft, curY);
+  ctx.lineTo(w - padRight, curY);
   ctx.stroke();
   ctx.setLineDash([]);
 
+  if (forecast) {
+    const anchorX = highs.length > 0 ? getX(highs.length - 1) : padLeft;
+    const forecastX = getX(totalSlots - 1);
+    const upperY = getY(forecast.upper);
+    const lowerY = getY(forecast.lower);
+
+    if (!forecast.isSinglePoint) {
+      ctx.fillStyle = 'rgba(249, 115, 22, 0.16)';
+      ctx.beginPath();
+      ctx.moveTo(anchorX, curY);
+      ctx.lineTo(forecastX, upperY);
+      ctx.lineTo(forecastX, lowerY);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    ctx.setLineDash([5, 4]);
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#fb923c';
+    ctx.beginPath();
+    ctx.moveTo(anchorX, curY);
+    ctx.lineTo(forecastX, upperY);
+    ctx.stroke();
+
+    if (!forecast.isSinglePoint) {
+      ctx.strokeStyle = '#f59e0b';
+      ctx.beginPath();
+      ctx.moveTo(anchorX, curY);
+      ctx.lineTo(forecastX, lowerY);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    if (!forecast.isSinglePoint && Math.abs(lowerY - upperY) > 1) {
+      ctx.strokeStyle = 'rgba(251, 146, 60, 0.58)';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(forecastX, upperY);
+      ctx.lineTo(forecastX, lowerY);
+      ctx.stroke();
+    }
+
+    const eps = forecast.isSinglePoint
+      ? [{ y: upperY, drawY: upperY, text: `$${forecast.upper.toFixed(1)}`, color: '#fb923c' }]
+      : [
+          { y: upperY, drawY: upperY, text: `$${forecast.upper.toFixed(1)}`, color: '#fb923c' },
+          { y: lowerY, drawY: lowerY, text: `$${forecast.lower.toFixed(1)}`, color: '#fbbf24' },
+        ];
+    eps.sort((a, b) => a.y - b.y);
+    if (eps.length === 2 && eps[1].drawY - eps[0].drawY < 13) {
+      eps[1].drawY = Math.min(h - padBottom - 4, eps[0].drawY + 13);
+    }
+    ctx.font = '600 10.5px JetBrains Mono, ui-monospace, monospace';
+    ctx.textBaseline = 'middle';
+    eps.forEach((ep) => {
+      ctx.fillStyle = ep.color;
+      ctx.beginPath();
+      ctx.arc(forecastX, ep.y, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillText(ep.text, forecastX + 8, ep.drawY);
+    });
+    ctx.textBaseline = 'alphabetic';
+  }
+
   ctx.fillStyle = '#facc15';
   ctx.font = '12px Plus Jakarta Sans, sans-serif';
-  ctx.fillText(`目前 $${cur.toFixed(1)}`, w - padding - 80, curY - 6);
+  ctx.fillText(`目前 $${cur.toFixed(1)}`, padLeft + 4, Math.max(padTop + 12, curY - 6));
 }
 
 function drawCanvasMonthlyRev(d) {
@@ -2955,7 +3369,7 @@ function renderValuationStages(d) {
         <div class="formula-box">P_ref = P_cur - CashDiv, RR = Upside / Downside</div>
         <div class="var-grid">
           <div class="var-row"><span class="var-name"><span class="var-symbol">P_ref</span>參考價 (扣息 $${fmt(cashDiv)})</span><span class="var-val">${cur(refPrice)}</span></div>
-          <div class="var-row"><span class="var-name"><span class="var-symbol">Up / Down</span>上檔 / 下檔 (${winLabel})</span><span class="var-val">${pct(winRr.upside)} / ${pct(winRr.downside)}</span></div>
+          <div class="var-row"><span class="var-name"><span class="var-symbol">Up / Down</span>上行空間 / 下行空間 (${winLabel})</span><span class="var-val">${pct(winRr.upside)} / ${pct(winRr.downside)}</span></div>
           <div class="var-row"><span class="var-name"><span class="var-symbol">RR</span>最佳盈虧比</span><span class="var-val highlight">${fmt(d.best_risk_reward)} (${cls.label || '—'})</span></div>
         </div>
         ${divNote ? `<div class="stage-note-row">${escapeHtml(divNote)}</div>` : ''}
@@ -3178,7 +3592,7 @@ function renderValuationStages(d) {
       <div class="var-grid">
         <div class="var-row"><span class="var-name"><span class="var-symbol">P_cur (Div)</span>目前股價 (現金股利)</span><span class="var-val">${cur(curPrice)} (${cur(cashDiv)})</span></div>
         <div class="var-row"><span class="var-name"><span class="var-symbol">P_ref</span>扣除股利參考價</span><span class="var-val">${cur(refPrice)}</span></div>
-        <div class="var-row"><span class="var-name"><span class="var-symbol">Up / Down</span>上檔 / 下檔 (${winScenarioLabel})</span><span class="var-val">${pct(upside)} / ${pct(downside)}</span></div>
+        <div class="var-row"><span class="var-name"><span class="var-symbol">Up / Down</span>上行空間 / 下行空間 (${winScenarioLabel})</span><span class="var-val">${pct(upside)} / ${pct(downside)}</span></div>
         <div class="var-row"><span class="var-name"><span class="var-symbol">RR</span>最佳盈虧比</span><span class="var-val highlight">${fmt(bestRR)} (${cls.label || '—'})</span></div>
       </div>
       ${divNote ? `<div class="stage-note-row">${escapeHtml(divNote)}</div>` : ''}

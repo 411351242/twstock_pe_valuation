@@ -255,14 +255,16 @@
               <div class="card-title-group">
                 <span id="chart-river-title">歷史本益比河流圖</span>
                 <div class="timescale-tab-bar eps-mode-tabs" id="river-price-mode-tabs" role="tablist" aria-label="河流圖股價基準切換">
-                  <button type="button" class="ts-tab active" data-mode="unadjusted" onclick="switchRiverPriceMode('unadjusted')">未還原</button>
+                  <button type="button" class="ts-tab active" data-mode="range" onclick="switchRiverPriceMode('range')">歷史區間</button>
+                  <button type="button" class="ts-tab" data-mode="unadjusted" onclick="switchRiverPriceMode('unadjusted')">未還原</button>
                   <button type="button" class="ts-tab" data-mode="adjusted" onclick="switchRiverPriceMode('adjusted')">還原權息</button>
-                  <button type="button" class="ts-tab" data-mode="range" onclick="switchRiverPriceMode('range')">歷史區間</button>
                 </div>
               </div>
               <div class="river-price-summary">
                 <span class="river-price-label">目前收盤價</span>
                 <span class="river-price-value" id="m-price-cur">—</span>
+                <span class="river-price-sep hidden" id="m-price-dd-sep" aria-hidden="true">·</span>
+                <span class="river-price-dd hidden" id="m-price-dd"></span>
               </div>
             </div>
             <div id="river-hist-range-summary" class="river-hist-range-summary hidden"></div>
@@ -924,7 +926,7 @@
                 <th>產業</th>
                 <th class="sortable-th num-col" data-sort="price_current" onclick="toggleScanSort('price_current')">股價 (元) <span class="sort-ind">⇅</span></th>
                 <th class="sortable-th num-col col-extra" data-sort="price_lower_con" onclick="toggleScanSort('price_lower_con')">保守區間 <span class="sort-ind">⇅</span></th>
-                <th class="sortable-th num-col col-extra" data-sort="upside_best" onclick="toggleScanSort('upside_best')">上/下檔空間 <span class="sort-ind">⇅</span></th>
+                <th class="sortable-th num-col col-extra" data-sort="upside_best" onclick="toggleScanSort('upside_best')">上行/下行空間 <span class="sort-ind">⇅</span></th>
                 <th class="sortable-th num-col col-extra" data-sort="div_yield" onclick="toggleScanSort('div_yield')">股利 / 殖利率 <span class="sort-ind">⇅</span></th>
                 <th class="sortable-th num-col" data-sort="eps_this_year" onclick="toggleScanSort('eps_this_year')">今年 EPS <span class="sort-ind">⇅</span></th>
                 <th class="sortable-th num-col" data-sort="eps_next_year" onclick="toggleScanSort('eps_next_year')">明年 EPS <span class="sort-ind">⇅</span></th>

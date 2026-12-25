@@ -1349,15 +1349,15 @@ export function evaluateNormativeSpec(params: EvaluateSpecParams): SpecEvaluatio
         },
         {
           id: 'upside_under_5',
-          title: '向上空間 <= 5%',
-          threshold_label: '估值向上空間 <= 5.0%',
+          title: '上行空間 <= 5%',
+          threshold_label: '估值上行空間 <= 5.0%',
           recommended_action: '賣出',
           triggered: isUpsideSellTriggered,
           status: isUpsideSellTriggered ? 'triggered_sell' : 'safe',
           current_value_label: `${upsidePct >= 0 ? '+' : ''}${upsidePct.toFixed(1)}%`,
           detail: isUpsideSellTriggered
-            ? `採用估值模型向上空間僅 ${upsidePct.toFixed(1)}%（<= 5%），潛在報酬空間有限，建議賣出`
-            : `採用估值模型向上空間為 +${upsidePct.toFixed(1)}%（> 5%），尚未觸發獲利了結門檻`,
+            ? `採用估值模型上行空間僅 ${upsidePct.toFixed(1)}%（<= 5%），潛在報酬空間有限，建議賣出`
+            : `採用估值模型上行空間為 +${upsidePct.toFixed(1)}%（> 5%），尚未觸發獲利了結門檻`,
           metrics: {
             upside_pct: upsidePct,
           },

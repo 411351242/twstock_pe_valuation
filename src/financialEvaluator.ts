@@ -938,23 +938,16 @@ export function evaluateFinancialCriteria(params: EvaluateFinancialParams): Reco
     },
     {
       id: 9,
-      title: valuationMode === 'PB' ? '評價安全邊際與出場風控 (P/B)' : '評價安全邊際與出場風控 (R/R)',
-      desc:
-        valuationMode === 'PB'
-          ? 'P/B 淨值倍數上下檔比例，整合高點回撤 20% 停損、大股東出貨與向上空間 ≤ 5% 風控'
-          : 'P/E 倍數上下檔空間與盈虧比，整合高點回撤 20% 停損、大股東出貨與向上空間 ≤ 5% 風控',
+      title: valuationMode === 'PB' ? '計算盈虧比 (P/B)' : '計算盈虧比 (R/R)',
+      desc: '衡量上行空間與下行空間，盈虧比門檻 ≥ 1.5x',
       passed: bestRiskReward >= 1.5,
       detail: (() => {
         const upPct = upside * 100;
         const downPct = downside * 100;
-        const fmtPct = (v: number) => (Math.abs(v) > 0 && Math.abs(v) < 0.1 ? v.toFixed(2) : v.toFixed(1));
-        const downText =
-          downside > 0
-            ? `下檔風險 -${fmtPct(downPct)}%`
-            : downside < 0
-              ? `低於下限 +${fmtPct(Math.abs(downPct))}% 安全墊`
-              : '下檔風險 0.0%';
-        return `盈虧比 ${bestRiskReward.toFixed(2)} | 上檔空間 ${upPct >= 0 ? '+' : ''}${fmtPct(upPct)}% vs ${downText}`;
+        const fmtMag = (v: number) => (Math.abs(v) > 0 && Math.abs(v) < 0.1 ? Math.abs(v).toFixed(2) : Math.abs(v).toFixed(1));
+        const upText = upPct > 0 ? `+${fmtMag(upPct)}%` : upPct < 0 ? `-${fmtMag(upPct)}%` : '0.0%';
+        const downText = downPct > 0 ? `-${fmtMag(downPct)}%` : downPct < 0 ? `+${fmtMag(downPct)}%` : '0.0%';
+        return `盈虧比 ${bestRiskReward.toFixed(2)}x | 上行空間 ${upText} · 下行空間 ${downText}`;
       })(),
       chart_type: 'risk_reward_bar',
       chart_data: {

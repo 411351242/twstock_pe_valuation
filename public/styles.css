@@ -599,6 +599,32 @@ a:focus-visible {
   color: var(--orange-lite);
 }
 
+.river-price-sep {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.river-price-dd {
+  font-size: 11.5px;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-soft);
+  white-space: nowrap;
+}
+
+.river-price-dd.neg {
+  color: #fbbf24;
+}
+
+.river-price-dd.warn {
+  color: #f87171;
+}
+
+.river-price-dd.flat {
+  color: #34d399;
+}
+
 .eps-summary-badges {
   display: inline-flex;
   align-items: center;
